@@ -1,0 +1,161 @@
+namespace store
+
+priv fn epub_xml(value:str) -> str fails {Error} {
+    // XML 1.0 forbids most control characters, even as character references.
+    // Report them rather than silently losing any manuscript content.
+    for ch in value.chars() {
+        if (ch < 32 && ch != 9 && ch != 10 && ch != 13) || ch == 0xfffe || ch == 0xffff {
+            fail Error { message:"EPUBに書き出せない文字が含まれています" }
+        }
+    }
+    value.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
+        .replace("\"","&quot;").replace("'","&apos;")
+}
+
+priv fn epub_pref(p:studio.Project,k:str,fallback:str) -> str {
+    let value = studio.get(p.meta,k)
+    if value.trim().is_empty() { fallback.clone() } else { value }
+}
+
+priv fn epub_text_body(body:str) -> str fails {Error} {
+    let result = ""
+    // ATX headings are commonly used as section breaks in the chapter Markdown.
+    // Keep the text of the manuscript, including literal HTML-looking text.
+    let lines = std.text.split(body.replace("\r\n","\n").replace("\r","\n"),"\n")
+    let open = false
+    let fence = ""
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let mark = fence_mark(line)
+        let heading = 0u64
+        let label = ""
+        if !mark.is_empty() && (fence.is_empty() || mark==fence) {
+            fence = if fence.is_empty() { mark } else { "" }
+        } else if fence.is_empty() { let (at,name) = markdown_heading(line); heading = at; label = name }
+        if heading > 0 {
+            if open { result.push("</p>\n"); open = false }
+            let level = std.num.min(6u64,heading+1)
+            result.push("<h$level>${epub_xml(label)?}</h$level>\n")
+        } else if line.is_empty() && fence.is_empty() {
+            if open { result.push("</p>\n"); open = false }
+        } else {
+            if !open { result.push("<p>"); open = true }
+            else { result.push("<br/>") }
+            result.push(epub_xml(line)?)
+        }
+    }
+    if open { result.push("</p>\n") }
+    result
+}
+
+priv fn epub_page(title:str, lang:str, content:str) -> str fails {Error} {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=${std.json.encode(lang)} lang=${std.json.encode(lang)}><head><title>${epub_xml(title)?}</title><link rel=\"stylesheet\" type=\"text/css\" href=\"book.css\"/></head><body>${content}</body></html>"
+}
+
+priv fn epub_image(mut zip:EpubZip, id:str, path:str, lang:str) -> str
+    needs { std.sys.Fs } fails {Error} {
+    if path.is_empty() { return "" }
+    let label = if id=="cover" { "表紙" } else { "口絵" }
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind,.. } => fail Error { message:"$label の画像を読み込めませんでした: $path  $kind" }
+    }
+    let ext = ""
+    let mime = ""
+    if bytes.len() >= 8 && std.bytes.eq(bytes[..8],[137u8,80u8,78u8,71u8,13u8,10u8,26u8,10u8]) {
+        ext = "png"
+        mime = "image/png"
+    } else if bytes.len() >= 3 && std.bytes.eq(bytes[..3],[255u8,216u8,255u8]) {
+        ext = "jpg"
+        mime = "image/jpeg"
+    } else { fail Error { message:"$label には PNG または JPEG 画像を指定してください" } }
+    let image = "$id.$ext"
+    add_epub_entry(mut zip,"EPUB/$image",bytes)?
+    let contents = "<section class=\"illustration\"><h1 class=\"sr\">${epub_xml(label)?}</h1><img src=\"$image\" alt=\"${epub_xml(label)?}\"/></section>"
+    add_epub_text(mut zip,"EPUB/$id.xhtml",epub_page(label,lang,contents)?)?
+    let prop = if id=="cover" { " properties=\"cover-image\"" } else { "" }
+    "<item id=\"$id-img\" href=\"$image\" media-type=\"$mime\"$prop/><item id=\"$id\" href=\"$id.xhtml\" media-type=\"application/xhtml+xml\"/>"
+}
+
+priv fn epub_meta(title:str,subtitle:str,p:studio.Project, lang:str, now:std.time.Timestamp) -> str fails {Error} {
+    let body = "<dc:identifier id=\"work-id\">urn:uuid:${epub_xml(p.id)?}</dc:identifier><dc:title id=\"main-title\">${epub_xml(title)?}</dc:title>"
+    if !subtitle.is_empty() {
+        body.push("<meta refines=\"#main-title\" property=\"title-type\">main</meta><meta refines=\"#main-title\" property=\"display-seq\">1</meta>")
+        body.push("<dc:title id=\"subtitle\">${epub_xml(subtitle)?}</dc:title><meta refines=\"#subtitle\" property=\"title-type\">subtitle</meta><meta refines=\"#subtitle\" property=\"display-seq\">2</meta>")
+    }
+    body.push("<dc:language>${epub_xml(lang)?}</dc:language>")
+    for item in [("EPUB 著者","creator"),("EPUB 出版社","publisher"),("EPUB 説明","description")] {
+        let value = studio.get(p.meta,item.0)
+        if !value.is_empty() { body.push("<dc:${item.1}>${epub_xml(value)?}</dc:${item.1}>") }
+    }
+    let stamp = std.time.format_rfc3339(std.time.Timestamp { ns:now.ns/1_000_000_000*1_000_000_000 })
+    body.push("<meta property=\"dcterms:modified\">$stamp</meta>")
+    body
+}
+
+priv fn epub_data(p:studio.Project, now:std.time.Timestamp) -> Vec<u8>
+    needs {std.sys.Fs} fails {Error} {
+    let title = epub_pref(p,"EPUB タイトル",p.title)
+    if title.trim().is_empty() { fail Error { message:"EPUBのタイトルを指定してください" } }
+    let subtitle = studio.get(p.meta,"EPUB サブタイトル")
+    let lang = epub_pref(p,"EPUB 言語","ja")
+    if !valid_epub_lang(lang) { fail Error { message:"EPUBの言語には ja、en、ja-JP などの言語タグを指定してください" } }
+    let vertical = studio.get(p.meta,"EPUB 文字組み") == "縦書き"
+    let direction = if vertical { "rtl" } else { "ltr" }
+
+    let zip = EpubZip {}
+    add_epub_text(mut zip,"mimetype","application/epub+zip")?
+    add_epub_text(mut zip,"META-INF/container.xml","<?xml version=\"1.0\" encoding=\"UTF-8\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"EPUB/package.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>")?
+    let writing = if vertical { "writing-mode:vertical-rl;-epub-writing-mode:vertical-rl;" } else { "writing-mode:horizontal-tb;-epub-writing-mode:horizontal-tb;" }
+    add_epub_text(mut zip,"EPUB/book.css","html { ${writing} } body { margin: 1em; line-height: 1.8; font-family: serif; } p { white-space: pre-wrap; margin: 0 0 1em 0; } h1, h2, h3, h4, h5, h6 { page-break-after: avoid; } .illustration { text-align: center; } img { max-width: 100%; max-height: 100%; } .sr { font-size: 1em; }")?
+    let manifest = "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/><item id=\"css\" href=\"book.css\" media-type=\"text/css\"/>"
+    let spine = ""
+    let navigation = ""
+
+    let cover = epub_image(mut zip,"cover",studio.get(p.meta,"EPUB 表紙"),lang)?
+    if !cover.is_empty() {
+        manifest.push(cover)
+        spine.push("<itemref idref=\"cover\"/>")
+    }
+    let front = epub_image(mut zip,"frontispiece",studio.get(p.meta,"EPUB 口絵"),lang)?
+    if !front.is_empty() {
+        manifest.push(front)
+        spine.push("<itemref idref=\"frontispiece\"/>")
+        navigation.push("<li><a href=\"frontispiece.xhtml\">口絵</a></li>")
+    }
+    let toc = studio.get(p.meta,"EPUB 目次") != "Off"
+    if toc { spine.push("<itemref idref=\"nav\"/>") }
+
+    for i in 0..p.chapters.len() {
+        let chapter = p.chapters[i]
+        let id = "chapter${i+1}"
+        let content = "<section epub:type=\"chapter\"><h1>${epub_xml(chapter.title)?}</h1>${epub_text_body(chapter.body)?}</section>"
+        add_epub_text(mut zip,"EPUB/$id.xhtml",epub_page(chapter.title,lang,content)?)?
+        manifest.push("<item id=\"$id\" href=\"$id.xhtml\" media-type=\"application/xhtml+xml\"/>")
+        spine.push("<itemref idref=\"$id\"/>")
+        navigation.push("<li><a href=\"$id.xhtml\">${epub_xml(chapter.title)?}</a></li>")
+    }
+    let colophon = studio.get(p.meta,"EPUB 奥付")
+    if !colophon.is_empty() {
+        add_epub_text(mut zip,"EPUB/colophon.xhtml",epub_page("奥付",lang,"<section epub:type=\"colophon\"><h1>奥付</h1>${epub_text_body(colophon)?}</section>")?)?
+        manifest.push("<item id=\"colophon\" href=\"colophon.xhtml\" media-type=\"application/xhtml+xml\"/>")
+        spine.push("<itemref idref=\"colophon\"/>")
+        navigation.push("<li><a href=\"colophon.xhtml\">奥付</a></li>")
+    }
+    add_epub_text(mut zip,"EPUB/nav.xhtml",epub_page("目次",lang,"<nav epub:type=\"toc\" id=\"toc\"><h1>目次</h1><ol>$navigation</ol></nav>")?)?
+    let metadata = epub_meta(title,subtitle,p,lang,now)?
+    let package = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"work-id\" version=\"3.0\" xml:lang=\"$lang\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">$metadata</metadata><manifest>$manifest</manifest><spine page-progression-direction=\"$direction\">$spine</spine></package>"
+    add_epub_text(mut zip,"EPUB/package.opf",package)?
+    finish_epub(move zip)?
+}
+
+pub fn valid_epub_lang(lang:str) -> bool {
+    let parts = std.text.split(lang,"-")
+    for i in 0..parts.len() {
+        let item = parts[i]
+        if item.is_empty() || item.len()>8 || (i==0 && item.len()<2) { return false }
+        for c in item.chars() {
+            if !(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z') && !(i>0 && c >= '0' && c <= '9') { return false }
+        }
+    }
+    !parts.is_empty()
+}

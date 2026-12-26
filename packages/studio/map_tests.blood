@@ -1,0 +1,61 @@
+namespace studio
+
+test "map copy and deletion preserve internal links and do not alias original nodes" {
+    let map = MindMap { nodes:[
+        MapNode { id:"a",title:"港",x:10,y:20 },
+        MapNode { id:"b",title:"船",kind:"Item",x:300,y:20 },
+        MapNode { id:"c",title:"古い道標",kind:"Location",x:300,y:150 }
+    ],edges:[
+        MapEdge { from_id:"a",to_id:"b",relation:"停泊",evidence:"潮待ち" },
+        MapEdge { from_id:"b",to_id:"c",relation:"目印" }
+    ] }
+    let clip = map_subset(map,["a","b"])
+    assert clip.nodes.len() == 2 && clip.edges.len() == 1
+    assert map_paste(mut map,clip,["d","e"],50,70)
+    assert map.nodes.len() == 5 && map.edges.len() == 3
+    assert map.nodes[3].x == 60 && map.nodes[3].y == 90
+    assert map.edges[2].from_id == "d" && map.edges[2].to_id == "e"
+    assert map.edges[2].evidence == "潮待ち"
+    map.nodes[3].title = "新しい港"
+    assert map.nodes[0].title == "港"
+    map_remove(mut map,["b"])
+    assert map.nodes.len() == 4 && map.edges.len() == 1
+    assert map.edges[0].from_id == "d"
+}
+
+test "folding a cyclic map hides descendants without losing positions or edges" {
+    let m = MindMap { nodes:[
+        MapNode { id:"a",title:"起点",collapsed:true },
+        MapNode { id:"b",title:"子" },
+        MapNode { id:"c",title:"孫" }
+    ],edges:[
+        MapEdge { from_id:"a",to_id:"b" },
+        MapEdge { from_id:"b",to_id:"c" },
+        MapEdge { from_id:"c",to_id:"a" }
+    ]}
+    let visible = map_visible(m)
+    assert visible == [true,false,false]
+    assert m.edges.len() == 3 && m.nodes.len() == 3
+    m.nodes[1].collapsed = true
+    assert map_visible(m) == [true,false,false]
+    m.nodes[0].collapsed = false
+    m.nodes[1].collapsed = false
+    assert map_visible(m) == [true,true,true]
+}
+
+test "map AI validates candidate count, node type and duplicate titles" {
+    let one = r#"{"title":"秘密の港","kind":"Idea","description":"潮待ちの船が集まる。","tags":"港","relation":"関連","evidence":"創作案"}"#
+    let two = one.replace("秘密の港","白い灯台")
+    let three = one.replace("秘密の港","霧の島")
+    let input = "[$one,$two,$three]"
+    let ideas = map_ai.validate("3案生成",input)?
+    assert ideas.len() == 3
+    assert ideas[0].title == "秘密の港"
+    assert (try map_ai.validate("5案生成",input)).is_err()
+    let four = one.replace("秘密の港","小舟の手紙")
+    let five = one.replace("秘密の港","夜の市場")
+    assert map_ai.validate("5案生成","[$one,$two,$three,$four,$five]")?.len() == 5
+    assert (try map_ai.validate("3案生成","[$one,$one,$one]")).is_err()
+    assert (try map_ai.validate("要約","[${one.replace("Idea","UnknownType")}]")).is_err()
+    assert map_ai.grammar("3案生成").contains("node ws \",\" ws node ws \",\" ws node")
+}

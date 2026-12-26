@@ -164,7 +164,8 @@ priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: 
         let path = model.path.clone()
         let backend = model.backend.clone()
         if backend != "cpu" && backend != "vulkan" && backend != "hip" { fail store.Error { message:"バックエンドを選択してください" } }
-        if !app.model.submit(models,mut b.work.model,.Load { backend, path:path.clone() }) {
+        let device = device_index(b.work.settings,backend)
+        if !app.model.submit(models,mut b.work.model,.Load { backend, path:path.clone(),device }) {
             fail store.Error { message:"モデル処理が実行中です" }
         }
         b.work.loading_path = path
@@ -174,6 +175,9 @@ priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: 
     if cmd.id == "model-remove" {
         if b.work.loaded_path == model.path || b.work.loading_path == model.path { fail store.Error { message:"先にモデルをアンロードしてください" } }
         if b.work.settings.default_model == model.path { b.work.settings.default_model = "" }
+        if studio.get(b.work.settings.options,"Analysis Model")==model.path {
+            studio.set(mut b.work.settings.options,"Analysis Model","")
+        }
         let remaining = Vec.new<studio.Model>()
         for i in 0..b.work.settings.registered.len() {
             if i != index { remaining.push(b.work.settings.registered[i].clone()) }
@@ -214,8 +218,10 @@ test "registration retains GGUF metadata and removing it preserves the file" {
         assert b.work.settings.registered[0].backend == "cpu"
         assert models_action(mut b,models,disk,Action { id:"model-default" })?
         assert b.work.settings.default_model == path
+        studio.set(mut b.work.settings.options,"Analysis Model",path)
         assert models_action(mut b,models,disk,Action { id:"model-remove" })?
         assert b.work.settings.registered.is_empty() && b.work.settings.default_model.is_empty()
+        assert studio.get(b.work.settings.options,"Analysis Model").is_empty()
         assert std.sys.Fs.exists(path)?
         assert b.work.pending == 4
     }

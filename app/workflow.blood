@@ -57,6 +57,8 @@ priv fn editor_for(mut b: Book, mut l: app.layout.Layout, n: u64) {
 
 priv fn opened(mut b: Book, mut l: app.layout.Layout, move project: studio.Project) {
     b.work.project = move project
+    map_reset(mut b.work)
+    b.work.analysis = AnalysisState {}
     b.work.generation = GenerationManager {}
     b.work.published = ""
     if !b.work.history.is_empty() { b.work.generation.history_index = b.work.history.len()-1 }
@@ -75,7 +77,36 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
         any = true
         b.work.pending -= 1
         match move value {
-            .Started { root,prefs,works } => {
+            .Found { query,hits } => {
+                if query == b.work.search { b.work.hits = move hits }
+            },
+            .JobReady { project,job } => {
+                b.work.working.push(Work {project:move project,job:move job})
+            },
+            .JobSaved { job,project,runs } => saved_step(mut b,mut l,disk,job,move project,runs),
+            .BatchCreated { id,jobs,works } => {
+                b.work.batch_id = move id
+                b.work.queue_active = true
+                b.work.jobs = move jobs
+                b.work.library = move works
+                b.work.batch_config = false
+                b.work.opening = false
+                refresh_search(mut b.work,disk)
+                notice(mut b.work,"一括制作の作品とジョブを登録しました",false)
+            },
+            .JobError { id,message } => {
+                let i = studio.job_index(b.work.jobs,id)
+                if i < b.work.jobs.len() {
+                    let j = b.work.jobs[i].clone()
+                    j.status = "Failed"
+                    j.error = message.clone()
+                    unlock(mut b.work,j)
+                    remember_job(mut b.work,disk,j)
+                }
+                notice(mut b.work,message,true)
+            },
+            .Started { jobs,root,prefs,works } => {
+                b.work.jobs = move jobs
                 b.work.root = move root
                 b.work.settings = move prefs
                 b.work.library = move works
@@ -90,9 +121,21 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.opening = false
                 opened(mut b,mut l,move project)
                 notice(mut b.work,"作品を開きました",false)
-                if b.work.recovery.is_some() { dialog(mut b,"recovery","未保存の下書きがあります","",0) }
+                refresh_search(mut b.work,disk)
+                if b.work.recovery.is_some() {
+                    b.work.search_jump = .None
+                    dialog(mut b,"recovery","未保存の下書きがあります","",0)
+                } else if b.work.importing {
+                    go(mut b,.Outline)
+                    notice(mut b.work,"取り込みました。章の区切りと本文を確認してください",false)
+                    if studio.get(b.work.settings.options,"Auto Analyze") == "On" {
+                        b.work.action = Action { id:"analyze",name:"Full Analysis" }
+                    }
+                } else { search_after_open(mut b,mut l) }
+                b.work.importing = false
             },
             .Saved { id,directory,works } => {
+                refresh_search(mut b.work,disk)
                 b.work.library = move works
                 if b.work.project.id == id {
                     b.work.directory = move directory
@@ -100,6 +143,8 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 }
             },
             .Removed { id,works } => {
+                refresh_search(mut b.work,disk)
+                b.work.jobs.retain(|j:studio.Job| { j.project_id != id })
                 b.work.opening = false
                 if b.work.project.id == id {
                     b.work.project = studio.Project { id:"",title:"" }
@@ -116,7 +161,18 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 notice(mut b.work,"環境設定を保存しました",false)
             },
             .Recorded => {},
-            .Published(path) => {
+            .BatchPublished(job) => {
+                let i = studio.job_index(b.work.jobs,job.id)
+                unlock(mut b.work,job)
+                refresh_search(mut b.work,disk)
+                if job.status == "Failed" { notice(mut b.work,job.error,true) }
+                else { notice(mut b.work,"一括制作の作品が完成しました",false) }
+                if i < b.work.jobs.len() { b.work.jobs[i] = move job }
+            },
+            .Published { job,path } => {
+                let i = studio.job_index(b.work.jobs,job.id)
+                if i < b.work.jobs.len() { b.work.jobs[i] = move job }
+                b.work.running = ""
                 b.work.published = move path
                 notice(mut b.work,"書き出しが完了しました",false)
             },
@@ -138,9 +194,12 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 dialog(mut b,"restore","別の作品として復元","",0)
             },
             .Failed { message,saving } => {
+                b.work.search_jump = .None
+                b.work.importing = false
                 if b.work.opening { b.focus_changed = true }
                 b.work.opening = false
                 b.work.quitting = false
+                b.work.queue_active = false
                 if saving { b.work.dirty = true }
                 notice(mut b.work,message,true)
             }
@@ -158,25 +217,58 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
     }
     if b.work.opening { return }
     if b.work.enabled && b.work.root.is_empty() { fail store.Error { message:b.work.message.clone() } }
+    if cmd.id == "analyze-full" || cmd.id == "analyze-selection" || cmd.id == "analyze-chapter" || cmd.id == "review-novel" {
+        let selected = cmd.id == "analyze-selection"
+        let mode = if selected { "Selection Analysis" } else if cmd.id == "review-novel" { "Review Novel" } else { "Full Analysis" }
+        b.work.action = Action { id:"analyze",name:mode,index:if selected { 2 } else if cmd.id == "analyze-chapter" { 1 } else { 0 } }
+        return
+    }
     if cmd.id == "history" {
         b.work.generation.history_index = cmd.index
         app.ui.scroll(mut b.work.frame,.Right,-1.0e9)
         if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true }
         return
     }
+    if batch_action(mut b,models,disk,cmd)? { return }
+    if jobs_action(mut b,models,disk,cmd)? { return }
+    if b.work.locked.contains(b.work.project.id) && cmd.id != "page" && cmd.id != "library" && cmd.id != "commands" &&
+        cmd.id != "inspector" && cmd.id != "navigation" && cmd.id != "stop" && cmd.id != "dismiss" && !cmd.id.starts_with("batch-") {
+        fail store.Error { message:"この作品の処理中です。処理状況から一時停止して編集できます" }
+    }
+    if publishing_action(mut b,cmd)? { return }
     if recovery_action(mut b,mut l,disk,cmd) { return }
     if models_action(mut b,models,disk,cmd)? { return }
     if settings_action(mut b,disk,cmd)? { return }
+    if cmd.id == "import_text" {
+        if safe_switch(mut b.work) { input(mut b,"TXT・Markdown のファイルパス","import_text",0,"") }
+        return
+    }
+    if cmd.id == "apply" && b.work.nav.key == "import_text" {
+        let path = b.field.body.trim()
+        if path.is_empty() { fail store.Error { message:"取り込み元のファイルを指定してください" } }
+        dismiss(mut b)
+        b.work.opening = true
+        b.work.importing = true
+        send_disk(mut b.work,disk,.Import(move path))
+        return
+    }
+    if search_action(mut b,mut l,disk,cmd)? { return }
     if library_action(mut b,disk,cmd)? { return }
     if chapter_action(mut b,mut l,cmd)? { return }
+    if map_action(mut b,cmd)? { return }
+    if analysis_action(mut b,mut l,cmd)? { return }
     if planning_action(mut b,cmd)? { return }
     if outline_action(mut b,mut l,cmd)? { return }
+    if launch_production(mut b,disk,cmd)? { return }
     if generation_action(mut b,mut l,models,disk,cmd)? { return }
-    if cmd.id == "txt" || cmd.id == "markdown" {
+    if cmd.id == "txt" || cmd.id == "markdown" || cmd.id == "epub" || cmd.id == "map-export" {
         if b.work.pending > 0 || b.work.dirty { fail store.Error { message:"保存が完了してから書き出してください" } }
-        let id = b.work.project.id.clone()
-        send_disk(mut b.work,disk,.Publish { id, markdown:cmd.id == "markdown" })
-        notice(mut b.work,"書き出し中…",false)
+        let map = cmd.id == "map-export"
+        let format = if map { ["json","markdown","svg","png"][cmd.index].clone() } else { cmd.id.clone() }
+        let j = new_job(b.work,if map { "MapExport" } else { "Export" },"$format 書き出し")?
+        j.stage = format
+        j.model = ""
+        queue_export(mut b.work,disk,j)
         return
     }
     if cmd.id == "open_project" || cmd.id == "duplicate_project" || cmd.id == "delete_project" {
@@ -218,7 +310,12 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
     } else if cmd.id == "navigation" {
         b.work.frame.narrow_left = !b.work.frame.narrow_left
         b.work.frame.narrow_right = false
-    } else if cmd.id == "stop" { app.model.stop(models,mut b.work.model) }
+    } else if cmd.id == "stop" {
+        if !b.work.running.is_empty() {
+            b.work.selected_job = b.work.running.clone()
+            let _ = jobs_action(mut b,models,disk,Action {id:"job-stop-current"})?
+        } else { app.model.stop(models,mut b.work.model) }
+    }
     else if cmd.id == "new" {
         if !safe_switch(mut b.work) { return }
         input(mut b,"新しい作品のタイトル","new",0,"")
@@ -244,9 +341,6 @@ priv fn tick(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk:
     if app.model.poll(models,mut b.work.model) {
         changed = true
         models_update(mut b.work,disk)
-        if b.work.generation.current.is_some() && !app.model.busy(b.work.model) {
-            completed_generation(mut b,disk)
-        }
         if b.work.model.failure is .Some(error) {
             let msg = error.message.clone()
             notice(mut b.work,msg,true)
@@ -259,6 +353,7 @@ priv fn tick(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk:
         }
         changed = true
     }
+    if process_jobs(mut b,mut l,models,disk) { changed = true }
     if b.work.dirty && (b.work.quitting || (b.work.due != 0 && std.perf.now_ns() >= b.work.due)) {
         if b.work.settings.autosave || b.work.directory.is_empty() { save(mut b.work,disk) }
         else {

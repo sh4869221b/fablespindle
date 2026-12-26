@@ -9,8 +9,9 @@ Package {
     ffi: Ffi {
         symbols: [
             "malloc", "free", "memcpy", "recvmsg", "sendmsg", "send", "close", "pipe2", "poll", "sd_bus_*", "strcmp",
-            "memfd_create", "ftruncate", "mmap", "munmap", "cairo_*", "xkb_*"
+            "memfd_create", "ftruncate", "mmap", "munmap", "cairo_*", "xkb_*",
+            "egl*", "gl*"
         ]
-        linux: Link { libs: ["cairo", "xkbcommon", "systemd", "llama", "ggml", "ggml-base"] }
+        linux: Link { libs: ["cairo", "xkbcommon", "systemd", "llama", "ggml", "ggml-base", "EGL", "GLESv2"] }
     }
 }

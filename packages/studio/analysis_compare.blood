@@ -1,0 +1,241 @@
+namespace studio.analysis
+
+pub struct Difference {
+    pub fact_index:u64
+    pub status:str
+    pub candidate_id:str = ""
+    pub canonical_name:str = ""
+    pub previous:str = ""
+}
+
+pub fn entity_kind(category:str) -> str {
+    match category {
+        "Character" | "Relationship" => "Character", "Location" => "Location",
+        "Organization" => "Organization", "Item" => "Item", "Rule" => "Rule",
+        "Event" => "Event", "World" => "Concept",
+        _ => ""
+    }
+}
+
+priv fn normalized(name:str) -> str {
+    std.text.lower(name.trim()).replace("　","").replace(" ","").replace("\t","")
+}
+
+priv fn alias_key(key:str) -> bool {
+    let keys:Vec<str> = ["別名","愛称","通称","略称","肩書き","代名詞"]
+    keys.contains(key)
+}
+
+priv fn alias_contains(value:str,subject:str) -> bool {
+    for alias in value.replace("，","、").replace(",","、").replace("／","、").split("、") {
+        if normalized(alias) == subject { return true }
+    }
+    false
+}
+
+pub fn strong(f:studio.Fact,threshold:u32) -> bool {
+    f.classification == "Explicit" && f.confidence >= threshold && f.end > f.start
+}
+
+priv fn active_candidate(f:studio.Fact) -> bool {
+    f.decision != "却下" && f.decision != "修正済み"
+}
+
+// High-certainty aliases observed elsewhere in the run suggest a common
+// name. Ambiguous aliases do not collapse different people.
+pub fn canonical_name(p:studio.Project,f:studio.Fact,threshold:u32) -> str {
+    if entity_kind(f.category) != "Character" { return f.name.clone() }
+    let subject = normalized(f.name)
+    let candidate = ""
+    for other in p.facts {
+        if other.run_id != f.run_id || other.category != "Character" || !alias_key(other.key) ||
+            !active_candidate(other) || !strong(other,threshold) || !alias_contains(other.value,subject) { continue }
+        if candidate.is_empty() { candidate = other.name.clone() }
+        else if normalized(candidate) != normalized(other.name) { return f.name.clone() }
+    }
+    if candidate.is_empty() { f.name.clone() } else { candidate }
+}
+
+pub fn entities_named(p:studio.Project,kind:str,name:str) -> Vec<u64> {
+    let subject = normalized(name)
+    let indices = Vec.new<u64>()
+    if subject.is_empty() { return indices }
+    for i in 0..p.entities.len() {
+        let e = p.entities[i]
+        if e.kind != kind { continue }
+        if normalized(e.name) == subject {
+            indices.push(i)
+            continue
+        }
+        if kind == "Character" {
+            for field in e.fields {
+                if alias_key(field.key) && alias_contains(field.value,subject) {
+                    indices.push(i)
+                    break
+                }
+            }
+        }
+    }
+    indices
+}
+
+pub fn related_entities(p:studio.Project,f:studio.Fact,threshold:u32) -> Vec<u64> {
+    let name = canonical_name(p,f,threshold)
+    related_with_name(p,f,name)
+}
+
+priv fn related_with_name(p:studio.Project,f:studio.Fact,name:str) -> Vec<u64> {
+    let kind = entity_kind(f.category)
+    let candidates = entities_named(p,kind,name)
+    if normalized(name) != normalized(f.name) {
+        for i in entities_named(p,kind,f.name) { if !candidates.contains(i) { candidates.push(i) } }
+    }
+    candidates
+}
+
+priv fn chapter_index(p:studio.Project,id:str) -> u64 {
+    for i in 0..p.chapters.len() { if p.chapters[i].id == id { return i } }
+    p.chapters.len()
+}
+
+priv fn chapter_category(category:str) -> bool {
+    category == "Outline" || category == "Summary" || category == "State" || category == "Foreshadowing"
+}
+
+// Foreshadowing has its own review filter but shares saved fields with
+// chapter summaries and the end-of-chapter state.
+pub fn target_category(f:studio.Fact) -> str {
+    if f.category != "Foreshadowing" { return f.category.clone() }
+    if f.key == "未回収伏線" { "State" } else { "Summary" }
+}
+
+priv fn metadata_value(p:studio.Project,key:str) -> str {
+    if key == "タイトル" { return p.title.clone() }
+    if key == "主題" {
+        let theme = studio.get(p.idea,"テーマ")
+        if !theme.is_empty() { return theme }
+    }
+    studio.get(p.meta,key)
+}
+
+priv fn current_value(p:studio.Project,f:studio.Fact) -> str {
+    if f.category == "Metadata" { return metadata_value(p,f.key) }
+    if f.category == "Plot" { return studio.get(p.plot,f.key) }
+    let chapter = chapter_index(p,f.chapter_id)
+    if chapter >= p.chapters.len() { return "" }
+    let c = p.chapters[chapter]
+    match target_category(f) {
+        "Outline" => if f.key == "タイトル" { c.title.clone() } else { studio.get(c.outline,f.key) },
+        "Summary" => studio.get(c.summary,f.key),
+        "State" => studio.get(c.state,f.key),
+        _ => ""
+    }
+}
+
+priv fn different_source_values(p:studio.Project,at:u64,f:studio.Fact,canonical:str,threshold:u32,names:[str]) -> bool {
+    if f.category == "Relationship" { return false }
+    let named_entity = !entity_kind(f.category).is_empty()
+    let subject = normalized(canonical)
+    let original = normalized(f.name)
+    for i in 0..p.facts.len() {
+        if i == at { continue }
+        let other = p.facts[i]
+        if other.run_id != f.run_id || other.key != f.key ||
+            (other.category != f.category && target_category(other) != target_category(f)) ||
+            !active_candidate(other) || other.value == f.value || other.classification == "Unknown" { continue }
+        if chapter_category(f.category) && other.chapter_id != f.chapter_id { continue }
+        if named_entity {
+            let other_name = if names.len() == p.facts.len() { normalized(names[i]) }
+                else { normalized(canonical_name(p,other,threshold)) }
+            if other_name != subject && other_name != original { continue }
+        }
+        return true
+    }
+    false
+}
+
+priv fn compare(p:studio.Project,index:u64,threshold:u32,merge_policy:str,names:[str],sources:bool) -> Difference {
+    let result = Difference { fact_index:index,status:"Uncertain" }
+    if index >= p.facts.len() { return result }
+    let f = p.facts[index]
+    let category = f.category
+    result.canonical_name = if names.len() == p.facts.len() { names[index].clone() } else { canonical_name(p,f,threshold) }
+    let old = ""
+    let matched_entity = false
+    let identity_uncertain = false
+    if !entity_kind(category).is_empty() {
+        let matched = related_with_name(p,f,result.canonical_name)
+        if matched.len() > 1 { return result }
+        if matched.len() == 1 {
+            matched_entity = true
+            let e = p.entities[matched[0]]
+            result.candidate_id = e.id.clone()
+            identity_uncertain = normalized(e.name) != normalized(f.name) && (merge_policy != "High Confidence" || !strong(f,threshold))
+            if category == "Relationship" {
+                let targets = entities_named(p,"Character",f.value)
+                if targets.len() != 1 { return result }
+                for link in e.links {
+                    if link.target == p.entities[targets[0]].id {
+                        if link.kind == f.key { old = f.value.clone(); break }
+                        old = "${link.kind}：${f.value}"
+                    }
+                }
+            } else if f.key == "名前" { old = e.name.clone() }
+            else { old = studio.get(e.fields,f.key) }
+        } else if category == "Relationship" { return result }
+        else if category == "Character" {
+            let pronouns:Vec<str> = ["彼","彼女","私","僕","俺","主人公","語り手","先生","男","女"]
+            if pronouns.contains(f.name) { return result }
+        }
+    } else { old = current_value(p,f) }
+    result.previous = old.clone()
+    if !strong(f,threshold) || identity_uncertain {
+        return result
+    }
+    if (sources && different_source_values(p,index,f,result.canonical_name,threshold,names)) ||
+        (!old.is_empty() && old != f.value) {
+        result.status = "Conflict"
+    } else if old == f.value { result.status = "Match" }
+    else if matched_entity { result.status = "Updated" }
+    else { result.status = "New" }
+    result
+}
+
+pub fn difference(p:studio.Project,index:u64,threshold:u32,merge_policy:str) -> Difference {
+    compare(p,index,threshold,merge_policy,[],true)
+}
+
+// A bulk operation already compared all extracted source candidates. During
+// application, check any newly established setting against the next candidate.
+pub fn current_difference(p:studio.Project,index:u64,threshold:u32,merge_policy:str) -> Difference {
+    compare(p,index,threshold,merge_policy,[],false)
+}
+
+pub fn reconcile(p:studio.Project,run_id:str,threshold:u32,merge_policy:str) -> Vec<Difference> {
+    let results = Vec.new<Difference>()
+    let names = Vec.new<str>()
+    for fact in p.facts { names.push(canonical_name(p,fact,threshold)) }
+    for i in 0..p.facts.len() {
+        if run_id.is_empty() || p.facts[i].run_id == run_id {
+            results.push(compare(p,i,threshold,merge_policy,names,true))
+        }
+    }
+    results
+}
+
+// The provenance remains attached to each accepted source fact. The state
+// snapshot never includes material from chapters after the selected cutoff.
+pub fn state_at(p:studio.Project,target:str,run_id:str) -> Vec<studio.Field> {
+    let result = Vec.new<studio.Field>()
+    let end = chapter_index(p,target)
+    if end >= p.chapters.len() { return result }
+    for i in 0..end+1 {
+        for fact in p.facts {
+            if fact.decision == "採用" && fact.chapter_id == p.chapters[i].id && target_category(fact) == "State" &&
+                (run_id.is_empty() || fact.run_id == run_id) {
+                studio.set(mut result,fact.key,fact.value)
+            }
+        }
+    }
+    result
+}

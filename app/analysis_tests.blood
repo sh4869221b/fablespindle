@@ -1,0 +1,116 @@
+namespace app
+
+priv fn fact_for_test(category:str,name:str,key:str,value:str,class:str) -> studio.Fact {
+    studio.Fact { category:category.clone(),name:name.clone(),key:key.clone(),value:value.clone(),
+        chapter_id:"c1",start:0,end:"港のミナ".len(),evidence:"港のミナ",confidence:90,classification:class.clone(),
+        run_id:"r",model:"fake",created:0 }
+}
+
+test "analysis review applies confirmed metadata and world-setting records and retains rejected candidates" {
+    provide { std.sys.Clock.Live,std.sys.Random.Live } {
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        b.work.project = studio.Project { id:"p",title:"港",chapters:[
+            studio.Chapter { id:"c1",title:"朝",body:"港のミナは船に乗った。" }
+        ] }
+        b.work.project.facts = [
+            fact_for_test("Character","ミナ","職業","案内人","Explicit"),
+            fact_for_test("Metadata","作品","主題","旅","Inferred"),
+            fact_for_test("Location","港","地域","北部","Unknown")
+        ]
+        b.work.nav.page = .Analyze
+        let layout = app.layout.Layout {}
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-select",index:0 })?
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-accept" })?
+        assert b.work.project.entities.is_empty() && b.work.nav.dialog == "confirm"
+        assert analysis_action(mut b,mut layout,Action { id:"confirm" })?
+        assert b.work.project.entities.len() == 1
+        let e = b.work.project.entities[0]
+        assert e.name == "ミナ" && studio.get(e.fields,"職業") == "案内人"
+        assert studio.get(e.fields,"登場章") == "c1"
+        assert b.work.project.facts[0].entity_id == e.id
+        assert b.work.project.facts[0].decision == "採用"
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-select",index:1 })?
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-edit" })?
+        b.field = app.editor.new("再会")
+        assert analysis_action(mut b,mut layout,Action { id:"apply" })?
+        assert b.work.project.facts[1].decision == "修正済み" && b.work.project.facts[1].value == "旅"
+        assert b.work.project.facts[3].value == "再会" && b.work.project.facts[3].decision == "未確認"
+        assert b.work.project.facts[3].classification == "Inferred" && b.work.project.facts[3].confidence == 0
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-accept" })?
+        assert studio.get(b.work.project.idea,"テーマ").is_empty()
+        assert analysis_action(mut b,mut layout,Action { id:"confirm" })?
+        assert studio.get(b.work.project.idea,"テーマ") == "再会"
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-select",index:2 })?
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-reject" })?
+        assert b.work.project.facts[2].decision == "却下" && b.work.project.entities.len() == 1
+        assert b.work.project.chapters[0].body == "港のミナは船に乗った。"
+    }
+}
+
+test "explicitly checked inferred facts require confirmation and conflicting checked values are rejected" {
+    provide { std.sys.Clock.Live,std.sys.Random.Live } {
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        b.work.project = studio.Project { id:"p",title:"原稿",chapters:[
+            studio.Chapter { id:"c1",title:"朝",body:"港のミナは船に乗った。" }
+        ] }
+        b.work.project.facts = [
+            fact_for_test("Metadata","作品","主題","旅","Inferred"),
+            fact_for_test("Metadata","作品","主題","再会","Inferred")
+        ]
+        b.work.nav.page = .Analyze
+        let layout = app.layout.Layout {}
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-check",index:0 })?
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-check",index:1 })?
+        assert (try analysis_action(mut b,mut layout,Action { id:"analysis-selected" })).is_err()
+        assert studio.get(b.work.project.idea,"テーマ").is_empty()
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-check",index:1 })?
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-selected" })?
+        assert b.work.nav.dialog == "confirm"
+        assert studio.get(b.work.project.idea,"テーマ").is_empty()
+        assert analysis_action(mut b,mut layout,Action { id:"confirm" })?
+        assert studio.get(b.work.project.idea,"テーマ") == "旅"
+        assert b.work.project.facts[1].decision == "未確認"
+        assert b.work.analysis.checked.is_empty()
+    }
+}
+
+test "analysis bulk adoption leaves inference and conflicts for individual review and displays exact source records" {
+    provide { std.sys.Clock.Live,std.sys.Random.Live } {
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        b.work.project = studio.Project { id:"p",title:"港",chapters:[
+            studio.Chapter { id:"c1",title:"朝",body:"港のミナは船に乗った。",
+                state:[studio.Field {key:"未回収伏線",value:"古い地図"}] }
+        ],entities:[studio.Entity { id:"person",kind:"Character",name:"ミナ",
+            fields:[studio.Field { key:"年齢",value:"20歳" }] }] }
+        b.work.project.facts = [
+            fact_for_test("Character","ミナ","年齢","21歳","Explicit"),
+            fact_for_test("Character","ミナ","職業","案内人","Explicit"),
+            fact_for_test("Metadata","作品","主題","旅","Inferred"),
+            fact_for_test("Foreshadowing","章","未回収伏線","灯台の鍵","Explicit")
+        ]
+        b.work.nav.page = .Analyze
+        let layout = app.layout.Layout {}
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-bulk" })?
+        assert analysis_action(mut b,mut layout,Action { id:"confirm" })?
+        assert b.work.project.facts[0].decision == "未確認"
+        assert b.work.project.facts[1].decision == "採用"
+        assert b.work.project.facts[2].decision == "未確認"
+        assert b.work.project.facts[3].decision == "未確認"
+        assert studio.get(b.work.project.chapters[0].state,"未回収伏線") == "古い地図"
+        assert studio.get(b.work.project.entities[0].fields,"年齢") == "20歳"
+        assert studio.get(b.work.project.entities[0].fields,"職業") == "案内人"
+        assert analysis_action(mut b,mut layout,Action { id:"analysis-select",index:1 })?
+        let frame = app.ui.Frame {}
+        app.ui.begin(mut frame,1280.0,800.0,.{ light:false,modal:false })
+        let y = 20.0
+        let side = 20.0
+        analysis_view(mut frame,b.work,mut y,mut side)
+        assert (for item in frame.items {
+            if item.area == .Right && item.action == "planning-evidence" && item.index == 1 { break true }
+        } else { false })
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        assert search_action(mut b,mut layout,disk,Action { id:"planning-evidence",index:1 })?
+        assert b.work.nav.page == .Manuscript && app.editor.selected(b.doc) == "港のミナ"
+    }
+}

@@ -22,7 +22,13 @@ priv fn generation_value(s:AppState, k:u64) -> str {
         if !count.is_empty() && count != "なし" { return count }
     }
     if k == 4 { return generation_defaults()[k].clone() }
-    option_value(s.project,key,generation_defaults()[k])
+    if k == 7 && studio.get(s.project.meta,key).is_empty() {
+        let pov = option_value(s.project,"視点","")
+        if pov.contains("一人称") { return "一人称" }
+        if pov.contains("二人称") { return "二人称" }
+    }
+    let configured = studio.get(s.settings.options,key)
+    option_value(s.project,key,if configured.is_empty() { generation_defaults()[k].clone() } else { configured })
 }
 
 priv fn probability(key:str,value:str) -> f32 fails { store.Error } {
@@ -44,14 +50,27 @@ priv fn sampling(s:AppState, context:u32) -> inference.Options fails { store.Err
     }
 }
 
-priv fn chapter_instruction(s:AppState) -> str {
+priv fn chapter_instruction(s:AppState,j:studio.Job) -> str {
     let c = s.project.chapters[s.nav.chapter]
     let length = generation_value(s,4)
     let style = generation_value(s,5)
     let pov = generation_value(s,6)
     let person = generation_value(s,7)
     let direction = generation_value(s,8)
-    "日本語の小説『${s.project.title}』の第${s.nav.chapter+1}章「${c.title}」を書いてください。\n目標は $length 文字。文体は「$style」、視点は「$pov」、人称は「$person」。\n追加指示  $direction\n既出の出来事と設定を守り、説明や見出しを付けず本文だけを出力してください。文末まで書き切ってください。"
+    let instruction = "日本語の小説『${s.project.title}』の第${s.nav.chapter+1}章「${c.title}」を書いてください。\n目標は $length 文字。文体は「$style」、視点は「$pov」、人称は「$person」。\n追加指示  $direction\n既出の出来事と設定を守り、説明や見出しを付けず本文だけを出力してください。文末まで書き切ってください。"
+    if j.operation == "続きを執筆" {
+        let end = c.body.len()
+        let start = c.body.floor_char_boundary(end-std.num.min(1600u64,end))
+        instruction.push("\n以下の既存本文に続く部分だけを書きます。既存の文章は繰り返しません。\n${c.body[start..]}")
+    } else if j.operation == "選択範囲を書き直す" {
+        instruction.push("\n次の選択部分だけを置き換える文章を生成してください。\n${j.source}")
+    } else if j.kind == "Variant" {
+        instruction.push(if j.cursor == 0 { "\n第1案。行動と対話を中心に描いてください。" } else { "\n第2案。内面と情景を中心に別の展開で描いてください。" })
+    } else if j.operation == "章を書き直す" {
+        let end = c.body.floor_char_boundary(std.num.min(c.body.len(),2400u64))
+        instruction.push("\nこの章の内容を踏まえ、指定された方針で章全体を書き直してください。\n${c.body[..end]}")
+    }
+    instruction
 }
 
 priv fn subject(s:AppState,operation:str) -> str {
@@ -90,23 +109,55 @@ priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, m
     prompt
 }
 
-priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str) -> (Run,inference.Options)
+priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studio.Job) -> (Run,inference.Options)
     needs { std.sys.Random,std.sys.Clock } fails { store.Error } {
     if !has_project(s) { fail store.Error { message:"先に作品を開いてください" } }
     let .Some(info) = s.model.loaded else { fail store.Error { message:"モデル画面で GGUF をロードしてください" } }
-    let multiple = operation.contains("複数案")
-    let id = if kind is .Some(.Character) | .Some(.Setting) | .Some(.Relationship) { subject(s,operation) } else { "" }
+    let multiple = kind.is_some() && operation.contains("複数案")
+    let id = j.target.clone()
     let index = s.nav.chapter
     let has_chapter = index < s.project.chapters.len()
-    if !has_chapter && (kind.is_none() || kind is .Some(.Summary) || kind is .Some(.State)) {
+    if !has_chapter && j.kind != "Map" && (kind.is_none() || kind is .Some(.Summary) || kind is .Some(.State)) {
         fail store.Error { message:"対象の章を選んでください" }
     }
     let ctx = std.num.min(8192u32,info.context)
     let options = if kind.is_none() { sampling(s,ctx)? }
         else { inference.Options { context:ctx, max_tokens:if multiple { 2048 } else { 1024 }, temperature:0.0 } }
-    let instruction = if kind is .Some(k) {
+    if j.kind == "Map" { options.max_tokens = 2048; options.temperature = 0.3 }
+    options.vram_policy = pref_option(s.settings,"VRAM Policy")
+    tune_job(j,info.context,mut options)?
+    let instruction = if j.kind == "Map" {
+        try { studio.map_ai.instruction(s.project,operation,id)? }
+        catch { studio.map_ai.Invalid { message } => fail store.Error { message } }
+    } else if kind is .Some(k) {
         structured_instruction(s,k,operation,multiple,id)
-    } else { chapter_instruction(s) }
+    } else { chapter_instruction(s,j) }
+    let system = option_value(s.project,"System Prompt","あなたは日本語の小説制作を支援します。作品の既存設定と指示を守ってください。")
+    instruction = "$system\n$instruction"
+    let brief = studio.get(j.options,"制作条件")
+    if !brief.is_empty() { instruction.push("\n制作条件\n$brief") }
+    if j.kind == "Series" || j.kind == "Batch" {
+        if j.stage == "本文" || j.stage == "章構成" {
+            let part = if j.stage == "本文" { j.cursor } else { j.chapters.len() }
+            let final = part+1 == j.total
+            let turn = if final { "クライマックス" } else if part == 0 { "発端" } else { "転換点" }
+            let scene = studio.get(s.project.plot,turn)
+            let ending = studio.get(s.project.plot,"結末")
+            instruction.push("\n全${j.total}章のうち第${part+1}章。今回の焦点は$turn。$scene")
+            if final { instruction.push("\nここで対立を解決して完結させる。結末：$ending") }
+            else { instruction.push("\n今回は結末まで進めず、次章に未解決の出来事を残す。") }
+            if index > 0 && index <= s.project.chapters.len() {
+                let prior = s.project.chapters[index-1]
+                let event = studio.get(prior.outline,"イベント")
+                let summary = studio.get(prior.summary,"要約")
+                instruction.push("\n前章「${prior.title}」の出来事：$event $summary\nこの場面は既に終了しました。前章の冒頭や出来事を繰り返さず、直後の別の行動から始めてください。")
+            }
+            if j.attempts > 1 { instruction.push("\n直前の案を使わず、新たな行動と会話を中心に展開してください。") }
+        }
+    }
+    let extra = studio.get(j.options,"追加指示")
+    if !extra.is_empty() { instruction.push("\n追記  $extra") }
+    if j.kind == "Map" && info.structured { options.grammar = studio.map_ai.grammar(operation) }
     let target = if operation == "章構成を生成" { s.project.chapters.len() } else { index }
     let context = try { studio.context.build(s.project,target,operation,instruction,options.context,options.max_tokens)? } catch {
         studio.context.TooLong { message } => fail store.Error { message }
@@ -125,35 +176,33 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str) -> (Ru
         }
         options.grammar = studio.ai.grammar(k,multiple,ids)
     }
-    let params = "backend=${info.backend}  model=${s.loaded_path}  temperature=${options.temperature}  top_p=${options.top_p}  max_tokens=${options.max_tokens}  context=${options.context}  grammar=${!options.grammar.is_empty()}"
+    let params = "試行 ${j.attempts}   backend=${info.backend}  device=${info.device_index}  model=${s.loaded_path}  temperature=${options.temperature}  top_p=${options.top_p}  max_tokens=${options.max_tokens}  context=${options.context}  grammar=${!options.grammar.is_empty()}"
     let chapter_id = if has_chapter && operation != "章構成を生成" { s.project.chapters[index].id.clone() } else { "" }
     let record = studio.Generation {
-        id:store.new_id()?, project_id:s.project.id.clone(), chapter_id,
+        id:store.new_id()?, project_id:s.project.id.clone(), job_id:j.id.clone(), batch_id:j.batch_id.clone(), chapter_id,
         operation:operation.clone(), model:info.model_name.clone(), quantization:info.quantization.clone(),
         prompt:instruction, context, parameters:params, seed:options.seed, status:"生成中", created:std.sys.Clock.wall().ns
     }
     let prefix = "部分再生成："
     let selected_key = if operation.starts_with(prefix) { operation[prefix.len()..].clone() } else { "" }
-    (Run { record,kind,multiple,entity_id:id,selected_key }, move options)
+    (Run { record,kind,multiple,entity_id:id,selected_key,start:j.start,end:j.end,source:j.source.clone(),limit:options.max_tokens,mapping:j.kind == "Map" }, move options)
 }
 
 priv fn start_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,kind:Option<studio.ai.Kind>,operation:str)
     needs {std.sys.Random,std.sys.Clock} fails {store.Error} {
-    if app.model.busy(s.model) || s.generation.current.is_some() { fail store.Error { message:"すでに処理中です" } }
-    if s.generation.review.is_some() { fail store.Error { message:"前の候補を確認してください" } }
-    let (run,opts) = prepare_run(s,kind,operation)?
-    let prompt = "${run.record.prompt}\n\n${run.record.context}"
-    if !app.model.submit(models,mut s.model,.Generate { prompt,options:move opts }) {
-        fail store.Error { message:"生成を開始できません" }
-    }
-    record_run(mut s,disk,run.record)
-    s.generation.current = .Some(move run)
-    notice(mut s,"$operation  ·  生成中    Esc で停止",false)
+    let j = request_job(s,kind,operation)?
+    dispatch_run(mut s,models,disk,j)?
 }
 
 priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project) -> Vec<studio.ai.Candidate> {
     finish_record(mut run,model)
     if run.record.status != "生成完了" { return [] }
+    if run.mapping {
+        run.map_nodes = try { studio.map_ai.validate(run.record.operation,model.output)? } catch {
+            studio.map_ai.Invalid { message } => { run.record.status = message; return [] }
+        }
+        return []
+    }
     if run.kind is .Some(kind) {
         let out = try { studio.ai.validate(kind,run.multiple,model.output,p)? } catch {
             studio.ai.Invalid { message,.. } => { run.record.status = message; return [] }
@@ -167,8 +216,42 @@ priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project) -
 priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
     let .Some(run) = std.mem.replace(mut b.work.generation.current,.None) else { return }
     let choices = result_status(mut run,b.work.model,b.work.project)
+    let i = studio.job_index(b.work.jobs,run.record.job_id)
+    b.work.running = ""
+    if i >= b.work.jobs.len() { return }
+    let j = b.work.jobs[i].clone()
+    j.rate = run.record.tokens_sec
+    if j.status == "Cancelled" {
+        run.record.status = "停止"
+    } else if j.status == "Pending" {
+        run.record.status = "一時停止"
+    } else if b.work.quitting || j.status == "Paused" {
+        j.status = "Paused"
+        run.record.status = "一時停止"
+    } else if b.work.model.stats.cancelled || j.status == "Cancelled" {
+        j.status = "Cancelled"
+        run.record.status = "停止"
+    } else if run.record.status != "生成完了" {
+        j.error = run.record.status.clone()
+        j.status = if j.attempts <= j.retries { "Pending" } else { "Failed" }
+    } else {
+        j.cursor += 1
+        j.status = if j.cursor < j.total { "Pending" } else { "Completed" }
+        if j.kind == "Variant" && j.status == "Pending" {
+            j.seed = if j.seed == std.u32.MAX { 0 } else { j.seed+1 }
+            j.attempts = 0
+        }
+    }
     record_run(mut b.work,disk,run.record)
-    if run.record.status == "生成完了" {
+    remember_job(mut b.work,disk,j)
+    if j.status == "Completed" {
+        b.work.generation.alternatives.clear()
+        if j.kind == "Variant" {
+            for g in b.work.history {
+                if g.job_id == j.id && g.status == "生成完了" { b.work.generation.alternatives.push(g.clone()) }
+            }
+            if !b.work.generation.alternatives.is_empty() { run.record = b.work.generation.alternatives[0].clone() }
+        }
         let operation = run.record.operation.clone()
         b.work.generation.review = .Some(move run)
         b.work.generation.proposals = move choices
@@ -177,7 +260,10 @@ priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
             dialog(mut b,"proposal","$operation  ·  内容の確認","",0)
         }
         notice(mut b.work,"候補を生成しました。内容を確認して採用できます",false)
-    } else {
+    } else if j.status == "Pending" {
+        notice(mut b.work,if j.error.is_empty() { "次の案を生成します" } else { "条件に従い再試行します" },false)
+    } else if j.status == "Paused" { notice(mut b.work,"一時停止しました",false) }
+    else {
         let partial = if run.record.output.is_empty() { "" } else { "  ·  部分出力は生成履歴に保存" }
         notice(mut b.work,"${run.record.status}$partial",!b.work.model.stats.cancelled)
     }

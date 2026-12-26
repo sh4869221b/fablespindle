@@ -1,0 +1,342 @@
+namespace app
+
+pub struct Work { pub project:studio.Project, pub job:studio.Job }
+
+priv fn worker_job(j:studio.Job) -> bool {
+    j.kind == "Batch" || j.kind == "Series" || j.kind == "Analyze"
+}
+
+priv fn unlock(mut s:AppState,j:studio.Job) {
+    s.locked.retain({ id => id != j.project_id })
+    s.committing.retain({ id => id != j.id })
+    if s.running == j.id {
+        s.running = ""
+        for item in s.jobs {
+            if s.locked.contains(item.project_id) && item.status == "Running" { s.running = item.id.clone(); break }
+        }
+    }
+}
+
+priv fn saved_step(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,j:studio.Job,move p:studio.Project,runs:[studio.Generation]) {
+    let i = studio.job_index(b.work.jobs,j.id)
+    if i >= b.work.jobs.len() { unlock(mut b.work,j); return }
+    let requested = b.work.jobs[i].status.clone()
+    unlock(mut b.work,j)
+    if j.status == "Pending" && (requested == "Paused" || requested == "Cancelled") {
+        // The disk worker just committed the new stage. Only the requested
+        // status may be applied to it, never the old chapter cursor.
+        let updated = j.clone()
+        updated.status = requested
+        remember_job(mut b.work,disk,updated)
+    } else { b.work.jobs[i] = j.clone() }
+    for item in mut b.work.library {
+        if item.id == p.id {
+            item = p.clone()
+            for c in mut item.chapters { c.body.clear() }
+            item.map = studio.MindMap {}
+            item.facts.clear()
+            break
+        }
+    }
+    if b.work.project.id == j.project_id {
+        let n = b.work.nav.chapter
+        let refresh = n < p.chapters.len() && (n >= b.work.project.chapters.len() || b.work.project.chapters[n].body != p.chapters[n].body)
+        b.work.project = move p
+        if refresh { editor_for(mut b,mut l,n) }
+        for g in runs { show_history(mut b.work,g) }
+        if j.status == "Completed" && (j.kind == "Analyze" || j.kind == "Batch") {
+            b.work.analysis = AnalysisState {run:j.id.clone(),mode:if j.kind == "Analyze" { j.target.clone() } else { "Full Analysis" }}
+        }
+    }
+    if j.status == "Completed" {
+        notice(mut b.work,"${j.operation} が完了しました",false)
+        refresh_search(mut b.work,disk)
+    }
+}
+
+priv fn fail_job(mut s:AppState,disk:app.disk.Bus,j:studio.Job,message:str) {
+    let job = j.clone()
+    job.status = "Failed"
+    job.error = message.clone()
+    unlock(mut s,job)
+    remember_job(mut s,disk,job)
+    notice(mut s,message,true)
+}
+
+priv fn load_for_job(mut s:AppState,models:app.model.Bus,j:studio.Job) -> bool fails {store.Error} {
+    if s.model.loaded.is_some() && j.model.is_empty() { return true }
+    for i in 0..s.settings.registered.len() {
+        let model = s.settings.registered[i]
+        if model.path != j.model { continue }
+        let device = device_index(s.settings,model.backend)
+        if s.model.loaded is .Some(info) && info.backend == model.backend && info.device_index == device && s.loaded_path == model.path { return true }
+        let path = model.path.clone()
+        let backend = model.backend.clone()
+        if !app.model.submit(models,mut s.model,.Load {path:path.clone(),backend,device}) {
+            fail store.Error { message:"指定モデルを読み込めません" }
+        }
+        s.loading_path = move path
+        s.model_job = j.id.clone()
+        notice(mut s,"ジョブのモデルを読み込みます",false)
+        return false
+    }
+    fail store.Error { message:"ジョブに設定したモデルを登録・ロードしてください" }
+}
+
+priv fn step_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inference.Options)
+    needs {std.sys.Random,std.sys.Clock} fails {store.Error} {
+    if j.stage == "作品情報" { post_request(s,p,j)? }
+    else if j.stage == "本文解析" { analysis_request(s,p,j)? }
+    else { writing_request(s,p,j)? }
+}
+
+priv fn advance_work(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:studio.Settings)
+    needs {std.sys.Random,std.sys.Clock} fails {store.Error} {
+    j.status = "Pending"
+    j.error = ""
+    j.rate = run.record.tokens_sec
+    if j.stage == "作品情報" { post_result(mut p,mut j,run)? }
+    else if j.stage == "本文解析" {
+        analysis_result(mut p,mut j,run,prefs)?
+        if j.status == "Completed" && j.kind == "Batch" {
+            j.status = "Pending"
+            j.stage = if studio.batch.metadata_needed(j.options) { "作品情報" } else { "一括出力" }
+        }
+    } else { write_result(mut p,mut j,run)? }
+    if j.stage == "一括出力" { p.status = "Review" }
+    j.attempts = 0
+    studio.set(mut j.options,"JSON修復","")
+}
+
+priv fn checkpoint_work(mut s:AppState,disk:app.disk.Bus,w:Work,completed:Run) needs {std.sys.Clock,std.sys.Random} {
+    let i = studio.job_index(s.jobs,w.job.id)
+    if i == s.jobs.len() { unlock(mut s,w.job); return }
+    let j = w.job.clone()
+    let run = completed.clone()
+    let current = s.jobs[i].status.clone()
+    let p = w.project.clone()
+    let halted = current != "Running" || s.quitting
+    let failed = run.record.status != "生成完了"
+    let message = run.record.status.clone()
+    if !halted && !failed {
+        try { advance_work(mut p,mut j,run,s.settings)? } catch {
+            store.Error {message:reason} => { failed = true; message = reason }
+        }
+    }
+    if halted || failed {
+        let previous = w.job.clone()
+        if halted || message == "停止" {
+            previous.status = if current == "Cancelled" { "Cancelled" } else if current == "Pending" { "Pending" }
+                else if current == "Paused" || s.quitting { "Paused" } else { "Cancelled" }
+            run.record.status = if previous.status == "Pending" { "一時停止" } else { job_label(previous.status) }
+        } else {
+            previous.status = if previous.attempts <= previous.retries { "Pending" } else { "Failed" }
+            previous.error = message.clone()
+            run.record.status = message.clone()
+            notice(mut s,message,true)
+        }
+        unlock(mut s,previous)
+        record_run(mut s,disk,run.record)
+        remember_job(mut s,disk,previous)
+        return
+    }
+    run.record.status = if w.job.stage == "本文解析" || w.job.stage == "作品情報" { "解析候補を保存" } else { "下書きに保存" }
+    s.committing.push(j.id.clone())
+    send_disk(mut s,disk,.Checkpoint { project:move p,job:move j,runs:[run.record.clone()] })
+}
+
+// Reserve only the works which fit the model. A job never owns the editor's
+// live buffer. Its newly checkpointed project is installed after the disk ACK.
+priv fn reserve(mut s:AppState,disk:app.disk.Bus,index:u64) {
+    let j = s.jobs[index].clone()
+    j.status = "Running"
+    j.error = ""
+    j.attempts += 1
+    s.jobs[index] = j.clone()
+    if s.running.is_empty() { s.running = j.id.clone() }
+    s.locked.push(j.project_id.clone())
+    if j.stage == "一括出力" { send_disk(mut s,disk,.BatchExport(move j)) }
+    else { send_disk(mut s,disk,.BeginJob(move j)) }
+}
+
+priv fn dispatch_next(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus)
+    -> bool needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let i = studio.next_job(b.work.jobs)
+    if i >= b.work.jobs.len() { b.work.queue_active = false; return false }
+    let j = b.work.jobs[i].clone()
+    if j.kind == "Export" || j.kind == "MapExport" { queue_export(mut b.work,disk,j); return true }
+    if !worker_job(j) && b.work.project.id != j.project_id {
+        let waiting = j.clone()
+        waiting.status = "Paused"
+        waiting.error = "対象の作品を開いて再開してください"
+        remember_job(mut b.work,disk,waiting)
+        return true
+    }
+    if b.work.dirty && b.work.project.id == j.project_id && worker_job(j) {
+        if !b.work.settings.autosave {
+            j.status = "Paused"
+            j.error = "編集した作品を保存してから再開してください"
+            remember_job(mut b.work,disk,j)
+            return true
+        }
+        save(mut b.work,disk)
+        return true
+    }
+    if j.stage != "一括出力" && !load_for_job(mut b.work,models,j)? { return true }
+    if !worker_job(j) {
+        if !j.chapter_id.is_empty() {
+            let n = outline_find(b.work.project,j.chapter_id)
+            if n != b.work.nav.chapter && n < b.work.project.chapters.len() { editor_for(mut b,mut l,n) }
+        }
+        dispatch_run(mut b.work,models,disk,j)?
+        return true
+    }
+    reserve(mut b.work,disk,i)
+    if j.kind == "Batch" && j.stage != "一括出力" && b.work.model.loaded is .Some(info) {
+        let limit = batch_limit(b.work,j,info)
+        let order = job_order(b.work)
+        for other in order {
+            if b.work.locked.len() >= limit { break }
+            let next = b.work.jobs[other]
+            if next.batch_id != j.batch_id || next.status != "Pending" || next.model != j.model || next.stage != j.stage { continue }
+            if next.project_id == b.work.project.id && b.work.dirty { continue }
+            reserve(mut b.work,disk,other)
+        }
+    }
+    true
+}
+
+priv fn skip_written(mut w:Work) -> bool {
+    if w.job.stage != "本文" { return false }
+    let n = outline_find(w.project,w.job.chapter_id)
+    if n >= w.project.chapters.len() { return false }
+    let c = w.project.chapters[n]
+    if c.status != "Completed" && c.body.is_empty() { return false }
+    w.job.status = "Pending"
+    w.job.attempts = 0
+    next_chapter(mut w.job)
+    true
+}
+
+priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
+    needs {std.sys.Random,std.sys.Clock} {
+    let pending = std.mem.replace(mut s.working,[])
+    let inputs = Vec.new<app.model.GroupInput>()
+    for work in pending {
+        let w = work.clone()
+        let i = studio.job_index(s.jobs,w.job.id)
+        if i >= s.jobs.len() || s.jobs[i].status != "Running" || s.quitting {
+            unlock(mut s,w.job)
+            continue
+        }
+        if skip_written(mut w) {
+            s.committing.push(w.job.id.clone())
+            send_disk(mut s,disk,.Checkpoint {project:w.project.clone(),job:w.job.clone(),runs:[]})
+            continue
+        }
+        let (run,opts) = try { step_request(s,w.project,w.job)? } catch {
+            store.Error {message} => { fail_job(mut s,disk,w.job,message); continue }
+        }
+        w.job.generation_id = run.record.id.clone()
+        s.jobs[i].generation_id = run.record.id.clone()
+        let repair = studio.get(w.job.options,"JSON修復")
+        if !repair.is_empty() {
+            run.record.parameters.push("  手動JSON修復")
+            run.record.output = repair
+            run.record.status = "生成完了"
+            checkpoint_work(mut s,disk,w,run)
+            continue
+        }
+        let prompt = "${run.record.prompt}\n\n${run.record.context}"
+        inputs.push(app.model.GroupInput {prompt,options:move opts})
+        s.workers.push(move run)
+        s.working.push(move w)
+    }
+    if inputs.is_empty() { return }
+    let ok = if inputs.len() == 1 {
+        app.model.submit(models,mut s.model,.Generate {prompt:inputs[0].prompt.clone(),options:inputs[0].options.clone()})
+    } else { app.model.submit_group(models,mut s.model,move inputs) }
+    if !ok {
+        let rejected = std.mem.replace(mut s.working,[])
+        for w in rejected { fail_job(mut s,disk,w.job,"推論を開始できません。モデルとVRAMを確認してください") }
+        s.workers.clear()
+        return
+    }
+    for i in 0..s.workers.len() {
+        let record = s.workers[i].record.clone()
+        record_run(mut s,disk,record)
+    }
+}
+
+priv fn finish_steps(mut s:AppState,disk:app.disk.Bus) needs {std.sys.Random,std.sys.Clock} {
+    let works = std.mem.replace(mut s.working,[])
+    let runs = std.mem.replace(mut s.workers,[])
+    for i in 0..works.len() {
+        let run = runs[i].clone()
+        if i < s.model.group.len() {
+            let slot = s.model.group[i]
+            let result = app.model.Manager { output:slot.output.clone(),stats:slot.stats,failure:slot.failure.clone() }
+            finish_record(mut run,result)
+        } else { finish_record(mut run,s.model) }
+        checkpoint_work(mut s,disk,works[i],run)
+    }
+}
+
+priv fn process_jobs(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus)
+    -> bool needs {std.sys.Random,std.sys.Clock} {
+    if app.model.busy(b.work.model) { return false }
+    if !b.work.workers.is_empty() { finish_steps(mut b.work,disk); return true }
+    if b.work.generation.current.is_some() {
+        completed_generation(mut b,disk)
+        return true
+    }
+    if !b.work.model_job.is_empty() {
+        let id = std.mem.replace(mut b.work.model_job,"")
+        let i = studio.job_index(b.work.jobs,id)
+        if i < b.work.jobs.len() && b.work.model.failure is .Some(error) {
+            let msg = error.message.clone()
+            let job = b.work.jobs[i].clone()
+            fail_job(mut b.work,disk,job,msg)
+            return true
+        }
+    }
+    if b.work.quitting || b.work.opening || b.work.pending != 0 { return false }
+    if !b.work.working.is_empty() { start_step(mut b.work,models,disk); return true }
+    if !b.work.queue_active || !b.work.running.is_empty() || b.work.generation.review.is_some() ||
+        !b.work.nav.dialog.is_empty() || !b.doc.preedit.is_empty() { return false }
+    try { dispatch_next(mut b,mut l,models,disk)? }
+    catch {
+        store.Error {message} => {
+            let i = studio.next_job(b.work.jobs)
+            if i < b.work.jobs.len() {
+                let j = b.work.jobs[i].clone()
+                fail_job(mut b.work,disk,j,message)
+            }
+            true
+        }
+    }
+}
+
+priv fn batch_limit(s:AppState,j:studio.Job,info:inference.Capabilities) -> u64 {
+    let size = if j.stage == "本文解析" || j.stage == "作品情報" { 12288u32 } else { 8192u32 }
+    let context = std.num.min(info.context,std.num.parse_u32(studio.get(j.options,"文脈量")) ?? size)
+    inference.concurrency(info,studio.get(j.options,"並行度"),context,studio.get(s.settings.options,"VRAM Policy"))
+}
+
+priv fn stop_one(mut s:AppState,models:app.model.Bus,id:str) {
+    if s.workers.len() > 1 {
+        for i in 0..s.workers.len() {
+            if s.workers[i].record.job_id == id { app.model.stop_slot(models,i); return }
+        }
+    } else if id == s.running { app.model.stop(models,mut s.model) }
+}
+
+priv fn job_rate(s:AppState,j:studio.Job) -> u64 {
+    for i in 0..s.workers.len() {
+        if s.workers[i].record.job_id != j.id { continue }
+        let stats = if i < s.model.group.len() { s.model.group[i].stats } else { s.model.stats }
+        if stats.elapsed_us <= 0 { return 0 }
+        return (stats.generated_tokens.to_f64()*1000000.0/stats.elapsed_us.to_f64()).to_u64()
+    }
+    j.rate.to_u64()
+}

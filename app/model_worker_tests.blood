@@ -19,7 +19,7 @@ test "the engine worker streams to the UI and rejects a concurrent request" {
             defer std.tasks.Task.join_ok(move worker)
             defer shutdown(b)
             let m = Manager {}
-            assert submit(b,mut m,.Load { backend: "fake", path: "" })
+            assert submit(b,mut m,.Load { device:0,backend: "fake", path: "" })
             drain(b,mut m)?
             assert m.status == .Ready
             let params = inference.Options { fake_text: ["海の","灯。"] }
@@ -50,7 +50,7 @@ test "inspection failure preserves the loaded session for subsequent generation"
             defer std.tasks.Task.join_ok(move worker)
             defer shutdown(b)
             let m = Manager {}
-            assert submit(b,mut m,.Load { backend:"fake", path:"" })
+            assert submit(b,mut m,.Load { device:0,backend:"fake", path:"" })
             drain(b,mut m)?
             assert submit(b,mut m,.Inspect(path.clone()))
             assert m.status == .Inspecting && !submit(b,mut m,.Unload)

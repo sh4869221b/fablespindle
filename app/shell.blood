@@ -58,7 +58,7 @@ priv fn navigation(mut f: app.ui.Frame, s: AppState) {
     if has_project(s) {
         y += 10.0
         caption(mut f,.Left,mut y,s.project.title)
-        for p in [Page.Project,.Idea,.Bible,.Characters,.Locations,.Plot,.Outline,.Manuscript,.Summary,.History,.Export] {
+        for p in [Page.Project,.Idea,.Map,.Bible,.Characters,.Locations,.Timeline,.Plot,.Outline,.Manuscript,.Summary,.Analyze,.Review,.History,.Export] {
             nav_link(mut f,mut y,p,current)
         }
     }
@@ -98,7 +98,18 @@ priv fn bar(mut f: app.ui.Frame, s: AppState) {
 
 priv fn status_bar(mut f: app.ui.Frame, s: AppState) {
     let y = f.height-37.0
+    let active = studio.job_index(s.jobs,s.running)
+    let count = queue_count(s)
     let text = if s.message.is_empty() { "ローカル保存" } else { s.message.clone() }
+    if !s.error && active < s.jobs.len() {
+        let j = s.jobs[active]
+        text = "${j.stage}  ·  ジョブ $count 件"
+        if !j.batch_id.is_empty() {
+            let total = 0u64
+            for other in s.jobs { if other.batch_id == j.batch_id { total += 1 } }
+            text.push("   一括 ${j.ordinal}/$total")
+        }
+    } else if !s.error && count > 0 { text.push("  ·  待機 $count 件") }
     if f.width < 1000.0 {
         app.ui.put(mut f,.Window,app.ui.rect(12.0,y-5.0,f.width-24.0,19.0),
             card_item(if s.error { .Warning } else { .Caption },text,"","",0))
@@ -122,6 +133,13 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
         input.selected = true
         row(mut f,.Overlay,mut y,62.0,move input)
         button(mut f,.Overlay,mut y,"決定    Enter","apply",true)
+    } else if nav.dialog == "selection" {
+        let modes = selection_modes()
+        for i in 0..modes.len() {
+            let mode = modes[i]
+            let label = if mode == "Add to Story Bible" { "世界設定への追加候補を作成" } else { studio.analysis.mode_label(mode) }
+            row(mut f,.Overlay,mut y,36.0,card_item(.Menu,label,mode,"selection-analyze",i))
+        }
     } else if nav.dialog == "commands" {
         for cmd in commands(b.work) {
             row(mut f,.Overlay,mut y,38.0,card_item(.Menu,cmd.name,"",cmd.id,cmd.index))
@@ -132,7 +150,7 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
     }
     else if nav.dialog == "proposal" { candidate_view(mut f,b.work,mut y) }
     else if nav.dialog == "chapters" || nav.dialog == "chapter_status" { chapter_menu(mut f,b.work,mut y) }
-    else { archive_view(mut f,b.work,mut y) }
+    else if !map_overlay(mut f,b.work,mut y) { archive_view(mut f,b.work,mut y) }
     if b.work.error && nav.dialog != "confirm" {
         paragraph(mut f,.Overlay,mut y,b.work.message)
     }
@@ -149,45 +167,24 @@ priv fn arrange(mut b: Book, w: app.wire.Window) {
     let page = b.work.nav.page
     if page != .Manuscript || f.height >= 480.0 { heading(mut f,.Center,mut y,page_name(page)) }
     if b.work.generation.current.is_some() { progress_view(mut f,b.work,mut y) }
+    else if (page == .Manuscript || page == .Analyze || page == .Review) && !b.work.workers.is_empty() {
+        work_progress(mut f,b.work,mut y)
+    }
     if b.work.generation.review.is_some() { button(mut f,.Center,mut y,"生成候補を確認","review",true) }
     match page {
         .Library | .Project => library_view(mut f,b.work,mut y,mut side),
-        .Jobs => {
-            paragraph(mut f,.Center,mut y,model_status(b.work))
-            paragraph(mut f,.Center,mut y,"保存・読込の処理件数  ${b.work.pending}")
-            if b.work.model.status is .Generating | .Stopping {
-                button(mut f,.Center,mut y,"生成を停止","stop",false)
-            }
-        },
+        .Map => map_view(mut f,b.work,mut y,mut side),
+        .Jobs => jobs_view(mut f,b.work,mut y,mut side),
         .Models => models_view(mut f,b.work,mut y,mut side),
         .History => history_view(mut f,b.work,mut y,mut side),
         .Summary => summary_view(mut f,b.work,mut y,mut side),
         .Manuscript => chapter_view(mut f,b.work,mut y,mut side),
-        .Idea | .Bible | .Characters | .Locations => planning_view(mut f,b.work,mut y,mut side),
+        .Analyze | .Review => analysis_view(mut f,b.work,mut y,mut side),
+        .Idea | .Bible | .Characters | .Locations | .Timeline => planning_view(mut f,b.work,mut y,mut side),
         .Outline | .Plot => outline_view(mut f,b.work,mut y,mut side),
-        .Export => {
-            caption(mut f,.Center,mut y,"保存済みの章をこの順番で書き出します")
-            for i in 0..b.work.project.chapters.len() {
-                let chapter = b.work.project.chapters[i]
-                caption(mut f,.Center,mut y,"${i+1}   ${chapter.title}     ·     ${std.text.grapheme_count(chapter.body)} 文字")
-            }
-            if b.work.dirty {
-                button(mut f,.Center,mut y,"変更を保存","save",true)
-            } else if !b.work.project.chapters.is_empty() {
-                pair(mut f,.Center,mut y,("TXT を書き出す","txt"),("Markdown を書き出す","markdown"))
-            }
-            caption(mut f,.Right,mut side,"書き出し先")
-            paragraph(mut f,.Right,mut side,std.path.join(b.work.directory,"exports"))
-            if !b.work.published.is_empty() {
-                caption(mut f,.Right,mut side,"最後に書き出したファイル")
-                paragraph(mut f,.Right,mut side,b.work.published)
-            }
-        },
+        .Export => publishing_view(mut f,b.work,mut y,mut side),
         .Settings => settings_view(mut f,b.work,mut y,mut side),
-        .Batch => {
-            paragraph(mut f,.Center,mut y,"一括制作は Phase 2 で対応予定です。現在は作品ごとに執筆できます。")
-        },
-        _ => {}
+        .Batch => batch_view(mut f,b.work,mut y,mut side),
     }
     if side == 20.0 {
         caption(mut f,.Right,mut side,"保存先")
@@ -205,7 +202,24 @@ priv fn commands(s: AppState) -> Vec<Action> {
     if s.model.status == .Generating { entries.push(Action { name:"生成を停止    Esc", id:"stop" }) }
     if s.generation.review.is_some() { entries.push(Action { name:"生成候補を確認", id:"review" }) }
     entries.push(Action { name:"新規作品", id:"new" })
+    entries.push(Action { name:"本棚を開く    Ctrl O", id:"library" })
+    entries.push(Action { name:"作品横断検索    Ctrl Shift F",id:"global_search" })
+    entries.push(Action { name:"モデルを開く    Ctrl M", id:"models" })
+    entries.push(Action { name:"新規一括制作を開始",id:"batch-new" })
+    if !batch_id(s).is_empty() {
+        entries.push(Action {name:"一括制作を一時停止",id:"batch-pause"})
+        entries.push(Action {name:"一括制作を再開",id:"batch-resume"})
+    }
+    entries.push(Action { name:"TXT・Markdown を取り込む",id:"import_text" })
     if has_project(s) {
+        entries.push(Action { name:"EPUB を書き出す",id:"epub" })
+        if !s.project.chapters.is_empty() {
+            entries.push(Action { name:"本文を解析    Ctrl Shift A",id:"analyze-full" })
+            entries.push(Action { name:"選択範囲を解析",id:"analyze-selection" })
+            entries.push(Action { name:"作品をレビュー",id:"review-novel" })
+            entries.push(Action { name:"連続章を生成",id:"series" })
+        }
+        entries.push(Action { name:"全編を生成",id:"series-all" })
         entries.push(Action { name:"保存    Ctrl S", id:"save" })
         if s.nav.page == .Manuscript {
             entries.push(Action { name:"本文を検索    Ctrl F", id:"search" })
@@ -218,7 +232,6 @@ priv fn commands(s: AppState) -> Vec<Action> {
         entries.push(Action { name:"章構成を生成", id:"suggest", index:4 })
     }
     for page in pages() {
-        if page is .Map | .Timeline | .Analyze | .Review { continue }
         if !has_project(s) && !(page is .Library | .Settings | .Jobs | .Models | .Batch) { continue }
         entries.push(Action { name:page_name(page), id:"page", index:page_index(page) })
     }

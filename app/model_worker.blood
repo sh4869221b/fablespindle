@@ -1,10 +1,19 @@
 namespace app.model
 
 pub enum Request {
-    Load { backend: str, path: str },
+    Load { backend: str, path: str,device:u64 },
     Inspect(str),
     Unload,
-    Generate { prompt: str, options: inference.Options }
+    Generate { prompt: str, options: inference.Options },
+    GenerateGroup(Vec<GroupInput>)
+}
+
+pub struct GroupInput { pub prompt:str, pub options:inference.Options }
+pub struct GroupResult {
+    pub output:str = ""
+    pub stats:inference.Stats = inference.Stats {}
+    pub failure:Option<inference.Error> = .None
+    pub done:bool = false
 }
 
 pub struct Inspection { pub path: str, pub info: inference.Capabilities, pub bytes: u64 }
@@ -16,6 +25,9 @@ pub enum Update {
     Token { text: str, stats: inference.Stats },
     Memory(inference.Capabilities),
     Finished(inference.Stats),
+    GroupToken { index:u64, text:str, stats:inference.Stats },
+    GroupDone { index:u64, stats:inference.Stats, failure:Option<inference.Error> },
+    GroupFinished,
     Failed { error: inference.Error, stats: inference.Stats, loaded: Option<inference.Capabilities> }
 }
 
@@ -24,13 +36,15 @@ pub struct Bus {
     priv requests: std.sync.Channel<Request>
     priv updates: std.sync.Channel<Update>
     priv stop: std.sync.Atomic<bool>
+    priv slot_stops: std.sync.Atomic<u32>
 }
 
 pub fn bus() -> Bus {
     Bus {
         requests: std.sync.Channel.new<Request>(1),
         updates: std.sync.Channel.unbounded<Update>(),
-        stop: std.sync.Atomic.new(false)
+        stop: std.sync.Atomic.new(false),
+        slot_stops:std.sync.Atomic.new(0u32)
     }
 }
 
@@ -56,6 +70,7 @@ pub struct Manager {
     pub stats: inference.Stats = inference.Stats {}
     pub output: str = ""
     pub failure: Option<inference.Error> = .None
+    pub group:Vec<GroupResult> = []
 }
 
 pub fn busy(m: Manager) -> bool {
@@ -68,11 +83,22 @@ pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
         .Load { .. } => Status.Loading,
         .Inspect(_) => Status.Inspecting,
         .Unload => Status.Unloading,
-        .Generate { .. } => Status.Generating
+        .Generate { .. } | .GenerateGroup(_) => Status.Generating
     }
     if status == .Generating && m.loaded.is_none() { return false }
+    let size = 0u64
+    if request is .GenerateGroup(inputs) {
+        let .Some(info) = m.loaded else { return false }
+        if inputs.is_empty() || inputs.len()>4 { return false }
+        let ctx = group_context(inputs)
+        if inputs.len()>inference.concurrency(info,"4",ctx,"Balanced") { return false }
+        size = inputs.len()
+    }
     b.stop.store(false,.Release)
+    b.slot_stops.store(0u32,.Release)
     if b.requests.try_send(move request).is_err() { return false }
+    m.group.clear()
+    for _ in 0..size { m.group.push(GroupResult {}) }
     m.status = status
     m.failure = .None
     m.inspected = .None
@@ -81,6 +107,36 @@ pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
         m.stats = inference.Stats {}
     }
     true
+}
+
+priv fn group_context(inputs:[GroupInput])->u32 {
+    let context = 0u32
+    for input in inputs { context = std.num.max(context,input.options.context) }
+    context
+}
+
+pub fn submit_group(b:Bus,mut m:Manager,move inputs:Vec<GroupInput>)->bool {
+    submit(b,mut m,.GenerateGroup(move inputs))
+}
+
+pub fn stop_slot(b:Bus,index:u64) {
+    if index<4 { let _ = b.slot_stops.fetch_or(1u32<<index.to_u32(),.AcqRel) }
+}
+
+priv fn group_stopped(b:Bus,index:u64)->bool {
+    b.stop.load(.Acquire) || b.slot_stops.load(.Acquire)&(1u32<<index.to_u32())!=0
+}
+
+priv fn group_totals(mut m:Manager) {
+    let stats = inference.Stats {}
+    for result in m.group {
+        stats.generated_tokens = stats.generated_tokens.saturating_add(result.stats.generated_tokens)
+        stats.prompt_tokens = stats.prompt_tokens.saturating_add(result.stats.prompt_tokens)
+        stats.elapsed_us = std.num.max(stats.elapsed_us,result.stats.elapsed_us)
+        stats.cancelled = stats.cancelled || result.stats.cancelled
+        stats.limited = stats.limited || result.stats.limited
+    }
+    m.stats = stats
 }
 
 pub fn stop(b: Bus, mut m: Manager) {
@@ -117,6 +173,22 @@ pub fn poll(b: Bus, mut m: Manager) -> bool {
                 m.stats = move stats
                 m.status = .Ready
             },
+            .GroupToken { index,text,stats } => {
+                if index < m.group.len() {
+                    m.group[index].output.push(text)
+                    m.group[index].stats = stats
+                    group_totals(mut m)
+                }
+            },
+            .GroupDone { index,stats,failure } => {
+                if index < m.group.len() {
+                    m.group[index].stats = stats
+                    m.group[index].failure = move failure
+                    m.group[index].done = true
+                    group_totals(mut m)
+                }
+            },
+            .GroupFinished => { m.status = .Ready },
             .Failed { error, stats, loaded } => {
                 if m.status != .Inspecting { m.stats = move stats }
                 m.loaded = move loaded
@@ -126,6 +198,83 @@ pub fn poll(b: Bus, mut m: Manager) -> bool {
         }
     }
     changed
+}
+
+priv fn group_done(b:Bus,index:u64,stats:inference.Stats,move failure:Option<inference.Error>) {
+    let _ = b.updates.send(.GroupDone {index,stats,failure:move failure})
+}
+
+// The model is owned once by this worker. Advance a token (or prefill block)
+// from each live session in order so no context shares its KV or sampler.
+priv fn execute_group(b:Bus,mut engine:inference.Engine,inputs:[GroupInput]) -> Update needs {inference.Native} {
+    let count = inputs.len()
+    let info = inference.live_capabilities(engine)
+    let allowed = if info is .Some(loaded) { inference.concurrency(loaded,"4",group_context(inputs),"Balanced") } else { 0u64 }
+    if count>allowed || count>4 {
+        for index in 0..count {
+            group_done(b,index,inference.Stats {},.Some(inference.Error {kind:.Memory,message:"現在のモデルまたはVRAMでは指定件数を同時生成できません"}))
+        }
+        return .GroupFinished
+    }
+    let active = [false;4]
+    let deadlines = [0u64;4]
+    for index in 0..count {
+        if group_stopped(b,index) {
+            group_done(b,index,inference.Stats {cancelled:true},.None)
+            continue
+        }
+        let input = inputs[index]
+        let result = try inference.begin_slot(mut engine,index,input.prompt,input.options)
+        match move result {
+            .Ok(_) => {
+                active[index] = true
+                deadlines[index] = std.perf.now_ns()+300_000_000_000
+            },
+            .Err(error) => group_done(b,index,inference.Stats {},.Some(move error))
+        }
+    }
+    let refresh = 0u64
+    loop {
+        let running = false
+        for index in 0..count {
+            if !active[index] { continue }
+            running = true
+            let now = std.perf.now_ns()
+            if group_stopped(b,index) {
+                inference.cancel_slot(mut engine,index)
+                group_done(b,index,inference.slot_stats(engine,index),.None)
+                active[index] = false
+            } else if now>=deadlines[index] {
+                inference.end_slot(mut engine,index)
+                group_done(b,index,inference.slot_stats(engine,index),.Some(inference.Error {kind:.Timeout,message:"生成が時間制限を超えました"}))
+                active[index] = false
+            } else {
+                let result = try inference.next_slot(mut engine,index)
+                match move result {
+                    .Ok(part) => {
+                        let stats = inference.slot_stats(engine,index)
+                        if part.done {
+                            group_done(b,index,stats,.None)
+                            active[index] = false
+                        } else {
+                            let _ = b.updates.send(.GroupToken {index,text:move part.text,stats})
+                        }
+                    },
+                    .Err(error) => {
+                        group_done(b,index,inference.slot_stats(engine,index),.Some(move error))
+                        active[index] = false
+                    }
+                }
+            }
+            if now>=refresh {
+                if inference.live_capabilities(engine) is .Some(info) { let _ = b.updates.send(.Memory(move info)) }
+                refresh = now+1_000_000_000
+            }
+        }
+        if !running { break }
+    }
+    if inference.live_capabilities(engine) is .Some(info) { let _ = b.updates.send(.Memory(move info)) }
+    .GroupFinished
 }
 
 priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Update
@@ -138,8 +287,8 @@ priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Updat
             let info = inference.inspect(path)?
             .Inspected(Inspection { path:path.clone(), info:move info, bytes })
         },
-        .Load { backend, path } => {
-            inference.load_model(mut engine,backend,path)?
+        .Load { backend, path,device } => {
+            inference.load_device(mut engine,backend,path,device)?
             let info = inference.live_capabilities(engine) ?? fail inference.Error { kind: .Model, message: "モデル情報を取得できません" }
             .Loaded(move info)
         },
@@ -147,6 +296,7 @@ priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Updat
             inference.unload_model(mut engine)
             .Unloaded
         },
+        .GenerateGroup(inputs) => execute_group(b,mut engine,inputs),
         .Generate { prompt, options } => {
             let deadline = std.perf.now_ns()+300_000_000_000
             try { inference.begin(mut engine,prompt,options)? } catch {

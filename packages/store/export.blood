@@ -1,8 +1,30 @@
 namespace store
 
-pub fn publish_text(s:ProjectStore,id:str,markdown:bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
-    let p = load(s,id)?
-    if p.chapters.is_empty() { fail Error { message:"書き出す章がありません" } }
+priv fn export_destination(s: ProjectStore, p: studio.Project, ext: str, prefix: str) -> str
+    needs { std.sys.Fs,std.sys.Clock } fails { Error } {
+    let dir = std.path.join(project_dir(s,p.id)?,"exports")
+    let title = p.title.replace("/","／").replace("\n"," ").replace("\r"," ").trim()
+    let label = if title.is_empty() { "原稿" } else { title.clone() }
+    let order = prefix.replace("/","／").replace("\n"," ").replace("\r"," ").trim()
+    let batch = studio.get(p.meta,"一括制作名")
+    let name = if order.is_empty() { label.clone() }
+        else if !batch.is_empty() && title == "$batch $order" { "$order ${batch.replace("/","／").replace("\n"," ").replace("\r"," ")}" }
+        else { "$order $label" }
+    let base = name[..name.floor_char_boundary(std.num.min(160u64,name.len()))].clone()
+    try {
+        let path = std.path.join(dir,"$base.$ext")
+        let n = 1u64
+        while std.sys.Fs.exists(path)? {
+            n += 1
+            path = std.path.join(dir,"$base ($n).$ext")
+        }
+        path
+    } catch {
+        std.sys.IoError { path,kind } => fail Error { message:"書き出し先を確認できません: $path  $kind" }
+    }
+}
+
+priv fn export_text_data(p:studio.Project,markdown:bool) -> Vec<u8> {
     let output = if markdown { "# ${p.title}\n" } else { "${p.title}\n" }
     for chapter in p.chapters {
         output.push(if markdown { "\n## " } else { "\n" })
@@ -11,22 +33,36 @@ pub fn publish_text(s:ProjectStore,id:str,markdown:bool) -> str needs { std.sys.
         output.push(chapter.body)
         if !chapter.body.ends_with("\n") { output.push("\n") }
     }
-    let dir = std.path.join(project_dir(s,id)?,"exports")
-    let ext = if markdown { "md" } else { "txt" }
-    let label = p.title.replace("/","／").replace("\n"," ").replace("\r"," ").trim()
-    let base = if label.is_empty() { "原稿" } else { label[..label.floor_char_boundary(std.num.min(160u64,label.len()))].clone() }
+    std.bytes.of_str(output)
+}
+
+pub fn publish_named(s:ProjectStore,id:str,format:str,prefix:str) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let p = load(s,id)?
+    if p.chapters.is_empty() { fail Error { message:"書き出す章がありません" } }
+    let ext = match format {
+        "txt" => "txt",
+        "markdown" | "md" => "md",
+        "epub" => "epub",
+        _ => fail Error { message:"対応していない出力形式です" }
+    }
+    let bytes = if ext == "epub" { epub_data(p, std.sys.Clock.wall())? }
+        else { export_text_data(p,ext == "md") }
+    let path = export_destination(s,p,ext,prefix)?
     try {
-        let path = std.path.join(dir,"$base.$ext")
-        let n = 1u64
-        while std.sys.Fs.exists(path)? {
-            n += 1
-            path = std.path.join(dir,"$base ($n).$ext")
-        }
-        std.sys.write_text(path,output)?
+        std.sys.Fs.write(path,bytes)?
         path
     } catch {
-        std.sys.IoError { path,kind } => fail Error { message:"書き出しに失敗しました  $path  $kind" }
+        std.sys.IoError { path:failed_path,kind } => fail Error { message:"書き出しに失敗しました  $failed_path  $kind" }
     }
+}
+
+pub fn publish_text(s:ProjectStore,id:str,markdown:bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    publish_named(s,id,if markdown { "markdown" } else { "txt" },"")?
+}
+
+pub fn publish_epub(s:ProjectStore,id:str) -> str needs { std.sys.Fs, std.sys.Clock } fails {Error} {
+    publish_named(s,id,"epub","")?
 }
 
 test "publishing reopens saved Japanese chapters in order and never replaces manuscript files" {

@@ -1,0 +1,106 @@
+namespace store
+
+priv fn put_job(mut tx:sql.Tx,j:studio.Job) needs { sql.Db } fails { sql.Error } {
+    let data = std.json.encode(j)
+    let _ = tx.exec(sql"INSERT INTO jobs VALUES(${j.id},${j.project_id},${j.position},$data) ON CONFLICT(id) DO UPDATE SET position=excluded.position,data=excluded.data")?
+}
+
+// Changes to the order of multiple jobs become visible in the same transaction.
+pub fn update_jobs(s:ProjectStore,changed:[studio.Job],removed:[str])
+    needs { std.sys.Fs,std.sys.Clock } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s),.{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            sql.tx_write(|mut tx:sql.Tx| -> () {
+                for j in changed { put_job(mut tx,j)? }
+                for id in removed { let _ = tx.exec(sql"DELETE FROM jobs WHERE id=$id")? }
+            })?
+        }
+    } catch { e => fail Error { message:"処理状況を保存できませんでした $e" } }
+}
+
+pub fn jobs(s:ProjectStore) -> Vec<studio.Job> needs { std.sys.Fs,std.sys.Clock } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s),.{}) } {
+            let result = Vec.new<studio.Job>()
+            for row in sql.query_as<DataRow>("SELECT data FROM jobs ORDER BY position,id",[])? {
+                result.push(std.json.decode<studio.Job>(row.data)?)
+            }
+            result
+        }
+    } catch {
+        std.json.Bad { .. } => fail Error { message:"保存されたジョブの形式が不正です" },
+        e => fail Error { message:"処理状況を読み込めませんでした $e" }
+    }
+}
+
+// Called once by the process holding library.lock. Starting work again requires
+// an explicit resume for interrupted requests, not just opening the library.
+pub fn recover_jobs(s:ProjectStore) -> Vec<studio.Job> needs { std.sys.Fs,std.sys.Clock } fails { Error } {
+    let queue = jobs(s)?
+    let changed = Vec.new<studio.Job>()
+    for j in mut queue {
+        if j.status == "Running" {
+            j.status = "Paused"
+            j.error = "前回の実行が中断されました。保存済みの段階から再開できます"
+            changed.push(j.clone())
+        }
+    }
+    try {
+        provide { sql.sqlite.Open(db_path(s),.{}) } {
+            // No model task is alive yet. A history row left in progress can
+            // also belong to a pause/cancel recorded just before the crash.
+            let stale = sql.query_as<DataRow>("SELECT data FROM generations WHERE instr(data,'生成中') > 0",[])?
+            if !changed.is_empty() || !stale.is_empty() {
+                sql.tx_write(|mut tx:sql.Tx| -> () {
+                    for j in changed { put_job(mut tx,j)? }
+                    for row in stale {
+                        let g = std.json.decode<studio.Generation>(row.data)?
+                        if g.status != "生成中" { continue }
+                        g.status = "中断"
+                        let data = std.json.encode(g)
+                        let _ = tx.exec(sql"UPDATE generations SET data=$data WHERE id=${g.id}")?
+                    }
+                })?
+            }
+        }
+    } catch {
+        std.json.Bad {..} => fail Error {message:"中断した生成履歴の形式が不正です"},
+        e => fail Error {message:"中断した処理を復旧できませんでした $e"}
+    }
+    queue
+}
+
+test "a chapter and its queued continuation share a checkpoint and survive a restart" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("spindle-queue")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let p = studio.Project { id:new_id()?,title:"白帆",chapters:[
+            studio.Chapter { id:"c1",title:"海",body:"出航した。",status:"Completed" },
+            studio.Chapter { id:"c2",title:"島" }
+        ] }
+        let j = studio.Job { id:"j",kind:"Batch",batch_id:"group",operation:"一括制作",project_id:p.id.clone(),
+            stage:"本文",chapter_id:"c2",cursor:1,total:2,status:"Running" }
+        let g = studio.Generation { id:"g",project_id:p.id.clone(),job_id:"j",operation:"単章生成",status:"採用" }
+        checkpoint(s,p,j,[g])?
+        let waiting = studio.Job { id:"other",operation:"解析",project_id:p.id.clone(),position:2 }
+        update_jobs(s,[waiting],[])?
+        record(s,studio.Generation {id:"unfinished",project_id:p.id.clone(),job_id:"j",operation:"章要約",status:"生成中",created:2})?
+        let queue = recover_jobs(open(tmp.path())?)?
+        assert history(s,p.id)?[1].status == "中断"
+        assert queue[0].status == "Paused" && queue[0].cursor == 1 && queue[0].chapter_id == "c2"
+        assert studio.next_job(queue) == 1
+        assert studio.job_change(mut queue[0],"resume")
+        assert studio.next_job(queue) == 0
+        queue[1].priority = 1
+        assert studio.next_job(queue) == 1
+        assert studio.job_change(mut queue[1],"cancel")
+        assert !studio.job_change(mut queue[1],"retry")
+        assert studio.next_job(queue) == 0
+        update_jobs(s,[],["j"])?
+        assert jobs(s)?.len() == 1
+        assert load(s,p.id)?.chapters[0].body == "出航した。"
+        assert history(s,p.id)?[0].job_id == "j"
+    }
+}

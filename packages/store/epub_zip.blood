@@ -1,0 +1,79 @@
+namespace store
+
+// EPUB OCF uses ZIP. The mimetype entry is required to be first, stored and
+// without extra fields. All entries use the stored method here.
+priv struct EpubZip {
+    bytes: std.bytes.Writer = std.bytes.Writer.new()
+    index: std.bytes.Writer = std.bytes.Writer.new()
+    count: u16 = 0
+}
+
+priv fn add_epub_entry(mut zip:EpubZip, name:str, data:[u8])
+    fails {Error} {
+    if zip.count == 65535 || data.len() >= std.u32.MAX.to_u64() ||
+        zip.bytes.len()+30+name.len()+data.len() >= std.u32.MAX.to_u64() ||
+        zip.index.len()+46+name.len() >= std.u32.MAX.to_u64() {
+        fail Error { message:"EPUBのサイズがZIPの上限を超えています" }
+    }
+    let offset = zip.bytes.len().to_u32()
+    let name_len = name.len().to_u16()
+    let length = data.len().to_u32()
+    let crc = std.hash.crc32(data)
+
+    zip.bytes.push_u32_le(0x04034b50)
+    zip.bytes.push_u16_le(20)
+    zip.bytes.push_u16_le(0) // flags (internal entry names are ASCII)
+    zip.bytes.push_u16_le(0) // stored, no deflate
+    zip.bytes.push_u16_le(0)
+    zip.bytes.push_u16_le(33) // 1980-01-01, the earliest DOS date
+    zip.bytes.push_u32_le(crc)
+    zip.bytes.push_u32_le(length)
+    zip.bytes.push_u32_le(length)
+    zip.bytes.push_u16_le(name_len)
+    zip.bytes.push_u16_le(0)
+    zip.bytes.push_bytes(std.bytes.of_str(name))
+    zip.bytes.push_bytes(data)
+
+    zip.index.push_u32_le(0x02014b50)
+    zip.index.push_u16_le(20)
+    zip.index.push_u16_le(20)
+    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(33)
+    zip.index.push_u32_le(crc)
+    zip.index.push_u32_le(length)
+    zip.index.push_u32_le(length)
+    zip.index.push_u16_le(name_len)
+    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(0)
+    zip.index.push_u32_le(0)
+    zip.index.push_u32_le(offset)
+    zip.index.push_bytes(std.bytes.of_str(name))
+    zip.count += 1
+}
+
+priv fn add_epub_text(mut zip:EpubZip, name:str, data:str) fails {Error} {
+    add_epub_entry(mut zip,name,std.bytes.of_str(data))?
+}
+
+priv fn finish_epub(move zip:EpubZip) -> Vec<u8> fails {Error} {
+    let EpubZip { bytes,index,count } = move zip
+    if bytes.len()+index.len()+22 >= std.u32.MAX.to_u64() {
+        fail Error { message:"EPUBのサイズがZIPの上限を超えています" }
+    }
+    let start = bytes.len().to_u32()
+    let size = index.len().to_u32()
+    bytes.push_bytes(index.view_of())
+    bytes.push_u32_le(0x06054b50)
+    bytes.push_u16_le(0)
+    bytes.push_u16_le(0)
+    bytes.push_u16_le(count)
+    bytes.push_u16_le(count)
+    bytes.push_u32_le(size)
+    bytes.push_u32_le(start)
+    bytes.push_u16_le(0)
+    std.bytes.Writer.into_vec(move bytes)
+}

@@ -1,0 +1,215 @@
+namespace app
+
+priv fn pref_option(p:studio.Settings,key:str)->str {
+    let value=studio.get(p.options,key)
+    if !value.is_empty() { return value }
+    match key {
+        "Temperature" => "0.7",
+        "Top P" => "0.9",
+        "Max Tokens" => "768",
+        "Retry Count" | "Failed Retry Count" | "GPU Index" => "0",
+        "Confidence Threshold" => "75",
+        "Evidence" => "On",
+        "Merge Policy" => "Review",
+        "Default Novel Count" | "Concurrency" => "1",
+        "VRAM Policy" => "Balanced",
+        _ => "Off"
+    }
+}
+
+priv fn registered_index(p:studio.Settings,path:str)->u64 {
+    for i in 0..p.registered.len() {
+        if p.registered[i].path==path { return i }
+    }
+    p.registered.len()
+}
+
+priv fn number_pref_keys()->Vec<str> {
+    ["Temperature","Top P","Max Tokens","Retry Count","Confidence Threshold","Default Novel Count","Failed Retry Count","GPU Index"]
+}
+
+priv fn toggle_pref_keys()->Vec<str> {
+    ["Auto Analyze","Evidence","Auto Review","Auto Analysis","Auto Export"]
+}
+
+priv fn number_pref_label(p:studio.Settings,key:str)->str {
+    match key {
+        "Temperature" => "Temperature (0–2)",
+        "Top P" => "Top P (0 < p ≤ 1)",
+        "Max Tokens" => "Max Tokens (1–4096)",
+        "Retry Count" => pref_text(p,"生成の再試行回数 (0–10)","Retry Count (0–10)"),
+        "Confidence Threshold" => pref_text(p,"確度のしきい値 (0–100)","Confidence Threshold (0–100)"),
+        "Default Novel Count" => pref_text(p,"既定の作品数 (1–100)","Default Novel Count (1–100)"),
+        "GPU Index" => pref_text(p,"GPU デバイス番号（0から）","GPU device index (zero-based)"),
+        "Failed Retry Count" => pref_text(p,"失敗時の再試行回数 (0–10)","Failed Retry Count (0–10)"),
+        _ => key.clone()
+    }
+}
+
+priv fn toggle_pref_label(p:studio.Settings,key:str)->str {
+    match key {
+        "Auto Analyze" => pref_text(p,"自動解析","Auto Analyze"),
+        "Evidence" => pref_text(p,"根拠を保存","Save Evidence"),
+        "Auto Review" => pref_text(p,"自動レビュー","Auto Review"),
+        "Auto Analysis" => pref_text(p,"完成作品の自動解析","Auto Analysis"),
+        "Auto Export" => pref_text(p,"完成作品の自動書き出し","Auto Export"),
+        _ => key.clone()
+    }
+}
+
+priv fn number_pref_entry(mut f:app.ui.Frame,s:AppState,mut y:f64,index:u64) {
+    let key=number_pref_keys()[index]
+    entry(mut f,.Center,mut y,number_pref_label(s.settings,key),
+        pref_option(s.settings,key),"prefs-option-number",index)
+}
+
+priv fn toggle_pref_entry(mut f:app.ui.Frame,s:AppState,mut y:f64,index:u64) {
+    let key=toggle_pref_keys()[index]
+    let enabled=pref_option(s.settings,key)=="On"
+    let label=toggle_pref_label(s.settings,key)
+    let value=if enabled { pref_text(s.settings,"有効","On") } else { pref_text(s.settings,"無効","Off") }
+    let item=card_item(.Item,label,value,"prefs-option-toggle",index)
+    item.selected=enabled
+    row(mut f,.Center,mut y,56.0,move item)
+}
+
+priv fn pref_choices(mut f:app.ui.Frame,mut y:f64,action:str,labels:[str],selected:u64) {
+    let width=content_width(f,.Center)
+    let n=labels.len().to_f64()
+    let item_width=(width-8.0*(n-1.0))/n
+    for i in 0..labels.len() {
+        preference_option(mut f,action,labels[i],i==selected,20.0+i.to_f64()*(item_width+8.0),y,item_width,i)
+    }
+    y+=44.0
+}
+
+priv fn choice_index(values:[str],selected:str)->u64 {
+    for i in 0..values.len() { if values[i]==selected { return i } }
+    values.len()
+}
+
+// All model selections reference the existing registered GGUF paths.
+priv fn pref_model_choices(mut f:app.ui.Frame,p:studio.Settings,mut y:f64,analysis:bool) {
+    let action=if analysis { "prefs-analysis-model" } else { "prefs-default-model" }
+    let selected=if analysis { studio.get(p.options,"Analysis Model") } else { p.default_model.clone() }
+    let empty=if analysis { pref_text(p,"通常モデルを使う","Use general model") } else { pref_text(p,"既定モデルを指定しない","No default model") }
+    let item=card_item(.Menu,empty,"",action,0)
+    item.selected=selected.is_empty()
+    row(mut f,.Center,mut y,40.0,move item)
+    for i in 0..p.registered.len() {
+        let model=p.registered[i]
+        let item=card_item(.Menu,model.name,"${model.backend} · ${model.path}",action,i+1)
+        item.selected=model.path==selected
+        row(mut f,.Center,mut y,54.0,move item)
+    }
+    if p.registered.is_empty() {
+        caption(mut f,.Center,mut y,pref_text(p,"モデル画面で GGUF を登録してください","Register a local GGUF in Models"))
+    }
+}
+
+priv fn generation_preferences(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    let p=s.settings
+    heading(mut f,.Center,mut y,pref_text(p,"生成","Generation"))
+    caption(mut f,.Center,mut y,pref_text(p,"既定モデル（プロファイル）","Default Model Profile"))
+    pref_model_choices(mut f,p,mut y,false)
+    for i in 0..4 { number_pref_entry(mut f,s,mut y,i) }
+
+    heading(mut f,.Center,mut y,pref_text(p,"解析","Analysis"))
+    caption(mut f,.Center,mut y,pref_text(p,"解析用モデル","Analysis Model"))
+    pref_model_choices(mut f,p,mut y,true)
+    number_pref_entry(mut f,s,mut y,4)
+    toggle_pref_entry(mut f,s,mut y,0)
+    toggle_pref_entry(mut f,s,mut y,1)
+    caption(mut f,.Center,mut y,pref_text(p,"設定の統合候補（確認が必要）","Merge Policy (review required)"))
+    let modes=["Review","High Confidence"]
+    let labels=[pref_text(p,"レビュー","Review"),pref_text(p,"高確度の候補","High Confidence")]
+    pref_choices(mut f,mut y,"prefs-merge-policy",labels,choice_index(modes,pref_option(p,"Merge Policy")))
+
+    heading(mut f,.Center,mut y,pref_text(p,"一括制作","Batch"))
+    number_pref_entry(mut f,s,mut y,5)
+    caption(mut f,.Center,mut y,pref_text(p,"既定の並行生成数","Concurrency"))
+    let choices=["1","2","4","Auto"]
+    pref_choices(mut f,mut y,"prefs-concurrency",choices,choice_index(choices,pref_option(p,"Concurrency")))
+    for i in 2..5 { toggle_pref_entry(mut f,s,mut y,i) }
+    number_pref_entry(mut f,s,mut y,6)
+
+    heading(mut f,.Center,mut y,"GPU")
+    caption(mut f,.Center,mut y,pref_text(p,"既定モデルの実行デバイス","GPU Device (default model)"))
+    let index=registered_index(p,p.default_model)
+    if index<p.registered.len() {
+        let model=p.registered[index]
+        caption(mut f,.Center,mut y,model.name)
+        pref_choices(mut f,mut y,"prefs-gpu-device",["CPU","Vulkan","HIP / ROCm"],
+            choice_index(["cpu","vulkan","hip"],model.backend))
+    } else {
+        caption(mut f,.Center,mut y,pref_text(p,"既定モデルを選択してください","Select a default model first"))
+    }
+    if s.model.loaded is .Some(info) {
+        caption(mut f,.Center,mut y,pref_text(p,"読込中のモデルの実デバイス","Loaded model device"))
+        paragraph(mut f,.Center,mut y,"${info.backend} · ${info.device}")
+    }
+    number_pref_entry(mut f,s,mut y,7)
+    caption(mut f,.Center,mut y,pref_text(p,"VRAM 方針","VRAM Policy"))
+    pref_choices(mut f,mut y,"prefs-vram-policy",[pref_text(p,"標準","Balanced"),pref_text(p,"余裕を優先","Conservative")],
+        choice_index(["Balanced","Conservative"],pref_option(p,"VRAM Policy")))
+    paragraph(mut f,.Center,mut y,pref_text(p,"実際の並行数はモデルの能力・空きVRAM・文脈量に従います。デバイス変更は次のモデル読込から適用されます。","Actual concurrency follows model capabilities, free VRAM and context size. Device changes apply on the next model load."))
+}
+
+priv fn update_number_option(mut p:studio.Settings,index:u64,value:str) fails {store.Error} {
+    let keys=number_pref_keys()
+    if index>=keys.len() { fail store.Error {message:"設定項目を選択してください"} }
+    let key=keys[index].clone()
+    match key {
+        "Temperature" | "Top P" => { let _=probability(key,value)? },
+        "Max Tokens" => { let _=pref_number(value,1,4096,"Max Tokens は 1〜4096 です")? },
+        "Confidence Threshold" => { let _=pref_number(value,0,100,"確度のしきい値は0〜100です")? },
+        "GPU Index" => { let _=pref_number(value,0,std.u32.MAX,"GPU番号は0以上の整数です")? },
+        "Default Novel Count" => { let _=pref_number(value,1,100,"既定の作品数は1〜100です")? },
+        _ => { let _=pref_number(value,0,10,"再試行回数は0〜10です")? }
+    }
+    studio.set(mut p.options,key,value)
+}
+
+priv fn advanced_pref_change(mut p:studio.Settings,cmd:Action)->bool fails {store.Error} {
+    if cmd.id=="prefs-default-model" || cmd.id=="prefs-analysis-model" {
+        if cmd.index>p.registered.len() { return true }
+        let path=if cmd.index==0 { "" } else { p.registered[cmd.index-1].path.clone() }
+        if cmd.id=="prefs-default-model" { p.default_model=path }
+        else { studio.set(mut p.options,"Analysis Model",path) }
+        return true
+    }
+    if cmd.id=="prefs-option-toggle" {
+        let keys=toggle_pref_keys()
+        if cmd.index>=keys.len() { return true }
+        let key=keys[cmd.index]
+        let current=pref_option(p,key)
+        studio.set(mut p.options,key,if current=="On" { "Off" } else { "On" })
+        return true
+    }
+    if cmd.id=="prefs-merge-policy" || cmd.id=="prefs-concurrency" || cmd.id=="prefs-vram-policy" {
+        let key=match cmd.id {
+            "prefs-merge-policy" => "Merge Policy",
+            "prefs-concurrency" => "Concurrency",
+            _ => "VRAM Policy"
+        }
+        let values:Vec<str>=match key {
+            "Merge Policy" => ["Review","High Confidence"],
+            "Concurrency" => ["1","2","4","Auto"],
+            _ => ["Balanced","Conservative"]
+        }
+        if cmd.index<values.len() { studio.set(mut p.options,key,values[cmd.index]) }
+        return true
+    }
+    if cmd.id=="prefs-gpu-device" {
+        let index=registered_index(p,p.default_model)
+        if index>=p.registered.len() { fail store.Error {message:"先に既定モデルを選択してください"} }
+        if cmd.index<3 { p.registered[index].backend=["cpu","vulkan","hip"][cmd.index].clone() }
+        return true
+    }
+    false
+}
+
+priv fn device_index(p:studio.Settings,backend:str) -> u64 {
+    if backend == "cpu" { return 0 }
+    std.num.parse_u64(pref_option(p,"GPU Index")) ?? 0u64
+}

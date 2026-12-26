@@ -1,0 +1,206 @@
+namespace studio.batch
+
+@derive(Show)
+pub struct Invalid { pub message:str }
+
+pub struct Plan {
+    pub name:str
+    pub count:u64
+    pub chapters:u64
+    pub retries:u32
+    pub seed:u32
+    pub options:Vec<studio.Field>
+}
+
+pub fn options() -> Vec<str> {
+    ["一括制作名","作品数","モード","基本アイデア","共通プロット","ジャンル","テーマ","キーワード","作者ロール","文体",
+     "視点","想定読者","NG要素","人物方針","章数","作品目標文字数","目標文字数","モデル","Temperature","Top P","Seed",
+     "Seed Strategy","再試行回数","並行度","変奏する項目"]
+}
+
+pub fn finishes() -> Vec<str> {
+    ["最終設定再構築","全体要約","タイトル","サブタイトル","あらすじ","キーワード","タグ","基本レビュー","TXT","Markdown","EPUB"]
+}
+
+pub fn value(fields:[studio.Field],key:str,initial:str) -> str {
+    let v = studio.get(fields,key)
+    if v.is_empty() { initial.clone() } else { v }
+}
+
+pub fn defaults(prefs:studio.Settings) -> Vec<studio.Field> {
+    let fields = Vec.new<studio.Field>()
+    let keys = options()
+    let values = ["一括制作","1","Independent","","","","","","","","","","","","3","3000","1000","","0.7","0.9","42","Increment","0","1","人物・舞台・出来事・結末・視点・文体・テーマ解釈"]
+    for i in 0..keys.len() {
+        let k = keys[i]
+        let setting = match k {
+            "作品数" => "Default Novel Count", "並行度" => "Concurrency",
+            "再試行回数" => "Failed Retry Count", _ => k.clone()
+        }
+        if k == "モデル" { studio.set(mut fields,k,prefs.default_model) }
+        else { studio.set(mut fields,k,value(prefs.options,setting,values[i])) }
+    }
+    for key in finishes() {
+        let enabled = match key {
+            "最終設定再構築" => studio.get(prefs.options,"Auto Analysis") == "On",
+            "基本レビュー" => studio.get(prefs.options,"Auto Review") == "On",
+            "Markdown" => studio.get(prefs.options,"Auto Export") == "On",
+            _ => false
+        }
+        studio.set(mut fields,"完了後 $key",if enabled { "On" } else { "Off" })
+    }
+    fields
+}
+
+pub fn enabled(fields:[studio.Field],key:str) -> bool { studio.get(fields,"完了後 $key") == "On" }
+
+priv fn integer(fields:[studio.Field],key:str,low:u32,high:u32) -> u32 fails { Invalid } {
+    let input = studio.get(fields,key)
+    let n = try { std.num.parse_u32(input)? } catch { _ => fail Invalid {message:"$key に整数が必要です"} }
+    if n < low || n > high { fail Invalid {message:"$key は $low〜$high で指定してください"} }
+    n
+}
+
+pub fn configure(fields:[studio.Field]) -> Plan fails { Invalid } {
+    let count = integer(fields,"作品数",1,100)?.to_u64()
+    let chapters = integer(fields,"章数",1,1000)?.to_u64()
+    let _ = integer(fields,"作品目標文字数",1,std.u32.MAX)?
+    let _ = integer(fields,"目標文字数",1,std.u32.MAX)?
+    let seed = integer(fields,"Seed",0,std.u32.MAX)?
+    let retries = integer(fields,"再試行回数",0,10)?
+    let name = studio.get(fields,"一括制作名").trim()
+    if name.is_empty() { fail Invalid {message:"一括制作名を指定してください"} }
+    let strategy = studio.get(fields,"Seed Strategy")
+    if strategy != "Random" && strategy != "Fixed" && strategy != "Increment" { fail Invalid {message:"Seed Strategy が無効です"} }
+    if strategy == "Increment" && seed.to_u64()+count-1 > std.u32.MAX.to_u64() { fail Invalid {message:"最後の作品が Seed の上限を超えます"} }
+    let mode = studio.get(fields,"モード")
+    if mode != "Independent" && mode != "Variation" { fail Invalid {message:"制作モードを選択してください"} }
+    if mode == "Variation" && studio.get(fields,"共通プロット").trim().is_empty() && studio.get(fields,"基本アイデア").trim().is_empty() {
+        fail Invalid {message:"変奏には共通プロットか基本アイデアを指定してください"}
+    }
+    let concurrency = studio.get(fields,"並行度")
+    if concurrency != "1" && concurrency != "2" && concurrency != "4" && concurrency != "Auto" { fail Invalid {message:"並行度は 1・2・4・Auto から選んでください"} }
+    let opts = Vec.new<studio.Field>()
+    for f in fields { opts.push(f.clone()) }
+    Plan { name,count,chapters,retries,seed,options:opts }
+}
+
+pub fn seeds(plan:Plan) -> Vec<u32> needs { std.sys.Random } fails { Invalid } {
+    let strategy = studio.get(plan.options,"Seed Strategy")
+    let result = Vec.new<u32>()
+    while result.len() < plan.count {
+        if strategy == "Random" {
+            let bytes = try { std.sys.Random.bytes(4)? } catch { _ => fail Invalid {message:"Seedの乱数を取得できません"} }
+            let n = bytes[0].to_u32() | bytes[1].to_u32()<<8 | bytes[2].to_u32()<<16 | bytes[3].to_u32()<<24
+            if !result.contains(n) { result.push(n) }
+        } else if strategy == "Fixed" { result.push(plan.seed) }
+        else { result.push(plan.seed+result.len().to_u32()) }
+    }
+    result
+}
+
+pub fn label(ordinal:u64) -> str {
+    if ordinal < 10 { "00$ordinal" } else if ordinal < 100 { "0$ordinal" } else { "$ordinal" }
+}
+
+pub fn brief(plan:Plan,number:u64,seed:u32) -> str {
+    let fields = plan.options
+    let base = studio.get(fields,"基本アイデア")
+    let line = "第$number 作（Seed $seed）。"
+    if studio.get(fields,"モード") == "Variation" {
+        line.push("共通アイデア：$base。共通プロット：${studio.get(fields,"共通プロット")}。")
+        line.push("今回は ${studio.get(fields,"変奏する項目")} を変え、独自の展開を作る。")
+    } else {
+        line.push("共通テーマから独立した人物、舞台、事件と結末を構成する。他作品の続編にはしない。$base")
+    }
+    for key in ["ジャンル","テーマ","キーワード","作者ロール","文体","視点","想定読者","NG要素","人物方針","章数","作品目標文字数","目標文字数"] {
+        let text = studio.get(fields,key)
+        if !text.is_empty() { line.push("\n$key  $text") }
+    }
+    line
+}
+
+pub fn analysis_needed(fields:[studio.Field]) -> bool {
+    for key in ["最終設定再構築","基本レビュー"] { if enabled(fields,key) { return true } }
+    false
+}
+
+pub fn metadata_needed(fields:[studio.Field]) -> bool {
+    !post_keys(fields).is_empty()
+}
+
+test "batch plans validate limits and derive reproducible per-work seed policies" {
+    provide { std.sys.Random.Live } {
+        let fields = defaults(studio.Settings {})
+        let first = configure(fields)?
+        assert first.count == 1 && studio.get(first.options,"並行度") == "1"
+        studio.set(mut fields,"作品数","100")
+        let many = configure(fields)?
+        let initial = seeds(many)?
+        assert initial.len() == 100 && initial[0] == 42 && initial[99] == 141
+        studio.set(mut fields,"Seed Strategy","Fixed")
+        let fixed = seeds(configure(fields)?)?
+        for n in fixed { assert n == 42 }
+        studio.set(mut fields,"Seed Strategy","Random")
+        let random = seeds(configure(fields)?)?
+        let distinct = Set.new<u32>()
+        for n in random { assert distinct.insert(n) }
+        studio.set(mut fields,"作品数","101")
+        assert (try configure(fields)).is_err()
+        studio.set(mut fields,"作品数","0")
+        assert (try configure(fields)).is_err()
+        studio.set(mut fields,"作品数","2")
+        studio.set(mut fields,"モード","Variation")
+        assert (try configure(fields)).is_err()
+        studio.set(mut fields,"共通プロット","船が出航する。")
+        let plan = configure(fields)?
+        assert brief(plan,2,45).contains("船が出航する。")
+    }
+}
+
+pub fn post_keys(fields:[studio.Field]) -> Vec<str> {
+    let keys = Vec.new<str>()
+    for key in ["全体要約","タイトル","サブタイトル","あらすじ","キーワード","タグ"] {
+        if enabled(fields,key) { keys.push(key.clone()) }
+    }
+    keys
+}
+
+pub fn post_grammar(keys:[str]) -> str {
+    let rule = "root ::= ws \"{\" ws "
+    for i in 0..keys.len() {
+        if i > 0 { rule.push(" ws \",\" ws ") }
+        rule.push(std.json.encode(std.json.encode(keys[i])))
+        rule.push(" ws \":\" ws value")
+    }
+    rule.push(" ws \"}\" ws\n")
+    rule.push("ws ::= [ \\t\\n\\r]?\n")
+    rule.push("value ::= \"\\\"\" [^\\\"\\\\\\x00-\\x1F]{1,320} \"\\\"\"\n")
+    rule
+}
+
+pub fn post_values(keys:[str],raw:str) -> Vec<studio.Field> fails { Invalid } {
+    let doc = try { std.json.Doc.parse_with(raw,std.json.ParseOptions { surrogates:.Reject })? }
+        catch { _ => fail Invalid {message:"完成後の出力がJSONではありません"} }
+    let root = doc.root()
+    let fields = Vec.new<studio.Field>()
+    if !root.is_object() || root.len() != keys.len() { fail Invalid { message:"完成後の指定項目が揃っていません" } }
+    for key in keys {
+        let item = root.get(key) ?? fail Invalid { message:"$key の候補がありません" }
+        let text = item.as_str() ?? fail Invalid { message:"$key の候補が文字列ではありません" }
+        let v = text.trim()
+        if v.is_empty() || v == "なし" || v.contains("\0") || std.text.grapheme_count(v) > 320 {
+            fail Invalid { message:"$key の内容を確認してください" }
+        }
+        studio.set(mut fields,key,v)
+    }
+    fields
+}
+
+test "post processing requires all requested fields and cannot substitute another chapter title" {
+    let keys:Vec<str> = ["タイトル","あらすじ"]
+    assert (try post_values(keys,r#"{"タイトル":"岬"}"#)).is_err()
+    assert (try post_values(keys,r#"{"タイトル":"岬","あらすじ":"なし"}"#)).is_err()
+    let fields = post_values(keys,r#"{"タイトル":"岬","あらすじ":"灯台で二人は再会する。"}"#)?
+    assert studio.get(fields,"あらすじ") == "灯台で二人は再会する。"
+}

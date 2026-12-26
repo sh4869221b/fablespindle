@@ -1,0 +1,80 @@
+namespace app
+
+priv fn epub_fields() -> Vec<str> {
+    ["タイトル","サブタイトル","著者","言語","説明","出版社","表紙","口絵","奥付"]
+}
+
+priv fn epub_setting(p:studio.Project, key:str) -> str {
+    let value = studio.get(p.meta,"EPUB $key")
+    if !value.is_empty() { return value }
+    if key == "タイトル" { p.title.clone() }
+    else if key == "言語" { "ja" }
+    else { "" }
+}
+
+pub fn publishing_view(mut f:app.ui.Frame, s:AppState, mut y:f64, mut side:f64) {
+    caption(mut f,.Center,mut y,"保存済みの章をこの順番で書き出します")
+    for i in 0..s.project.chapters.len() {
+        let chapter = s.project.chapters[i]
+        caption(mut f,.Center,mut y,"${i+1}   ${chapter.title}     ·     ${std.text.grapheme_count(chapter.body)} 文字")
+    }
+    if s.dirty { button(mut f,.Center,mut y,"変更を保存","save",true) }
+    else if !s.project.chapters.is_empty() {
+        pair(mut f,.Center,mut y,("TXT を書き出す","txt"),("Markdown を書き出す","markdown"))
+        button(mut f,.Center,mut y,"EPUB3 を書き出す","epub",true)
+    }
+    heading(mut f,.Right,mut side,"保存先")
+    if !s.directory.is_empty() { paragraph(mut f,.Right,mut side,std.path.join(s.directory,"exports")) }
+    if !s.published.is_empty() {
+        caption(mut f,.Right,mut side,"最後に書き出したファイル")
+        paragraph(mut f,.Right,mut side,s.published)
+    }
+    heading(mut f,.Center,mut y,"EPUB 出版設定")
+    let vertical = studio.get(s.project.meta,"EPUB 文字組み") == "縦書き"
+    let toc = studio.get(s.project.meta,"EPUB 目次") != "Off"
+    let mode = if vertical { "縦書き" } else { "横書き" }
+    row(mut f,.Center,mut y,48.0,card_item(.Item,"文字組み",mode,"publish-direction",0))
+    row(mut f,.Center,mut y,48.0,card_item(.Item,"本文内の目次ページ",if toc { "有効" } else { "無効" },"publish-toc",0))
+    caption(mut f,.Center,mut y,"表紙・口絵は PNG / JPEG のパスを指定します。")
+    let fields = epub_fields()
+    for i in 0..fields.len() {
+        entry(mut f,.Center,mut y,fields[i],epub_setting(s.project,fields[i]),"publish-edit",i)
+    }
+}
+
+pub fn publishing_action(mut b:Book,cmd:Action) -> bool needs {std.sys.Clock} fails {store.Error} {
+    let fields = epub_fields()
+    if cmd.id == "publish-edit" && cmd.index < fields.len() {
+        let key = fields[cmd.index]
+        let label = if key == "表紙" || key == "口絵" { "$key の画像パス（空欄で解除）" } else { key.clone() }
+        input(mut b,label,"publish-field",cmd.index,epub_setting(b.work.project,key))
+        return true
+    }
+    if cmd.id == "apply" && b.work.nav.key == "publish-field" && b.work.nav.index < fields.len() {
+        let key = fields[b.work.nav.index]
+        let value = b.field.body.trim()
+        if key == "言語" && !value.is_empty() && !store.valid_epub_lang(value) {
+            fail store.Error { message:"ja、en、ja-JP などの言語タグを入力してください" }
+        }
+        if key == "表紙" || key == "口絵" {
+            if !value.is_empty() && !std.path.is_abs(value) { fail store.Error { message:"画像の絶対パスを指定してください" } }
+        }
+        studio.set(mut b.work.project.meta,"EPUB $key",value)
+        modified(mut b.work)
+        dismiss(mut b)
+        return true
+    }
+    if cmd.id == "publish-direction" {
+        let vertical = studio.get(b.work.project.meta,"EPUB 文字組み") == "縦書き"
+        studio.set(mut b.work.project.meta,"EPUB 文字組み",if vertical { "横書き" } else { "縦書き" })
+        modified(mut b.work)
+        return true
+    }
+    if cmd.id == "publish-toc" {
+        let toc = studio.get(b.work.project.meta,"EPUB 目次") != "Off"
+        studio.set(mut b.work.project.meta,"EPUB 目次",if toc { "Off" } else { "On" })
+        modified(mut b.work)
+        return true
+    }
+    false
+}

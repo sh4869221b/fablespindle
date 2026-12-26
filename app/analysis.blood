@@ -1,0 +1,215 @@
+namespace app
+
+priv fn analysis_run_options(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    let modes = studio.analysis.modes()
+    caption(mut f,.Center,mut y,"解析の種類")
+    let width = content_width(f,.Center)
+    let columns = if width >= 620.0 { 3u64 } else { 2u64 }
+    let w = (width-(columns-1).to_f64()*8.0)/columns.to_f64()
+    for i in 0..modes.len() {
+        let item = card_item(.Button,studio.analysis.mode_label(modes[i]),"","analysis-mode",i)
+        item.selected = modes[i] == s.analysis.mode
+        app.ui.put(mut f,.Center,app.ui.rect(20.0+(i%columns).to_f64()*(w+8.0),y,w,36.0),move item)
+        if i%columns == columns-1 || i+1 == modes.len() { y += 44.0 }
+    }
+    if !s.project.chapters.is_empty() {
+        let i = std.num.min(s.nav.chapter,s.project.chapters.len()-1)
+        let title = chapter_heading(i,s.project.chapters[i].title)
+        caption(mut f,.Center,mut y,"対象章  $title")
+        pair(mut f,.Center,mut y,("前の章","analysis-prev-chapter"),("次の章","analysis-next-chapter"))
+        if s.analysis.mode == "Selection Analysis" {
+            row(mut f,.Center,mut y,36.0,card_item(.Primary,"選択範囲を解析","","analysis-start",2))
+            button(mut f,.Center,mut y,"原稿へ戻って範囲を選択","analysis-manuscript-page",false)
+            caption(mut f,.Center,mut y,"原稿で本文を選択してから、選択範囲の解析を実行できます。")
+        } else if s.analysis.mode == "Story State Only" {
+            row(mut f,.Center,mut y,36.0,card_item(.Primary,"先頭から指定章まで状態を解析","","analysis-start",3))
+            button(mut f,.Center,mut y,"採用済みの状態から指定章を復元","analysis-state",false)
+            row(mut f,.Center,mut y,36.0,card_item(.Button,"全章を順番に解析","","analysis-start",0))
+            row(mut f,.Center,mut y,36.0,card_item(.Button,"現在の章を解析","","analysis-start",1))
+        } else {
+            row(mut f,.Center,mut y,36.0,card_item(.Primary,"全章を順番に解析","","analysis-start",0))
+            row(mut f,.Center,mut y,36.0,card_item(.Button,"現在の章を解析","","analysis-start",1))
+        }
+        if s.nav.page == .Review {
+            button(mut f,.Center,mut y,"完成稿をレビュー","analysis-review",false)
+        } else {
+            button(mut f,.Center,mut y,"原稿から作品を再構築","analysis-reconstruct",false)
+        }
+    } else { paragraph(mut f,.Center,mut y,"原稿を取り込むか章に本文を入力してください。") }
+    if s.model.status == .Generating {
+        caption(mut f,.Center,mut y,"${s.model.stats.generated_tokens} tokens · 解析または生成中")
+    }
+}
+
+priv fn analysis_runs(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    let seen = Set.new<str>()
+    caption(mut f,.Center,mut y,"解析履歴")
+    let all = card_item(.Menu,"すべての解析結果","","analysis-run",std.u64.MAX)
+    all.selected = s.analysis.run.is_empty()
+    row(mut f,.Center,mut y,38.0,move all)
+    let i = s.project.facts.len()
+    while i > 0 {
+        i -= 1
+        let fct = s.project.facts[i]
+        if !seen.insert(fct.run_id.clone()) { continue }
+        let run = fct.run_id[..fct.run_id.floor_char_boundary(std.num.min(8u64,fct.run_id.len()))].clone()
+        let item = card_item(.Item,"${library_full_date(fct.created)}  ·  $run",fct.model,"analysis-run",i)
+        item.selected = fct.run_id == s.analysis.run
+        row(mut f,.Center,mut y,52.0,move item)
+    }
+    row(mut f,.Center,mut y,36.0,card_item(.Button,"処理状況・失敗した解析を見る","","page",page_index(.Jobs)))
+    row(mut f,.Center,mut y,36.0,card_item(.Button,"生成履歴を確認","","page",page_index(.History)))
+}
+
+priv fn category_items(mut f:app.ui.Frame,s:AppState,mut y:f64,width:f64,columns:u64) {
+    let categories = studio.analysis.categories()
+    let w = (width-(columns-1).to_f64()*8.0)/columns.to_f64()
+    for i in 0..categories.len()+1 {
+        let category = if i == 0 { "" } else { categories[i-1].clone() }
+        let count = 0u64
+        for fact in s.project.facts {
+            if (s.analysis.run.is_empty() || fact.run_id == s.analysis.run) && (category.is_empty() || fact.category == category) { count += 1 }
+        }
+        let label = if category.is_empty() { "すべて" } else { studio.analysis.category_label(category) }
+        let item = card_item(.Menu,"$label  ($count)","","analysis-category",i)
+        item.selected = s.analysis.category == category
+        app.ui.put(mut f,.Center,app.ui.rect(20.0+(i%columns).to_f64()*(w+8.0),y,w,36.0),move item)
+        if i%columns == columns-1 || i == categories.len() { y += 44.0 }
+    }
+}
+
+priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    let width = content_width(f,.Center)
+    let split = width >= 510.0
+    let category_width = if split { 156.0 } else { width }
+    let selected = analysis_selected(s)
+    caption(mut f,.Center,mut y,"カテゴリ / 抽出データ")
+    let start = y
+    let category_y = y
+    category_items(mut f,s,mut category_y,category_width,if split { 1u64 } else { 2u64 })
+    let list_y = if split { start } else { category_y+8.0 }
+    let list_x = if split { 20.0+category_width+12.0 } else { 20.0 }
+    let list_w = if split { width-category_width-12.0 } else { width }
+    let differences = studio.analysis.reconcile(s.project,s.analysis.run,analysis_threshold(s),analysis_policy(s))
+    let count = 0u64
+    for d in differences {
+        if analysis_visible(s,d.fact_index) { count += 1 }
+    }
+    app.ui.put(mut f,.Center,app.ui.rect(list_x,list_y,list_w,26.0),card_item(.Caption,"抽出候補  $count 件","","",0))
+    list_y += 34.0
+    app.ui.put(mut f,.Center,app.ui.rect(list_x,list_y,list_w,36.0),card_item(.Button,"確認可能な候補を一括採用","","analysis-bulk",0))
+    list_y += 44.0
+    app.ui.put(mut f,.Center,app.ui.rect(list_x,list_y,list_w,36.0),card_item(.Button,"選択した候補を採用 (${s.analysis.checked.len()})","","analysis-selected",0))
+    list_y += 44.0
+    let at = differences.len()
+    while at > 0 {
+        at -= 1
+        let d = differences[at]
+        let i = d.fact_index
+        if !analysis_visible(s,i) { continue }
+        let fact = s.project.facts[i]
+        let badge = if fact.decision == "未確認" { d.status.clone() } else { fact.decision.clone() }
+        let row = card_item(.Item,"${fact.name} · ${fact.key}",
+            "$badge / ${fact.classification} ${fact.confidence}% / ${fact.value}","analysis-select",i)
+        row.selected = selected == i
+        app.ui.put(mut f,.Center,app.ui.rect(list_x,list_y,list_w-44.0,62.0),move row)
+        let checked = s.analysis.checked.contains(i)
+        let check = card_item(.Button,if checked { "✓" } else { "□" },"",
+            if fact.decision == "未確認" { "analysis-check" } else { "" },i)
+        check.selected = checked
+        app.ui.put(mut f,.Center,app.ui.rect(list_x+list_w-36.0,list_y+10.0,36.0,36.0),move check)
+        list_y += 70.0
+    }
+    if count == 0 {
+        app.ui.put(mut f,.Center,app.ui.rect(list_x,list_y,list_w,48.0),card_item(.Caption,"このカテゴリに候補はありません","","",0))
+        list_y += 56.0
+    }
+    y = std.num.max(category_y,list_y)
+}
+
+priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
+    heading(mut f,.Right,mut side,"根拠と差分")
+    let i = analysis_selected(s)
+    if i >= s.project.facts.len() {
+        paragraph(mut f,.Right,mut side,"抽出候補を選択すると、本文の根拠・確度・既存設定との差分を表示します。")
+        return
+    }
+    let fact = s.project.facts[i]
+    if f.width < 900.0 { button(mut f,.Right,mut side,"解析一覧へ","inspector",false) }
+    heading(mut f,.Right,mut side,fact.name)
+    caption(mut f,.Right,mut side,"${studio.analysis.category_label(fact.category)} · ${fact.key}")
+    paragraph(mut f,.Right,mut side,fact.value)
+    let difference = studio.analysis.difference(s.project,i,analysis_threshold(s),analysis_policy(s))
+    caption(mut f,.Right,mut side,"${difference.status} · ${fact.decision}")
+    let class = match fact.classification { "Explicit" => "本文で明記", "Inferred" => "推定", _ => "判断不能" }
+    caption(mut f,.Right,mut side,"$class · 確度 ${fact.confidence}%")
+    if fact.confidence < analysis_threshold(s) || fact.classification != "Explicit" {
+        row(mut f,.Right,mut side,36.0,card_item(.Warning,"個別確認が必要","","",0))
+    }
+    caption(mut f,.Right,mut side,"既存設定")
+    paragraph(mut f,.Right,mut side,if difference.previous.is_empty() { "該当する値がありません" } else { difference.previous })
+    if !difference.candidate_id.is_empty() {
+        let n = entity_index(s.project,difference.candidate_id)
+        if n < s.project.entities.len() { caption(mut f,.Right,mut side,"照合候補  ${s.project.entities[n].name}") }
+    }
+    caption(mut f,.Right,mut side,"原文根拠")
+    let chapter = outline_find(s.project,fact.chapter_id)
+    if chapter < s.project.chapters.len() {
+        let c = s.project.chapters[chapter]
+        caption(mut f,.Right,mut side,chapter_heading(chapter,c.title))
+        if fact.end > fact.start {
+            caption(mut f,.Right,mut side,"UTF-8 範囲  ${fact.start} – ${fact.end}")
+        }
+        if !fact.evidence.is_empty() {
+            paragraph(mut f,.Right,mut side,fact.evidence)
+            if !evidence_current(s.project,fact) {
+                row(mut f,.Right,mut side,36.0,card_item(.Warning,"本文で現在の根拠を照合できません","","",0))
+            }
+        } else {
+            paragraph(mut f,.Right,mut side,if fact.end > fact.start { "引用本文は保存されていません。" } else { "原文と照合できる引用がありません。" })
+        }
+        row(mut f,.Right,mut side,36.0,card_item(.Button,"本文の該当箇所へ","","planning-evidence",i))
+    } else if fact.category == "Metadata" && fact.chapter_id.is_empty() {
+        paragraph(mut f,.Right,mut side,"全章の要点から作成した書誌候補です。生成履歴から入力を確認できます。")
+    } else { paragraph(mut f,.Right,mut side,"元の章が見つかりません。") }
+    caption(mut f,.Right,mut side,"解析の出所")
+    paragraph(mut f,.Right,mut side,"モデル  ${fact.model}\n${library_full_date(fact.created)}\n実行ID  ${fact.run_id}")
+    if fact.decision == "採用" || fact.decision == "修正済み" { return }
+    heading(mut f,.Right,mut side,"候補の反映")
+    button(mut f,.Right,mut side,"この内容を採用","analysis-accept",true)
+    pair(mut f,.Right,mut side,("修正","analysis-edit"),("却下","analysis-reject"))
+    let kind = studio.analysis.entity_kind(fact.category)
+    if !kind.is_empty() {
+        if fact.category != "Relationship" { button(mut f,.Right,mut side,"新しい設定として作成…","analysis-create",false) }
+        caption(mut f,.Right,mut side,"既存の設定に統合する先を選択")
+        for n in 0..s.project.entities.len() {
+            let entity = s.project.entities[n]
+            if entity.kind == kind {
+                row(mut f,.Right,mut side,48.0,card_item(.Item,entity.name,"","analysis-merge",n))
+            }
+        }
+    }
+}
+
+priv fn analysis_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    if !has_project(s) { return }
+    if s.nav.page == .Review && !s.project.chapters.is_empty() {
+        pair(mut f,.Center,mut y,("章要約を見る","analysis-summary-page"),("原文を編集","analysis-manuscript-page"))
+    }
+    if s.project.facts.is_empty() {
+        analysis_run_options(mut f,s,mut y)
+        paragraph(mut f,.Center,mut y,"抽出した情報は原稿と分けて保存し、確度と根拠を確認してから設定に反映します。")
+    } else {
+        button(mut f,.Center,mut y,if s.analysis.show_setup { "解析条件を閉じる" }
+            else { "解析条件・再実行  ·  ${studio.analysis.mode_label(s.analysis.mode)}" },"analysis-toggle-setup",false)
+        if s.analysis.show_setup { analysis_run_options(mut f,s,mut y) }
+        let active = if s.analysis.run.is_empty() { "すべての解析結果" } else { s.analysis.run.clone() }
+        button(mut f,.Center,mut y,if s.analysis.show_runs { "解析履歴を閉じる" }
+            else { "解析履歴  ·  $active" },"analysis-toggle-runs",false)
+        if s.analysis.show_runs { analysis_runs(mut f,s,mut y) }
+        analysis_results(mut f,s,mut y)
+        button(mut f,.Center,mut y,"採用済みプロットを三幕構成に整理","analysis-plot",false)
+        if s.nav.chapter < s.project.chapters.len() { button(mut f,.Center,mut y,"採用済みの状態から指定章を復元","analysis-state",false) }
+    }
+    analysis_evidence(mut f,s,mut side)
+}

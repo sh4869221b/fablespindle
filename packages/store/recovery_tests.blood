@@ -157,14 +157,14 @@ test "migration from the first storage schema preserves saved works" {
         ] }
         save(s, p)?
         provide { sql.sqlite.Open(db_path(s), .{}) } {
-            sql.exec_script("DROP TABLE drafts; PRAGMA user_version=1")?
+            sql.exec_script("DROP TABLE jobs; DROP TABLE drafts; PRAGMA user_version=1")?
         }
         let migrated = open(tmp.path())?
         assert std.json.encode(load(migrated, p.id)?) == std.json.encode(p)
         draft(migrated, p)?
         assert recovery(migrated, p.id)? is .Some(_)
         provide { sql.sqlite.Open(db_path(s), .{}) } {
-            assert sql.sqlite.Sqlite.pragma_i64("user_version")? == 2i64
+            assert sql.sqlite.Sqlite.pragma_i64("user_version")? == 3i64
         }
     } } catch { Error { message } => std.test.fail_msg(message), _ => ? }
 }

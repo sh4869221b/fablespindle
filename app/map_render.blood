@@ -1,0 +1,286 @@
+namespace app.mapgfx
+
+@repr(C) @derive(Copy)
+priv struct Extents {
+    xb: f64 = 0.0, yb: f64 = 0.0, w: f64 = 0.0, h: f64 = 0.0, dx: f64 = 0.0, dy: f64 = 0.0
+}
+
+pub shareable extern service Cairo {
+    fn image(format:i32,width:i32,height:i32) -> u64 = "cairo_image_surface_create"
+    fn data_image(@ptr mut pixels:[u8],format:i32,width:i32,height:i32,stride:i32) -> u64 = "cairo_image_surface_create_for_data"
+    fn surface_status(surface:u64) -> i32 = "cairo_surface_status"
+    fn destroy_surface(surface:u64) = "cairo_surface_destroy"
+    fn create(surface:u64) -> u64 = "cairo_create"
+    fn destroy(cr:u64) = "cairo_destroy"
+    fn save(cr:u64) = "cairo_save"
+    fn restore(cr:u64) = "cairo_restore"
+    fn translate(cr:u64,x:f64,y:f64) = "cairo_translate"
+    fn scale(cr:u64,x:f64,y:f64) = "cairo_scale"
+    fn color(cr:u64,r:f64,g:f64,b:f64) = "cairo_set_source_rgb"
+    fn source_surface(cr:u64,surface:u64,x:f64,y:f64) = "cairo_set_source_surface"
+    fn paint(cr:u64) = "cairo_paint"
+    fn move_to(cr:u64,x:f64,y:f64) = "cairo_move_to"
+    fn line_to(cr:u64,x:f64,y:f64) = "cairo_line_to"
+    fn close_path(cr:u64) = "cairo_close_path"
+    fn fill(cr:u64) = "cairo_fill"
+    fn rectangle(cr:u64,x:f64,y:f64,w:f64,h:f64) = "cairo_rectangle"
+    fn font(cr:u64,family:std.ffi.CStr,slant:i32,weight:i32) = "cairo_select_font_face"
+    fn font_size(cr:u64,size:f64) = "cairo_set_font_size"
+    fn text(cr:u64,s:std.ffi.CStr) = "cairo_show_text"
+    fn measure(cr:u64,s:std.ffi.CStr,mut ext:Extents) = "cairo_text_extents"
+    fn status(cr:u64) -> i32 = "cairo_status"
+    fn png(surface:u64,path:std.ffi.CStr) -> i32 = "cairo_surface_write_to_png"
+}
+
+@derive(Copy)
+pub struct ColorTheme {
+    pub background: u32
+    pub node: u32
+    pub selected: u32
+    pub border: u32
+    pub focus: u32
+    pub edge: u32
+    pub ink: u32
+    pub muted: u32
+}
+
+pub fn theme(light:bool) -> ColorTheme {
+    if light {
+        ColorTheme { background:0xf3f5f1,node:0xffffff,selected:0xe2efe9,border:0xaac0b8,focus:0x217660,
+            edge:0x748881,ink:0x243733,muted:0x4d6960 }
+    } else {
+        ColorTheme { background:0x121c24,node:0x263942,selected:0x244c41,border:0x47616a,focus:0x80ddbc,
+            edge:0x617a84,ink:0xf1f5ee,muted:0xb0c7c8 }
+    }
+}
+
+pub fn category(kind:str) -> u32 {
+    match kind {
+        "Idea" => 0xc89b48,
+        "Character" => 0xd48c91,
+        "Location" => 0x5aaf91,
+        "Organization" => 0x7ca5d0,
+        "Event" => 0xed9f67,
+        "Item" => 0xaa9bc9,
+        "Rule" => 0x8e9ad9,
+        "Theme" => 0x80bdb4,
+        "Plot" => 0xceb575,
+        _ => 0x9ba6aa
+    }
+}
+
+priv fn vertex(mut v:Vec<f32>,p:app.layout.Point,color:u32) {
+    v.push(p.x.to_f32())
+    v.push(p.y.to_f32())
+    v.push(channel(color,16))
+    v.push(channel(color,8))
+    v.push(channel(color,0))
+}
+
+priv fn point(x:f64,y:f64) -> app.layout.Point { app.layout.Point { x,y } }
+
+priv fn triangle(mut v:Vec<f32>,a:app.layout.Point,b:app.layout.Point,c:app.layout.Point,color:u32) {
+    vertex(mut v,a,color)
+    vertex(mut v,b,color)
+    vertex(mut v,c,color)
+}
+
+priv fn rectangle(mut v:Vec<f32>,r:app.ui.Rect,color:u32) {
+    let a = point(r.x,r.y)
+    let b = point(r.x+r.w,r.y)
+    let c = point(r.x+r.w,r.y+r.h)
+    let d = point(r.x,r.y+r.h)
+    triangle(mut v,a,b,c,color)
+    triangle(mut v,a,c,d,color)
+}
+
+priv fn line(mut v:Vec<f32>,a:app.layout.Point,b:app.layout.Point,w:f64,color:u32) {
+    let x = b.x-a.x
+    let y = b.y-a.y
+    let length = std.f64.hypot(x,y)
+    if length < 0.001 { return }
+    let dx = -y*w/(2.0*length)
+    let dy = x*w/(2.0*length)
+    let p = point(a.x+dx,a.y+dy)
+    let q = point(b.x+dx,b.y+dy)
+    let r = point(b.x-dx,b.y-dy)
+    let s = point(a.x-dx,a.y-dy)
+    triangle(mut v,p,q,r,color)
+    triangle(mut v,p,r,s,color)
+}
+
+priv fn arrow(mut v:Vec<f32>,e:DrawEdge,z:f64,color:u32) {
+    line(mut v,e.a,e.b,std.num.clamp(1.5*z,0.8,3.0),color)
+    let dx = e.b.x-e.a.x
+    let dy = e.b.y-e.a.y
+    let length = std.f64.hypot(dx,dy)
+    if length < 0.01 { return }
+    let size = std.num.min(length*0.2,std.num.clamp(10.0*z,2.0,18.0))
+    let x = e.b.x-size*dx/length
+    let y = e.b.y-size*dy/length
+    let nx = -dy*size*0.5/length
+    let ny = dx*size*0.5/length
+    triangle(mut v,e.b,point(x+nx,y+ny),point(x-nx,y-ny),color)
+}
+
+pub fn mesh(m:studio.MindMap,l:Layout,camera:Camera,colors:ColorTheme,selected:[str],selection:Option<app.ui.Rect>) -> Vec<f32> {
+    let v = Vec.with_capacity<f32>(l.edges.len()*45+l.nodes.len()*90)
+    let chosen = Set.new<str>()
+    for id in selected { let _ = chosen.insert(id.clone()) }
+    for e in l.edges { arrow(mut v,e,camera.zoom,colors.edge) }
+    for draw in l.nodes {
+        let n = m.nodes[draw.index]
+        let r = draw.rect
+        let active = chosen.contains(n.id)
+        let border = std.num.min(r.h*0.1,if active { 2.0 } else { 1.0 })
+        rectangle(mut v,r,if active { colors.focus } else { colors.border })
+        rectangle(mut v,app.ui.rect(r.x+border,r.y+border,r.w-2.0*border,r.h-2.0*border),if active { colors.selected } else { colors.node })
+        rectangle(mut v,app.ui.rect(r.x+border,r.y+border,std.num.min(r.w*0.1,4.0*camera.zoom),r.h-2.0*border),category(n.kind))
+    }
+    if selection is .Some(r) {
+        line(mut v,point(r.x,r.y),point(r.x+r.w,r.y),1.0,colors.focus)
+        line(mut v,point(r.x,r.y),point(r.x,r.y+r.h),1.0,colors.focus)
+        line(mut v,point(r.x+r.w,r.y),point(r.x+r.w,r.y+r.h),1.0,colors.focus)
+        line(mut v,point(r.x,r.y+r.h),point(r.x+r.w,r.y+r.h),1.0,colors.focus)
+    }
+    v
+}
+
+priv fn fill_color(cr:u64,color:u32) needs { Cairo } {
+    Cairo.color(cr,channel(color,16).to_f64(),channel(color,8).to_f64(),channel(color,0).to_f64())
+}
+
+priv fn cpu_geometry(cr:u64,v:[f32],w:f64,h:f64,color:u32) needs { Cairo } {
+    fill_color(cr,color)
+    Cairo.rectangle(cr,0.0,0.0,w,h)
+    Cairo.fill(cr)
+    let at = 0u64
+    while at+14 < v.len() {
+        if at == 0 || v[at+2] != v[at-13] || v[at+3] != v[at-12] || v[at+4] != v[at-11] {
+            if at > 0 { Cairo.fill(cr) }
+            Cairo.color(cr,v[at+2].to_f64(),v[at+3].to_f64(),v[at+4].to_f64())
+        }
+        // Draw adjacent triangles of the same color in one path so a
+        // diagonal antialiasing seam cannot appear inside a rectangular node.
+        Cairo.move_to(cr,v[at].to_f64(),v[at+1].to_f64())
+        Cairo.line_to(cr,v[at+5].to_f64(),v[at+6].to_f64())
+        Cairo.line_to(cr,v[at+10].to_f64(),v[at+11].to_f64())
+        Cairo.close_path(cr)
+        at += 15
+    }
+    if at > 0 { Cairo.fill(cr) }
+}
+
+priv fn keep<T>(_data:T) {}
+
+priv fn composite(cr:u64,move data:Vec<u8>,w:u64,h:u64,logical_w:f64,logical_h:f64) -> bool needs { Cairo } {
+    defer keep(data)
+    let surface = Cairo.data_image(mut data,1,w.to_i32(),h.to_i32(),(w*4).to_i32())
+    defer Cairo.destroy_surface(surface)
+    if Cairo.surface_status(surface) != 0 { return false }
+    Cairo.save(cr)
+    Cairo.scale(cr,logical_w/w.to_f64(),logical_h/h.to_f64())
+    Cairo.source_surface(cr,surface,0.0,0.0)
+    Cairo.paint(cr)
+    Cairo.restore(cr)
+    true
+}
+
+priv fn text(cr:u64,x:f64,y:f64,s:str,size:f64,available:f64,color:u32,bold:bool) needs { Cairo,std.mem.Arena } fails { std.Malformed } {
+    if s.is_empty() || available <= 0.0 || size <= 0.0 { return }
+    let value = std.ffi.CStr.from_str(s.replace("\n"," ").replace("\r"," "))?
+    Cairo.font(cr,c"Noto Sans CJK JP",0,if bold { 1 } else { 0 })
+    Cairo.font_size(cr,size)
+    let ext = Extents {}
+    Cairo.measure(cr,value,mut ext)
+    // Keep the complete label inside the card by scaling it to its width.
+    let factor = std.num.min(1.0,available/std.num.max(0.01,ext.dx))
+    Cairo.save(cr)
+    Cairo.translate(cr,x,y)
+    Cairo.scale(cr,factor,factor)
+    Cairo.move_to(cr,0.0,0.0)
+    fill_color(cr,color)
+    Cairo.text(cr,value)
+    Cairo.restore(cr)
+}
+
+priv fn labels(cr:u64,m:studio.MindMap,l:Layout,camera:Camera,colors:ColorTheme,exporting:bool) needs { Cairo,std.mem.Arena } fails { std.Malformed } {
+    let z = camera.zoom
+    if z < 0.3 && !exporting { return }
+    for edge in l.edges {
+        let relation = m.edges[edge.index].relation
+        let width = std.num.clamp(std.text.grapheme_count(relation).to_f64()*11.0*z,12.0*z,132.0*z)
+        let x = (edge.a.x+edge.b.x-width)/2.0
+        let y = (edge.a.y+edge.b.y)/2.0-7.0*z
+        fill_color(cr,colors.background)
+        Cairo.rectangle(cr,x-3.0*z,y-11.0*z,width+6.0*z,15.0*z)
+        Cairo.fill(cr)
+        text(cr,x,y,relation,11.0*z,width,colors.muted,false)?
+    }
+    for draw in l.nodes {
+        let n = m.nodes[draw.index]
+        let r = draw.rect
+        let type_name = if n.collapsed { "${n.kind}  [+]" } else { n.kind.clone() }
+        text(cr,r.x+12.0*z,r.y+20.0*z,type_name,11.0*z,r.w-22.0*z,colors.muted,false)?
+        text(cr,r.x+12.0*z,r.y+43.0*z,n.title,15.0*z,r.w-22.0*z,colors.ink,true)?
+        if !n.tags.is_empty() { text(cr,r.x+12.0*z,r.y+59.0*z,n.tags,10.0*z,r.w-22.0*z,colors.muted,false)? }
+    }
+}
+
+pub fn draw(cr:u64,r:app.ui.Rect,m:studio.MindMap,camera:Camera,renderer:Renderer,light:bool,selected:[str],selection:Option<app.ui.Rect>,scale:f64) needs { Cairo,Gpu,std.Unsafe,std.mem.Arena } fails { std.Malformed } {
+    if r.w < 1.0 || r.h < 1.0 { return }
+    let colors = theme(light)
+    let l = layout(m,camera,r.w,std.num.max(0.0,r.h-24.0),true)
+    let v = mesh(m,l,camera,colors,selected,selection)
+    Cairo.save(cr)
+    defer Cairo.restore(cr)
+    Cairo.translate(cr,r.x,r.y)
+    let logical_w = r.w
+    let logical_h = r.h
+    let w = std.f64.ceil(logical_w*scale).to_u64()
+    let h = std.f64.ceil(logical_h*scale).to_u64()
+    let scaled = Vec.with_capacity<f32>(v.len())
+    for i in 0..v.len() {
+        if i%5 == 0 { scaled.push(v[i]*(w.to_f64()/logical_w).to_f32()) }
+        else if i%5 == 1 { scaled.push(v[i]*(h.to_f64()/logical_h).to_f32()) }
+        else { scaled.push(v[i]) }
+    }
+    let gpu = false
+    if pixels(renderer,scaled,w,h,colors.background) is .Some(data) {
+        gpu = composite(cr,move data,w,h,logical_w,logical_h)
+    }
+    if !gpu {
+        cpu_geometry(cr,v,logical_w,logical_h,colors.background)
+    }
+    labels(cr,m,l,camera,colors,false)?
+    if m.nodes.is_empty() { text(cr,16.0,logical_h/2.0,"ノードを追加してマップを作成",14.0,r.w-32.0,colors.muted,true)? }
+    let delimiter = try renderer.name.find(" (")
+    let device = if delimiter is .Ok(at) { renderer.name[..at].clone() } else { renderer.name.clone() }
+    let source = if gpu && renderer.hardware { "GPU · $device" } else if gpu { "OpenGL ES（ソフトウェア描画）" } else { "CPU描画（GPU未使用）" }
+    let status = "$source   ${l.nodes.len()} / ${m.nodes.len()} ノード   ${(camera.zoom*100.0).to_u64()}%"
+    fill_color(cr,colors.background)
+    Cairo.rectangle(cr,0.0,logical_h-24.0,logical_w,24.0)
+    Cairo.fill(cr)
+    text(cr,9.0,logical_h-8.0,status,11.0,logical_w-18.0,colors.muted,false)?
+}
+
+pub fn render_png(m:studio.MindMap,path:str) needs { Cairo,std.mem.Arena } fails { store.Error } {
+    let b = bounds(m)
+    let zoom = std.num.min(1.0,7600.0/std.num.max(b.w,b.h))
+    let w = std.f64.ceil(b.w*zoom+40.0).to_u64()
+    let h = std.f64.ceil(b.h*zoom+40.0).to_u64()
+    let camera = Camera { x:20.0-b.x*zoom,y:20.0-b.y*zoom,zoom }
+    let l = layout(m,camera,w.to_f64(),h.to_f64(),false)
+    let colors = theme(true)
+    let surface = Cairo.image(1,w.to_i32(),h.to_i32())
+    defer Cairo.destroy_surface(surface)
+    if Cairo.surface_status(surface) != 0 { fail store.Error { message:"PNGの描画面を作成できません" } }
+    let cr = Cairo.create(surface)
+    defer Cairo.destroy(cr)
+    let v = mesh(m,l,camera,colors,[],.None)
+    cpu_geometry(cr,v,w.to_f64(),h.to_f64(),colors.background)
+    try { labels(cr,m,l,camera,colors,true)? } catch { _ => fail store.Error { message:"マップの文字列をPNGに描画できません" } }
+    if Cairo.status(cr) != 0 { fail store.Error { message:"PNGの描画に失敗しました" } }
+    let file = try { std.ffi.CStr.from_str(path)? } catch { _ => fail store.Error { message:"PNGの出力先が不正です" } }
+    if Cairo.png(surface,file) != 0 { fail store.Error { message:"PNGを書き出せません" } }
+}

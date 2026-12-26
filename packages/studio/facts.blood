@@ -1,0 +1,26 @@
+namespace studio
+
+@derive(std.Json)
+pub struct Fact {
+    pub category:str
+    pub name:str
+    pub key:str
+    pub value:str
+    pub chapter_id:str
+    pub start:u64 = 0
+    pub end:u64 = 0
+    pub evidence:str = ""
+    pub confidence:u32 = 0
+    pub classification:str = "Unknown"
+    pub run_id:str
+    pub model:str
+    pub created:i64
+    pub decision:str = "未確認"
+    pub entity_id:str = ""
+}
+
+test "older project JSON retains its chapters and starts without analysis or map data" {
+    let stored = r#"{"id":"a","title":"港","status":"Idea","favorite":false,"created":0,"updated":0,"opened":0,"meta":[],"idea":[],"entities":[],"plot":[],"chapters":[],"current":0}"#
+    let p = std.json.decode<Project>(stored)?
+    assert p.title == "港" && p.facts.is_empty() && p.map.nodes.is_empty()
+}

@@ -5,7 +5,7 @@ priv fn generation_progress(s:AppState) -> str {
     let stats = s.model.stats
     let seconds = std.num.max(0i64,stats.elapsed_us)/1_000_000
     let speed = if stats.elapsed_us > 0 { stats.generated_tokens.to_f64()*1_000_000.0/stats.elapsed_us.to_f64() } else { 0.0 }
-    let limit = if run.kind.is_none() { generation_value(s,3) } else if run.multiple { "2048" } else { "1024" }
+    let limit = run.limit
     "${run.record.operation}   ${stats.generated_tokens} / $limit tokens    ${speed.to_u64()} tok/s    $seconds 秒"
 }
 
@@ -27,6 +27,10 @@ priv fn generation_settings(mut f:app.ui.Frame,s:AppState,mut side:f64) {
         row(mut f,.Right,mut side,56.0,card_item(.Item,info.model_name,info.backend,"models",0))
         if s.generation.current.is_none() {
             button(mut f,.Right,mut side,"この章を生成    Ctrl G","generate",true)
+            pair(mut f,.Right,mut side,("連続章生成","series"),("全編生成","series-all"))
+            for label in ["続きを執筆","選択範囲を書き直す","章を書き直す","本文の複数案"] {
+                row(mut f,.Right,mut side,36.0,card_item(.Button,label,"","generate-mode",0))
+            }
         } else { button(mut f,.Right,mut side,"生成を停止    Esc","stop",true) }
     } else {
         button(mut f,.Right,mut side,"モデルを選ぶ","models",true)
@@ -44,6 +48,16 @@ priv fn generation_settings(mut f:app.ui.Frame,s:AppState,mut side:f64) {
 priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     let .Some(run) = s.generation.review else { return }
     let candidates = s.generation.proposals
+    if run.mapping {
+        for node in run.map_nodes { map_candidate_view(mut f,mut y,node) }
+        button(mut f,.Overlay,mut y,"マップに採用","accept",true)
+        button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
+        return
+    }
+    if s.generation.alternatives.len() == 2 {
+        pair(mut f,.Overlay,mut y,("第1案","first_candidate"),("第2案","second_candidate"))
+        caption(mut f,.Overlay,mut y,"選択中  ·  第${s.generation.candidate+1}案")
+    }
     if run.kind.is_none() {
         let target = outline_find(s.project,run.record.chapter_id)
         if target >= s.project.chapters.len() {
@@ -56,8 +70,16 @@ priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         caption(mut f,.Overlay,mut y,"${run.record.model}    ·    ${run.record.tokens} tokens")
         paragraph(mut f,.Overlay,mut y,run.record.output)
         let existing = !chapter.body.is_empty()
-        button(mut f,.Overlay,mut y,if existing { "第${target+1}章の原稿を置き換える" } else { "第${target+1}章の原稿に採用する" },"accept",true)
-        if existing { button(mut f,.Overlay,mut y,"第${target+1}章の末尾に追加","append",false) }
+        if run.record.operation == "選択範囲を書き直す" {
+            caption(mut f,.Overlay,mut y,"置換前")
+            paragraph(mut f,.Overlay,mut y,run.source)
+            button(mut f,.Overlay,mut y,"選択した箇所だけを置き換える","accept",true)
+        } else {
+            if run.record.operation != "続きを執筆" {
+                button(mut f,.Overlay,mut y,if existing { "第${target+1}章の原稿を置き換える" } else { "第${target+1}章の原稿に採用する" },"accept",true)
+            }
+            if existing || run.record.operation == "続きを執筆" { button(mut f,.Overlay,mut y,"第${target+1}章の末尾に追加","append",false) }
+        }
     } else if s.generation.candidate < candidates.len() {
         if candidates.len() == 2 {
             pair(mut f,.Overlay,mut y,("第1案","first_candidate"),("第2案","second_candidate"))
@@ -81,4 +103,20 @@ priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         button(mut f,.Overlay,mut y,"この候補を採用","accept",true)
     }
     button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
+}
+
+priv fn work_progress(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    let n = studio.job_index(s.jobs,s.running)
+    if n >= s.jobs.len() { return }
+    let job = s.jobs[n]
+    if job.project_id != s.project.id { return }
+    let stats = s.model.stats
+    let current = std.num.min(job.total,job.cursor+1)
+    caption(mut f,.Center,mut y,"${job.stage}   $current/${job.total} 章   ·   ${stats.generated_tokens} tokens    ${job_rate(s,job)} tok/s")
+    if job.stage == "本文" {
+        let text = s.model.output
+        let start = text.floor_char_boundary(text.len()-std.num.min(360u64,text.len()))
+        paragraph(mut f,.Center,mut y,text[start..])
+    }
+    pair(mut f,.Center,mut y,("一時停止","job-pause-current"),("取り消す    Esc","stop"))
 }

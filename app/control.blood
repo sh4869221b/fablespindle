@@ -98,7 +98,7 @@ priv fn coords(e: app.wire.Event, offset: u64) -> app.layout.Point {
     }
 }
 
-pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event) -> bool needs { app.wire.IO, std.sys.Fs } fails { std.os.Errno, app.wire.Protocol } {
+pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event) -> bool needs { app.wire.IO, std.sys.Fs, app.keys.Xkb } fails { std.os.Errno, app.wire.Protocol } {
     if b.work.enabled { return desktop_pointer(c,w,mut ctl,mut b,mut l,e)? }
     if e.opcode == 0 {
         ctl.pointer = coords(e,2)
@@ -148,7 +148,7 @@ pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mu
 }
 
 test "clicking the prompt over the first body row leaves input in the active field" {
-    provide { app.wire.Unix, std.Unsafe, std.sys.MemFs } {
+    provide { app.wire.Unix, app.keys.Xkb, std.Unsafe, std.sys.MemFs } {
         let c = app.wire.open(-1)?
         defer app.wire.close(c)
         let w = app.wire.Window { base: 1, shm: 2, surface: 3, shell: 4, top: 5, seat: 6,

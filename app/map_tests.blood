@@ -1,0 +1,163 @@
+namespace app
+
+priv fn synthetic_map() -> studio.MindMap {
+    let m = studio.MindMap {}
+    for i in 0u64..1000u64 {
+        m.nodes.push(studio.MapNode { id:"n$i",title:"題名 $i",x:(i%32).to_i64()*240,y:(i/32).to_i64()*100 })
+        if i > 0 { m.edges.push(studio.MapEdge { from_id:"n${i-1}",to_id:"n$i",relation:"参照" }) }
+    }
+    m
+}
+
+test "fit shows all 1000 map nodes and edges and a viewport culls distant geometry" {
+    let m = synthetic_map()
+    let camera = app.mapgfx.fit(m,1920.0,1024.0)
+    let full = app.mapgfx.layout(m,camera,1920.0,1024.0,true)
+    assert full.nodes.len() == 1000 && full.edges.len() == 999
+    let normal = app.mapgfx.layout(m,app.mapgfx.Camera {},600.0,400.0,true)
+    assert normal.nodes.len() < full.nodes.len() && normal.nodes.len() > 0
+    let hit = app.mapgfx.hit(m,app.mapgfx.Camera {},600.0,400.0,app.layout.Point { x:12.0,y:12.0 })
+    assert hit == 0
+    let geometry = app.mapgfx.mesh(m,full,camera,app.mapgfx.theme(true),["n0"],.None)
+    assert geometry.len() > 90_000
+}
+
+test "map drag, selection, clipboard and undo/redo work on the displayed graph" {
+    provide { std.sys.Host } {
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        b.work.project.id = "sample"
+        b.work.nav.page = .Map
+        b.work.project.map = studio.MindMap { nodes:[
+            studio.MapNode { id:"a",title:"出発",x:0,y:0 },
+            studio.MapNode { id:"b",title:"到着",x:300,y:0 }
+        ],edges:[studio.MapEdge { from_id:"a",to_id:"b" }] }
+        let f = app.ui.Frame {}
+        app.ui.begin(mut f,1280.0,800.0,.{ light:false, modal:false })
+        let y = 0.0
+        let side = 0.0
+        map_view(mut f,b.work,mut y,mut side)
+        b.work.frame = move f
+        b.work.map.positioned = true
+        b.work.map.camera = app.mapgfx.Camera {}
+        let r = map_canvas(b.work.frame)
+        let first = app.layout.Point { x:r.x+30.0,y:r.y+30.0 }
+        let second = app.layout.Point { x:r.x+330.0,y:r.y+30.0 }
+        let destination = app.layout.Point { x:second.x+50.0,y:second.y+40.0 }
+        assert map_pointer(mut b,first,3,272,true,0.0,false,false)
+        assert map_pointer(mut b,first,3,272,false,0.0,false,false)
+        assert map_pointer(mut b,second,3,272,true,0.0,false,true)
+        assert b.work.map.selected.len() == 2
+        assert map_pointer(mut b,destination,2,0,false,0.0,false,false)
+        assert map_pointer(mut b,destination,3,272,false,0.0,false,false)
+        assert b.work.project.map.nodes[0].x == 50 && b.work.project.map.nodes[1].y == 40
+        assert map_action(mut b,Action { id:"map-drag-done" })?
+        assert map_action(mut b,Action { id:"map-undo" })?
+        assert b.work.project.map.nodes[0].x == 0
+        assert map_action(mut b,Action { id:"map-redo" })?
+        assert b.work.project.map.nodes[1].y == 40
+        assert map_action(mut b,Action { id:"map-copy" })?
+        assert map_action(mut b,Action { id:"map-paste" })?
+        assert b.work.project.map.nodes.len() == 4 && b.work.project.map.edges.len() == 2
+        assert b.work.project.map.nodes[0].id == "a"
+    }
+}
+
+test "map candidates register only on acceptance and the graph persists with source evidence" {
+    provide { std.sys.Host } {
+        let temp = std.test.TempDir.with_prefix("fablespindle-map-project")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        let s = AppState {}
+        s.project = studio.Project { id:store.new_id()?, title:"創作試験" }
+        let candidates = [studio.MapCandidate { title:"港の旅人",kind:"Character",description:"灯台を探す旅人。",tags:"潮",relation:"主人公",evidence:"創作案" }]
+        s.project.map.nodes.push(studio.MapNode { id:"idea",title:"夜明けの港",kind:"Idea" })
+        assert s.project.entities.is_empty() && s.project.map.nodes.len() == 1
+        map_accept(mut s,"深掘り","idea","run-1",candidates)?
+        assert s.project.map.nodes.len() == 2 && s.project.map.edges.len() == 1
+        assert s.project.map.nodes[1].origin.contains("run-1")
+        map_bible(mut s)?
+        assert s.project.entities.len() == 1
+        assert studio.get(s.project.entities[0].fields,"根拠") == "創作案"
+        assert studio.get(s.project.entities[0].fields,"出典").contains("run-1")
+        let candidate_id = s.project.map.nodes[1].id.clone()
+        s.map.selected = ["idea"]
+        map_bible(mut s)?
+        assert s.project.entities.len() == 2
+        assert s.project.entities[0].links[0].target == s.project.entities[1].id
+        assert studio.get(s.project.entities[1].fields,"関連根拠 港の旅人") == "創作案"
+        s.map.selected = [candidate_id]
+        map_plot(mut s,"導入")
+        assert studio.get(s.project.plot,"導入").contains("港の旅人")
+        store.save(db,s.project)?
+        let reopened = store.load(db,s.project.id)?
+        assert std.json.encode(reopened.map) == std.json.encode(s.project.map)
+    }
+}
+
+test "four map export encodings preserve Japanese titles, relationships and original graph" {
+    provide { std.sys.Host,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo } {
+        let temp = std.test.TempDir.with_prefix("fablespindle-map-export")?
+        defer std.test.TempDir.close(move temp)?
+        let p = studio.Project { id:"sample",title:"港 & 島", map:studio.MindMap { nodes:[
+            studio.MapNode { id:"a",title:"古い港",x:15,y:30,collapsed:true },
+            studio.MapNode { id:"b",title:"船と <灯台>",x:300,y:250 }
+        ],edges:[studio.MapEdge { from_id:"a",to_id:"b",relation:"停泊",evidence:"潮待ち" }] } }
+        let before = std.json.encode(p.map)
+        let j = map_export(p,temp.path(),"json")?
+        let json = std.sys.Fs.read_text(j)?
+        assert json.contains("古い港") && json.contains("停泊")
+        assert std.json.encode(std.json.decode<studio.MindMap>(json)?) == before
+        let md = map_export(p,temp.path(),"markdown")?
+        let md_text = std.sys.Fs.read_text(md)?
+        assert md_text.contains("船と <灯台>") && md_text.contains("停泊")
+        let svg = map_export(p,temp.path(),"svg")?
+        let svg_text = std.sys.Fs.read_text(svg)?
+        assert svg_text.contains("船と &lt;灯台&gt;") && svg_text.contains("停泊")
+        assert svg_text.contains("translate(20") && !svg_text.contains("$$w")
+        let png = map_export(p,temp.path(),"png")?
+        let data = std.sys.Fs.read(png)?
+        assert data[..8] == [137u8,80u8,78u8,71u8,13u8,10u8,26u8,10u8]
+        assert data.len() > 1000
+        assert map_export(p,temp.path(),"svg")? != svg
+        assert std.json.encode(p.map) == before
+    }
+}
+
+test "GLES map geometry is rendered and read back when EGL is available" {
+    provide { app.mapgfx.Gpu,std.Unsafe,std.sys.Host } {
+        let r = app.mapgfx.open()
+        defer app.mapgfx.close(r)
+        if !app.mapgfx.available(r) {
+            std.sys.Stdio.eprintln("Map render: EGL unavailable, CPU path")
+            return
+        }
+        std.sys.Stdio.eprintln("Map render: ${r.name}, hardware=${r.hardware}")
+        let m = studio.MindMap { nodes:[studio.MapNode { id:"a",title:"灯台",x:0,y:0 }] }
+        let camera = app.mapgfx.Camera { x:10.0,y:10.0 }
+        let l = app.mapgfx.layout(m,camera,256.0,128.0,true)
+        let colors = app.mapgfx.theme(true)
+        let geometry = app.mapgfx.mesh(m,l,camera,colors,[],.None)
+        let .Some(pixels) = app.mapgfx.pixels(r,geometry,256,128,colors.background) else { std.test.fail_msg("GLES framebuffer readback failed"); return }
+        assert pixels.len() == 256*128*4
+        // Compare a background corner with the solid center of the node.
+        let center = (44u64*256+100u64)*4
+        assert pixels[0] == (colors.background&255).to_u8()
+        assert pixels[center] == (colors.node&255).to_u8()
+        assert pixels[center] != pixels[0]
+        let large = synthetic_map()
+        let wide = app.mapgfx.fit(large,1920.0,1024.0)
+        let complete = app.mapgfx.layout(large,wide,1920.0,1024.0,true)
+        assert complete.nodes.len() == 1000 && complete.edges.len() == 999
+        let vertices = app.mapgfx.mesh(large,complete,wide,colors,[],.None)
+        let .Some(image) = app.mapgfx.pixels(r,vertices,1920,1024,colors.background) else { std.test.fail_msg("1000-node framebuffer failed"); return }
+        for node in complete.nodes {
+            let x = (node.rect.x+node.rect.w/2.0).to_u64()
+            let y = (node.rect.y+node.rect.h/2.0).to_u64()
+            let offset = (y*1920+x)*4
+            assert image[offset] == (colors.node&255).to_u8()
+            assert image[offset+1] == ((colors.node>>8)&255).to_u8()
+            assert image[offset+2] == ((colors.node>>16)&255).to_u8()
+        }
+        std.sys.Stdio.eprintln("1000 nodes and 999 edges in the framebuffer; all node centers rendered")
+    }
+}

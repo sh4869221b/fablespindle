@@ -1,0 +1,87 @@
+namespace store
+
+// Only the common plan and jobs are retained. Each project is materialized
+// once, independently of how many manuscripts are already in the library.
+pub fn create_batch(s:ProjectStore,plan:studio.batch.Plan) -> str
+    needs {std.sys.Clock,std.sys.Random,std.sys.Fs} fails {Error} {
+    let id = new_id()?
+    let now = std.sys.Clock.wall().ns
+    let seeds = try { studio.batch.seeds(plan)? }
+        catch { studio.batch.Invalid {message} => fail Error {message} }
+    let model = studio.get(plan.options,"モデル")
+    let vertical = studio.get(plan.options,"EPUB 文字組み")
+    for n in 0..plan.count {
+        let ordinal = n+1
+        let label = studio.batch.label(ordinal)
+        let p = studio.Project { id:new_id()?,title:"${plan.name} $label",created:now,updated:now }
+        for key in ["ジャンル","テーマ","キーワード","作者ロール","文体","視点","想定読者","NG要素","人物方針","Temperature","Top P","Max Tokens","モデル"] {
+            let text = studio.get(plan.options,key)
+            if !text.is_empty() { studio.set(mut p.meta,key,text) }
+        }
+        studio.set(mut p.meta,"目標章数","${plan.chapters}")
+        studio.set(mut p.meta,"目標文字数",studio.get(plan.options,"作品目標文字数"))
+        studio.set(mut p.meta,"Seed","${seeds[n]}")
+        studio.set(mut p.meta,"Batch ID",id)
+        studio.set(mut p.meta,"一括制作名",plan.name)
+        studio.set(mut p.meta,"作品番号",label)
+        if !vertical.is_empty() { studio.set(mut p.meta,"EPUB 文字組み",vertical) }
+        studio.set(mut p.idea,"基本アイデア",studio.get(plan.options,"基本アイデア"))
+        let job = studio.Job {
+            id:new_id()?,project_id:p.id.clone(),operation:"一括制作",kind:"Batch",stage:"企画",
+            batch_id:id.clone(),batch_name:plan.name.clone(),ordinal,position:now+n.to_i64(),
+            retries:plan.retries,seed:seeds[n],model:model.clone(),options:plan.options.clone(),
+            total:plan.chapters,created:now
+        }
+        studio.set(mut job.options,"制作条件",studio.batch.brief(plan,ordinal,seeds[n]))
+        checkpoint(s,p,job,[])?
+    }
+    id
+}
+
+test "each batch member is an independent editable work with the configured seed" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("spindle-batch")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let opts = studio.batch.defaults(studio.Settings {})
+        studio.set(mut opts,"作品数","100")
+        studio.set(mut opts,"モード","Variation")
+        studio.set(mut opts,"共通プロット","砂浜で手紙を拾う。")
+        let id = create_batch(s,studio.batch.configure(opts)?)?
+        let q = recover_jobs(open(tmp.path())?)?
+        assert q.len() == 100 && list(s)?.len() == 100 && q[99].seed == 141
+        assert q[0].batch_id == id && q[0].status == "Pending"
+        assert studio.get(q[0].options,"制作条件").contains("砂浜で手紙を拾う。")
+        let p = load(s,q[0].project_id)?
+        assert studio.get(p.meta,"Seed") == "42"
+        p.title = "星の封筒"
+        save(s,p)?
+        assert load(s,q[1].project_id)?.title != p.title
+    }
+}
+
+pub fn publish_batch(s:ProjectStore,j:studio.Job) -> studio.Job needs {std.sys.Clock,std.sys.Fs} fails { Error } {
+    let updated = j.clone()
+    let label = studio.batch.label(j.ordinal)
+    let formats = ["txt","markdown","epub"]
+    let keys = ["TXT","Markdown","EPUB"]
+    for i in 0..formats.len() {
+        let key = keys[i]
+        if !studio.batch.enabled(updated.options,key) || !studio.get(updated.options,"出力済み $key").is_empty() { continue }
+        let path = try { publish_named(s,j.project_id,formats[i],label)? } catch {
+            Error {message} => {
+                updated.status = "Failed"
+                updated.error = message
+                update_jobs(s,[updated.clone()],[])?
+                return updated
+            }
+        }
+        studio.set(mut updated.options,"出力済み $key",path)
+        update_jobs(s,[updated.clone()],[])?
+    }
+    updated.stage = "完成"
+    updated.status = "Completed"
+    updated.cursor = updated.total
+    update_jobs(s,[updated.clone()],[])?
+    updated
+}

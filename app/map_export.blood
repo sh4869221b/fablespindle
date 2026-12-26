@@ -1,0 +1,116 @@
+namespace app
+
+priv fn map_markdown(p:studio.Project) -> str {
+    let contents = "# ${p.title} — マインドマップ\n"
+    for n in p.map.nodes {
+        contents.push("\n## ${n.title.replace("\n"," ").replace("\r"," ")}\n\n")
+        contents.push("- ID: ${n.id}\n- 種別: ${n.kind}\n- 位置: (${n.x}, ${n.y})\n- タグ: ${n.tags}\n")
+        contents.push("- 折り畳み: ${n.collapsed}\n\n${n.description}\n\n")
+        if !n.evidence.is_empty() { contents.push("根拠: ${n.evidence}\n\n") }
+        if !n.origin.is_empty() { contents.push("由来: ${n.origin}\n\n") }
+    }
+    contents.push("\n## 関係\n")
+    let indices = studio.map_indices(p.map)
+    for e in p.map.edges {
+        let from = indices.lookup(e.from_id) ?? std.u64.MAX
+        let to = indices.lookup(e.to_id) ?? std.u64.MAX
+        let a = if from < p.map.nodes.len() { p.map.nodes[from].title.clone() } else { "" }
+        let b = if to < p.map.nodes.len() { p.map.nodes[to].title.clone() } else { "" }
+        contents.push("\n- $a [${e.from_id}] → $b [${e.to_id}]  ·  ${e.relation}\n")
+        if !e.evidence.is_empty() { contents.push("  - 根拠: ${e.evidence}\n") }
+    }
+    contents
+}
+
+priv fn xml(s:str) -> str {
+    let legal = ""
+    for c in s.chars() {
+        if c < 32 && c != 9 && c != 10 && c != 13 || c == 0xfffe || c == 0xffff { legal.push("�") }
+        else { legal.push(std.text.from_scalar(c)) }
+    }
+    legal.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&apos;")
+}
+
+priv fn map_svg(p:studio.Project) -> str {
+    let m = p.map
+    let bounds = app.mapgfx.bounds(m)
+    let w = bounds.w+40.0
+    let h = bounds.h+40.0
+    let c = app.mapgfx.Camera { x:20.0-bounds.x,y:20.0-bounds.y }
+    let l = app.mapgfx.layout(m,c,w,h,false)
+    let title = xml(p.title)
+    let doc = """
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h" width="$w" height="$h">
+  <title>$title</title>
+  <defs><marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="#748881"/></marker></defs>
+  <rect width="$w" height="$h" fill="#f3f5f1"/>
+  <g font-family="Noto Sans CJK JP, sans-serif">
+"""
+    for edge in l.edges {
+        let e = m.edges[edge.index]
+        let x = (edge.a.x+edge.b.x)/2.0
+        let y = (edge.a.y+edge.b.y)/2.0-7.0
+        doc.push("""
+    <g>
+      <title>${xml(e.relation)} — ${xml(e.evidence)}</title>
+      <line x1="${edge.a.x}" y1="${edge.a.y}" x2="${edge.b.x}" y2="${edge.b.y}" stroke="#748881" stroke-width="1.5" marker-end="url(#arrow)"/>
+      <text x="$x" y="$y" fill="#4d6960" font-size="11" text-anchor="middle">${xml(e.relation)}</text>
+    </g>
+""")
+    }
+    for draw in l.nodes {
+        let n = m.nodes[draw.index]
+        let r = draw.rect
+        let rgb = app.mapgfx.category(n.kind)
+        let accent = "rgb(${(rgb >> 16)&255},${(rgb >> 8)&255},${rgb&255})"
+        let title_size = std.num.min(15.0,166.0/std.num.max(1.0,std.text.grapheme_count(n.title).to_f64()))
+        doc.push("""
+    <g transform="translate(${r.x} ${r.y})">
+      <title>${xml(n.title)}</title>
+      <desc>${xml(n.kind)} — ${xml(n.description)} — ${xml(n.evidence)} — ${xml(n.origin)}</desc>
+      <rect width="${r.w}" height="${r.h}" rx="3" fill="white" stroke="#aac0b8"/>
+      <rect width="4" height="${r.h}" fill="$accent"/>
+      <text x="12" y="20" fill="#4d6960" font-size="11">${xml(n.kind)}</text>
+      <text x="12" y="43" fill="#243733" font-size="$title_size" font-weight="bold">${xml(n.title.replace("\n"," ").replace("\r"," "))}</text>
+      <text x="12" y="59" fill="#4d6960" font-size="10">${xml(n.tags)}</text>
+    </g>
+""")
+    }
+    doc.push("  </g>\n</svg>\n")
+    doc
+}
+
+pub fn map_export(p:studio.Project,directory:str,format:str) -> str needs { std.sys.Fs,std.mem.Arena,std.Unsafe,app.mapgfx.Cairo } fails { store.Error } {
+    let ext = match format { "json" => "json", "markdown" | "md" => "md", "svg" => "svg", "png" => "png", _ => fail store.Error { message:"マップの出力形式を選択してください" } }
+    let label = p.title.replace("/","／").replace("\n"," ").replace("\r"," ").trim()
+    let base = label[..label.floor_char_boundary(std.num.min(label.len(),140u64))].clone()
+    try {
+        let path = std.path.join(directory,"$base マインドマップ.$ext")
+        let n = 1u64
+        while std.sys.Fs.exists(path)? {
+            n += 1
+            path = std.path.join(directory,"$base マインドマップ ($n).$ext")
+        }
+        if format == "png" {
+            let partial = "$path.partial"
+            while std.sys.Fs.exists(partial)? { partial.push(".new") }
+            let published = false
+            defer if !published { let _ = try std.sys.Fs.remove(partial) }
+            app.mapgfx.render_png(p.map,partial)?
+            std.sys.Fs.rename(partial,path)?
+            published = true
+        } else {
+            let content = match format {
+                "json" => std.json.encode(p.map),
+                "svg" => map_svg(p),
+                _ => map_markdown(p)
+            }
+            std.sys.write_text(path,content)?
+        }
+        path
+    } catch {
+        std.sys.IoError { path,kind } => fail store.Error { message:"マップの書き出しに失敗しました: $path · $kind" },
+        _ => ?
+    }
+}

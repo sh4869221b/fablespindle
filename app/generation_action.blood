@@ -14,6 +14,7 @@ priv fn review_close(mut b:Book,disk:app.disk.Bus,status:str) {
         updated.status = status.clone()
         record_run(mut b.work,disk,updated)
     }
+    b.work.generation.alternatives.clear()
     b.work.generation.review = .None
     b.work.generation.proposals.clear()
     dismiss(mut b)
@@ -24,6 +25,11 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
     let .Some(pending) = b.work.generation.review else { return }
     let run = pending.clone()
     if run.record.project_id != b.work.project.id { fail store.Error { message:"生成した作品が開かれていません" } }
+    if run.mapping {
+        map_accept(mut b.work,run.record.operation,run.entity_id,run.record.id,run.map_nodes)?
+        review_close(mut b,disk,"採用")
+        return
+    }
     if run.kind is .Some(kind) {
         let c = b.work.generation.candidate
         if c >= b.work.generation.proposals.len() { fail store.Error { message:"有効な候補がありません" } }
@@ -37,6 +43,11 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
             modified(mut b.work)
         } else { apply_planning(mut b.work,kind,run.record.operation,run.entity_id,candidate)? }
         review_close(mut b,disk,if run.multiple { "第${c+1}案を採用" } else { "採用" })
+        if kind == .State && studio.get(b.work.settings.options,"Auto Analyze") == "On" {
+            let at = outline_find(b.work.project,run.record.chapter_id)
+            if at != b.work.nav.chapter { editor_for(mut b,mut l,at) }
+            b.work.action = Action { id:"analyze",name:"Full Analysis",index:1 }
+        }
         if kind == .Summary {
             let i = outline_find(b.work.project,run.record.chapter_id)
             if i != b.work.nav.chapter { editor_for(mut b,mut l,i) }
@@ -46,7 +57,14 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
         let i = outline_find(b.work.project,run.record.chapter_id)
         if i >= b.work.project.chapters.len() { fail store.Error { message:"生成対象の章がありません" } }
         if i != b.work.nav.chapter { editor_for(mut b,mut l,i) }
-        if append { app.editor.navigate(mut b.doc,.Finish,false) }
+        if run.record.operation == "選択範囲を書き直す" {
+            if run.end > b.doc.body.len() || run.start >= run.end || b.doc.body.floor_char_boundary(run.start) != run.start ||
+                b.doc.body.floor_char_boundary(run.end) != run.end || b.doc.body[run.start..run.end] != run.source {
+                fail store.Error { message:"生成後に選択部分が変わりました。選択してやり直してください" }
+            }
+            app.editor.place(mut b.doc,run.start,false)
+            app.editor.place(mut b.doc,run.end,true)
+        } else if append || run.record.operation == "続きを執筆" { app.editor.navigate(mut b.doc,.Finish,false) }
         else { app.editor.select_all(mut b.doc) }
         app.editor.insert(mut b.doc,run.record.output)
         edited_chapter(mut b)
@@ -59,10 +77,44 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
 
 priv fn generation_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus,cmd:Action) -> bool
     needs { std.sys.Clock,std.sys.Random,std.sys.Fs } fails { store.Error } {
-    if cmd.id == "generate" {
+    if cmd.id == "continue-after" {
+        let n = b.work.nav.chapter
+        if n >= b.work.project.chapters.len() { return true }
+        let next = if n+1 == b.work.project.chapters.len() { "末尾に続章を追加" } else { "次の章の書き直し案を作成" }
+        b.work.confirm_text = "第${n+1}章の終了時点までの承認済みの要約と物語状態を使い、$next します。元の本文は採用するまで保持します。"
+        dialog(mut b,"confirm","この章から続ける","continue-after",n)
+    } else if cmd.id == "confirm" && b.work.nav.key == "continue-after" {
+        if b.work.model.loaded.is_none() || app.model.busy(b.work.model) || b.work.generation.review.is_some() {
+            fail store.Error {message:"前の候補を確認し、モデルを準備してください"}
+        }
+        let target = b.work.nav.index+1
+        if target == b.work.project.chapters.len() {
+            let now = std.sys.Clock.wall().ns
+            b.work.project.chapters.push(studio.Chapter {id:store.new_id()?,title:"第${target+1}章",created:now,updated:now})
+            modified(mut b.work)
+        }
+        dismiss(mut b)
+        editor_for(mut b,mut l,target)
+        go(mut b,.Manuscript)
+        start_run(mut b.work,models,disk,.None,"指定章から続ける")?
+    } else if cmd.id == "generate" {
         if !has_project(b.work) { fail store.Error { message:"先に作品を開いてください" } }
         if b.work.nav.page != .Manuscript { go(mut b,.Manuscript) }
         start_run(mut b.work,models,disk,.None,"単章生成")?
+    } else if cmd.id == "generate-mode" {
+        if !manuscript(b) { fail store.Error { message:"章を開いてください" } }
+        let j = request_job(b.work,.None,cmd.name)?
+        if cmd.name == "選択範囲を書き直す" {
+            j.start = app.editor.start(b.doc)
+            j.end = app.editor.end(b.doc)
+            j.source = app.editor.selected(b.doc)
+            if j.source.is_empty() { fail store.Error { message:"書き直す本文を選択してください" } }
+        }
+        dispatch_run(mut b.work,models,disk,j)?
+    } else if cmd.id == "map-suggest" {
+        let j = new_job(b.work,"Map",cmd.name)?
+        j.target = map_ai_target(b.work)
+        dispatch_run(mut b.work,models,disk,j)?
     } else if cmd.id == "suggest" {
         let k = if cmd.name == "関係を生成" { studio.ai.Kind.Relationship } else { proposal_kind(cmd.index)? }
         start_run(mut b.work,models,disk,.Some(k),cmd.name)?
@@ -75,6 +127,14 @@ priv fn generation_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bu
         notice(mut b.work,"候補を却下しました。原稿・設定は変更していません",false)
     } else if cmd.id == "first_candidate" || cmd.id == "second_candidate" {
         b.work.generation.candidate = if cmd.id == "first_candidate" { 0 } else { 1 }
+        if !b.work.generation.alternatives.is_empty() {
+            let i = b.work.generation.candidate
+            if i < b.work.generation.alternatives.len() {
+                let .Some(run) = std.mem.replace(mut b.work.generation.review,.None) else { return true }
+                run.record = b.work.generation.alternatives[i].clone()
+                b.work.generation.review = .Some(move run)
+            }
+        }
         app.ui.scroll(mut b.work.frame,.Overlay,-1.0e9)
     } else if cmd.id == "generation_option" {
         let value = generation_value(b.work,cmd.index)

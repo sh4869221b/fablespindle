@@ -69,6 +69,27 @@ test "library grid and list retain selection and button target indices" {
     assert cards == 2
 }
 
+test "body-only search results remain sortable and open by target identity" {
+    let s = AppState {}
+    s.library = [
+        studio.Project { id:"a",title:"第一作品",opened:20 },
+        studio.Project { id:"b",title:"第二作品",opened:10 }
+    ]
+    s.search = "海鳴り"
+    s.hits = [studio.Hit { project_id:"b",kind:"Manuscript",target_id:"c",label:"本文",detail:"海鳴り",query:s.search.clone() }]
+    assert library_order(s) == [1u64]
+    let f = app.ui.Frame {}
+    app.ui.begin(mut f,1280.0,800.0,.{ light:false, modal:false })
+    let y = 20.0
+    let side = 20.0
+    library_view(mut f,s,mut y,mut side)
+    assert (for item in f.items {
+        if item.action == "search-hit" && item.index == 0 { break true }
+    } else { false })
+    s.filter = "favorite"
+    assert library_order(s).is_empty()
+}
+
 test "library confirms the selected project identity and edits metadata" {
     provide { std.sys.Host } {
         let disk = app.disk.bus()

@@ -70,7 +70,7 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
     true
 }
 
-priv fn redraw(mut c: app.wire.Connection, mut w: app.wire.Window, mut ctl: Controls, b: Book, mut l: app.layout.Layout) needs { app.wire.IO, app.paint.Cairo, std.mem.Arena } fails { std.os.Errno, app.wire.Protocol, std.Malformed } {
+priv fn redraw(mut c: app.wire.Connection, mut w: app.wire.Window, mut ctl: Controls, b: Book, mut l: app.layout.Layout) needs { app.wire.IO, app.paint.Cairo, std.mem.Arena, app.mapgfx.Gpu, app.mapgfx.Cairo, std.Unsafe } fails { std.os.Errno, app.wire.Protocol, std.Malformed } {
     let buf = app.wire.buffer(w)?
     defer app.wire.release(buf)
     let p = if b.work.enabled { app.paint.workspace(buf,w,b.work.frame,b,mut l,ctl)? }
@@ -83,7 +83,7 @@ priv fn redraw(mut c: app.wire.Connection, mut w: app.wire.Window, mut ctl: Cont
 }
 
 pub fn main() -> u8 fails { std.os.Errno, std.Malformed, std.NotFound } {
-    provide { std.sys.Host, std.os.Libc, app.wire.Unix, app.wire.ClipboardIO, app.keys.Xkb, app.paint.Cairo, app.a11y.Native, std.Unsafe } {
+    provide { std.sys.Host, std.os.Libc, app.wire.Unix, app.wire.ClipboardIO, app.keys.Xkb, app.paint.Cairo, app.a11y.Native, app.mapgfx.Gpu, app.mapgfx.Cairo, std.Unsafe } {
         try {
             let root = if std.os.args().is_empty() { store.default_root()? } else { "" }
             let models = app.model.bus()
@@ -117,7 +117,7 @@ pub fn main() -> u8 fails { std.os.Errno, std.Malformed, std.NotFound } {
 
 priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
     std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, std.sys.Clock, std.sys.Random,
-    app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, app.paint.Cairo, app.a11y.Native
+    app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, app.paint.Cairo, app.a11y.Native, app.mapgfx.Gpu, app.mapgfx.Cairo, std.Unsafe
 } fails { std.os.Errno, app.wire.Protocol, std.Malformed, std.NotFound } {
     let name = std.os.env("WAYLAND_DISPLAY")?
     let path = if name.starts_with("/") { name.clone() } else { std.path.join(std.os.env("XDG_RUNTIME_DIR")?, name) }
@@ -135,6 +135,9 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
     let args = std.os.args()
     let b = if args.is_empty() { Book { doc:app.editor.new(""), field:app.editor.new("") } } else { book(args) }
     b.work.enabled = args.is_empty()
+    let renderer = if b.work.enabled { app.mapgfx.open() } else { b.work.map.renderer.clone() }
+    defer app.mapgfx.close(renderer)
+    b.work.map.renderer = renderer.clone()
     if b.work.enabled {
         b.work.system_light = system_light()
         send_disk(mut b.work,disk,.Start)
@@ -207,7 +210,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
             if edits != b.doc.edits { edited_chapter(mut b) }
             if tick(mut b,mut l,models,disk) { w.dirty = true }
         }
-        if b.work.quitting && b.work.pending == 0 && b.work.generation.current.is_none() { break }
+        if b.work.quitting && b.work.pending == 0 && b.work.generation.current.is_none() && b.work.workers.is_empty() { break }
         // A pipe may deliver the paste several input events after Ctrl+V.
         if b.focus_changed || (focused && !ctl.focus) || selection(b) != range {
             app.wire.cancel_paste(mut board)

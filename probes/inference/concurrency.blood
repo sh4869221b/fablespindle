@@ -1,0 +1,72 @@
+namespace inference
+
+const MIB:u64 = 1048576
+
+fn metadata_number(model:Model,key:str)->u64 needs {Native} {
+    try {
+        let name = std.ffi.CStr.from_str(key)?
+        std.num.parse_u64(meta(model,name)?)?
+    } catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 }
+}
+
+// The default native context uses F16 K and V caches. Budget all layers at the
+// largest key/value dimensions, even if local attention or shared KV reduces
+// the actual allocation in a particular model.
+fn kv_budget(model:Model,architecture:str)->u64 needs {Native} {
+    let layers = Llama.model_layers(model)
+    let heads = Llama.model_heads(model)
+    let embedding = Llama.model_embedding(model)
+    if layers<=0 || heads<=0 || embedding<=0 { return 0 }
+    let reported = metadata_number(model,"${architecture}.attention.head_count_kv")
+    // Array-valued metadata is not returned by the native scalar accessor.
+    // Use the full head count conservatively in that case.
+    let kv_heads = if reported == 0 { heads.to_u64() } else { reported }
+    let width = (embedding.to_u64()+heads.to_u64()-1)/heads.to_u64()
+    let key = std.num.max(width,std.num.max(metadata_number(model,"${architecture}.attention.key_length"),
+        metadata_number(model,"${architecture}.attention.key_length_swa")))
+    let value = std.num.max(width,std.num.max(metadata_number(model,"${architecture}.attention.value_length"),
+        metadata_number(model,"${architecture}.attention.value_length_swa")))
+    layers.to_u64().saturating_mul(kv_heads).saturating_mul(key.saturating_add(value)).saturating_mul(2)
+}
+
+fn available_vram(info:Capabilities,policy:str)->u64 {
+    let reserve = if policy=="Conservative" { std.num.max(1024*MIB,info.vram_total/6) }
+        else { std.num.max(512*MIB,info.vram_total/12) }
+    // Free memory is a live post-load value. Cap it against the total and
+    // entire GGUF size as a conservative limit, including on CPU-mapped models.
+    let possible = info.vram_total.saturating_sub(info.model_bytes)
+    std.num.min(info.vram_free,possible).saturating_sub(reserve)
+}
+
+fn session_bytes(info:Capabilities,context:u32)->u64 {
+    let padded = (context.to_u64()+511)/512*512
+    // Model-size-scaled allowance for the per-context graph/workspace.
+    // Gemma 4 E2B with an 8192-token context measured ~574 MiB on Vulkan.
+    let buffers = std.num.clamp(info.model_bytes/4,768*MIB,2048*MIB)
+    info.kv_bytes_per_token.saturating_mul(padded).saturating_add(buffers)
+}
+
+fn capacity(info:Capabilities,context:u32,policy:str)->u64 {
+    if context==0 || context>info.context { return 0 }
+    if info.backend=="fake" { return std.num.min(info.max_sessions,4u64) }
+    if info.backend!="vulkan" && info.backend!="hip" { return 1 }
+    if info.vram_total==0 || info.model_bytes==0 || info.kv_bytes_per_token==0 { return 0 }
+    std.num.min(std.num.min(info.max_sessions,4u64),available_vram(info,policy)/session_bytes(info,context))
+}
+
+fn session_fits(info:Capabilities,context:u32,policy:str)->bool {
+    capacity(info,context,policy)>0
+}
+
+// The default is one. Explicit requests and Auto use the same capability and
+// VRAM ceiling; an unsupported or unmeasurable configuration stays serial.
+pub fn concurrency(info:Capabilities,requested:str,context:u32,policy:str)->u64 {
+    let wanted = match requested {
+        "2" => 2u64,
+        "4" | "Auto" => 4u64,
+        _ => 1u64
+    }
+    if wanted==1 { return 1 }
+    let limit = std.num.min(wanted,capacity(info,context,policy))
+    if limit>=4 { 4 } else if limit>=2 { 2 } else { 1 }
+}

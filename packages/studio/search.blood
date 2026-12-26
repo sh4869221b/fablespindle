@@ -1,0 +1,101 @@
+namespace studio
+
+// Results identify the stored work and item by stable ID. The source range
+// points to the original UTF-8 string, including case-insensitive matches.
+pub struct Hit {
+    pub project_id: str
+    pub kind: str
+    pub target_id: str = ""
+    pub label: str
+    pub detail: str
+    pub query: str
+    pub start: u64 = 0
+    pub end: u64 = 0
+}
+
+pub struct SearchTarget {
+    pub kind:str
+    pub id:str = ""
+    pub label:str
+}
+
+pub fn search_range(source:str,query:str) -> Option<(u64,u64)> {
+    if query.is_empty() { return .None }
+    let direct = source.find(query) ?? source.len()
+    if direct < source.len() { return .Some((direct,direct+query.len())) }
+    let folded_query = std.text.lower(query)
+    let folded = std.text.lower(source)
+    let at = folded.find(folded_query) ?? return .None
+    let end = at+folded_query.len()
+    let original = 0u64
+    let offset = 0u64
+    let start = 0u64
+    // A Unicode lowercase mapping can change the length of the UTF-8 bytes.
+    // Translate the range in the folded string back to source coordinates.
+    while original < source.len() && offset < end {
+        if offset == at { start = original }
+        let scalar = std.text.decode_char(source,original)
+        let c = std.text.lower_char(scalar.c)
+        offset += if c < 128 { 1u64 } else if c < 2048 { 2u64 } else if c < 65536 { 3u64 } else { 4u64 }
+        original += scalar.len
+    }
+    .Some((start,original))
+}
+
+priv fn excerpt(source:str,start:u64,end:u64) -> str {
+    let lo = source.floor_char_boundary(if start > 54 { start-54 } else { 0u64 })
+    let upper = source.floor_char_boundary(std.num.min(source.len(),std.num.min(end,start+180)+54))
+    let prefix = if lo > 0 { "…" } else { "" }
+    let suffix = if upper < source.len() { "…" } else { "" }
+    let value = source[lo..upper].clone().replace("\n"," ").replace("\r"," ")
+    "$prefix$value$suffix"
+}
+
+pub fn match_text(mut hits:Vec<Hit>,project:str,target:SearchTarget,source:str,query:str) {
+    let .Some((start,end)) = search_range(source,query) else { return }
+    hits.push(Hit {
+        project_id:project.clone(), kind:target.kind.clone(), target_id:target.id.clone(),
+        label:target.label.clone(), detail:excerpt(source,start,end), query:query.clone(), start,end
+    })
+}
+
+priv fn match_fields(mut hits:Vec<Hit>,project:str,target:SearchTarget,fields:[Field],query:str) {
+    let context = target.clone()
+    for field in fields {
+        context.label = "${target.label} · ${field.key}"
+        match_text(mut hits,project,context,field.value,query)
+    }
+}
+
+pub fn search_metadata(p:Project,query:str) -> Vec<Hit> {
+    let hits:Vec<Hit> = []
+    match_text(mut hits,p.id,SearchTarget { kind:"Project",label:"タイトル" },p.title,query)
+    for field in p.meta {
+        let kind = if field.key == "タグ" { "Tag" } else { "Project" }
+        match_text(mut hits,p.id,SearchTarget { kind,label:field.key.clone() },field.value,query)
+    }
+    match_fields(mut hits,p.id,SearchTarget { kind:"Idea",label:"アイデア" },p.idea,query)
+    match_fields(mut hits,p.id,SearchTarget { kind:"Plot",label:"プロット" },p.plot,query)
+    for e in p.entities {
+        match_text(mut hits,p.id,SearchTarget { kind:"Entity",id:e.id.clone(),label:"設定 · ${e.kind}" },e.name,query)
+        match_fields(mut hits,p.id,SearchTarget { kind:"Entity",id:e.id.clone(),label:e.name.clone() },e.fields,query)
+    }
+    for chapter in p.chapters {
+        match_text(mut hits,p.id,SearchTarget { kind:"Chapter",id:chapter.id.clone(),label:"章タイトル" },chapter.title,query)
+        match_fields(mut hits,p.id,SearchTarget { kind:"Outline",id:chapter.id.clone(),label:chapter.title.clone() },chapter.outline,query)
+        let summary = SearchTarget { kind:"Summary",id:chapter.id.clone(),label:chapter.title.clone() }
+        match_fields(mut hits,p.id,summary,chapter.summary,query)
+        match_fields(mut hits,p.id,summary,chapter.state,query)
+    }
+    hits
+}
+
+test "search uses original UTF-8 ranges for Japanese and Unicode case mappings" {
+    let text = "船のİSTANBULへ"
+    let .Some((lo,hi)) = search_range(text,"istanbul") else { assert false; return }
+    assert text[lo..hi] == "İSTANBUL"
+    let .Some((a,b)) = search_range("雨と潮の灯台","灯台") else { assert false; return }
+    assert a == "雨と潮の".len()
+    assert b == "雨と潮の灯台".len()
+    assert search_range("雨と潮の灯台","海") is .None
+}
