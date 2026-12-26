@@ -117,7 +117,7 @@ pub fn clipboard_event(mut c: Connection, w: Window, mut board: Clipboard, e: Ev
     }
 }
 
-pub enum Ready { Wayland, Paste(str), InvalidPaste, Extra }
+pub enum Ready { Wayland, Paste(str), InvalidPaste, Extra, Repeat }
 
 priv fn read_paste(mut board: Clipboard) -> Option<Ready> needs { Unix, std.os.Libc } {
     let chunk = [0u8; 16384]
@@ -160,18 +160,22 @@ priv fn watch(fd: i32, events: i16) -> std.os.PollFd {
 
 // A self-paste has both ends of the pipe in this process. Wait for the pipe
 // and Wayland together so neither the send callback nor input events starve.
-pub fn clipboard_wait(c: Connection, mut board: Clipboard, extra_fd: i32) -> Ready needs { Unix, ClipboardIO, std.os.Libc, std.sys.Process } fails { std.os.Errno } {
+pub fn clipboard_wait(c: Connection, mut board: Clipboard, extra_fd: i32, deadline: u64) -> Ready needs { Unix, ClipboardIO, std.os.Libc, std.sys.Process } fails { std.os.Errno } {
     let queued = c.queued.len() - c.pos
     let buffered = queued >= 8 && queued >= (std.bytes.load_u32_le(c.queued.view_of(), c.pos + 4) >> 16).to_u64()
     loop {
-        if board.reader < 0 && board.sending.is_empty() && extra_fd < 0 { return .Wayland }
+        if board.reader < 0 && board.sending.is_empty() && extra_fd < 0 && deadline == 0 { return .Wayland }
         let fds = Vec.with_capacity<std.os.PollFd>(board.sending.len() + 3)
         fds.push(watch(c.socket, std.os.POLLIN))
         fds.push(watch(extra_fd, std.os.POLLIN))
         fds.push(watch(board.reader, std.os.POLLIN))
         for job in board.sending { fds.push(watch(job.fd, std.os.POLLOUT)) }
         let count = fds.len()
-        let _ = ClipboardIO.wait(mut fds, count, if buffered { 0 } else { -1 })?
+        let now = std.perf.now_ns()
+        let timeout = if buffered { 0i32 } else if deadline == 0 { -1i32 }
+            else if now >= deadline { 0i32 } else { ((deadline-now+999_999)/1_000_000).to_i32() }
+        let ready = ClipboardIO.wait(mut fds, count, timeout)?
+        if ready == 0 && !buffered { return .Repeat }
         if !board.sending.is_empty() {
             let guard = std.sys.ignore_sigpipe_scoped()?
             defer std.sys.SigpipeGuard.restore(move guard)

@@ -174,9 +174,10 @@ priv fn lines(cr: u64, l: app.layout.Layout, doc: app.editor.Editor, focus: bool
 }
 
 priv fn prompt(cr: u64, book: app.Book, w: f64, mut point: app.layout.Point) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
-    let x = std.num.max(14.0,w-540.0)
-    box(cr,x,64.0,w-x-14.0,58.0,RULE)
-    box(cr,x+1.0,65.0,w-x-16.0,56.0,PANEL)
+    let panel = app.layout.prompt(w)
+    let x = panel.left
+    box(cr,x,panel.top,panel.right-x,panel.bottom-panel.top,RULE)
+    box(cr,x+1.0,panel.top+1.0,panel.right-x-2.0,panel.bottom-panel.top-2.0,PANEL)
     sans(cr,14.0,true)
     label(cr,x+14.0,98.0,if book.mode == .Search { "本文検索" } else { "ファイル" },TEAL)?
     sans(cr,13.0,false)
@@ -184,9 +185,9 @@ priv fn prompt(cr: u64, book: app.Book, w: f64, mut point: app.layout.Point) nee
     if book.mode == .Open {
         let begin = (book.choice/4)*4
         for i in begin..std.num.min(begin+4,book.choices.len()) {
-            let y = 122.0+(i-begin).to_f64()*34.0
+            let y = panel.bottom+(i-begin).to_f64()*34.0
             let active = i == book.choice && book.field.body.is_empty()
-            box(cr,x,y,w-x-14.0,34.0,if active { 0x304449 } else { PANEL })
+            box(cr,x,y,panel.right-x,34.0,if active { 0x304449 } else { PANEL })
             clipped(cr,x+10.0,y,w-x-34.0,34.0)
             let name = std.path.file_name_in(std.path.host_flavor(),book.choices[i]) ?? book.choices[i].clone()
             label(cr,x+16.0,y+23.0,name,if active { TEAL } else { TEXT })?

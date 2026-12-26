@@ -46,12 +46,12 @@ test "self-paste handles a full pipe and dispatches cancellation during transfer
         request(server, source, 2, [])?
         let send = next(mut c)?
         clipboard_event(mut c, w, mut board, send)?
-        assert clipboard_wait(c, mut board, -1)? is .Wayland
+        assert clipboard_wait(c, mut board, -1, 0)? is .Wayland
         let cancelled = next(mut c)?
         clipboard_event(mut c, w, mut board, cancelled)?
         let destroyed = next(mut server)?
         assert destroyed.id == source && destroyed.opcode == 1
-        let .Paste(value) = clipboard_wait(c, mut board, -1)? else { assert false; return }
+        let .Paste(value) = clipboard_wait(c, mut board, -1, 0)? else { assert false; return }
         assert value == body
     }
 }
@@ -76,7 +76,7 @@ test "external selection is read only on request and released on replacement" {
         let fd = take_fd(mut server)?
         let _ = std.os.Libc.write(fd, "外部からの貼り付け")?
         close_fd(fd)
-        let .Paste(value) = clipboard_wait(c, mut board, -1)? else { assert false; return }
+        let .Paste(value) = clipboard_wait(c, mut board, -1, 0)? else { assert false; return }
         assert value == "外部からの貼り付け"
         request(server, w.data, 5, [0])?
         let cleared = next(mut c)?

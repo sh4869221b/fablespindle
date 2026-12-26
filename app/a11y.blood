@@ -263,8 +263,20 @@ priv fn event(bus: Bus, member: std.ffi.CStr, detail: std.ffi.CStr, value: i32) 
     checked(Native.send(bus, signal, 0u64))?
 }
 
-pub fn process(mut connection: Connection, focused: bool, caret_byte: u64, body: str) needs { Native } fails { BusError } {
+pub fn process(mut connection: Connection, focused: bool, caret_byte: u64, body: str) needs { Native, std.sys.Stdio } {
     let .Some(bus) = connection.bus else { return }
+    try {
+        update(bus, mut connection, focused, caret_byte, body)?
+    } catch {
+        BusError.Failure(_) | BusError.Invalid => {
+            connection.bus = .None
+            let _ = Native.unref(bus)
+            std.sys.Stdio.eprintln("AT-SPI 接続が切れました。読み上げ連携を停止し、編集を続けます。")
+        },
+    }
+}
+
+priv fn update(bus: Bus, mut connection: Connection, focused: bool, caret_byte: u64, body: str) needs { Native } fails { BusError } {
     // Convert the editor's UTF-8 byte offset to the AT-SPI Unicode code-point offset.
     let cut = body.floor_char_boundary(std.num.min(caret_byte, body.len()))
     let caret = character_count(body[0..cut])

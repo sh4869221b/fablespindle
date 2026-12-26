@@ -2,6 +2,7 @@ namespace app
 
 pub struct Controls {
     pub keyboard: u64 = 0
+    pub repeat: app.keys.Repeat = app.keys.Repeat {}
     pub focus: bool = false
     pub pointer: app.layout.Point = app.layout.Point { x: 0.0, y: 0.0 }
     pub drag: bool = false
@@ -12,9 +13,9 @@ pub struct Controls {
 priv fn edit(mut e: app.editor.Editor, key: u32, ch: u32, ctrl: bool, shift: bool) {
     if ctrl {
         match key {
-            97 | 65 => app.editor.select_all(mut e),
-            122 | 90 => if shift { app.editor.redo(mut e) } else { app.editor.undo(mut e) },
-            121 | 89 => app.editor.redo(mut e),
+            97 => app.editor.select_all(mut e),
+            122 => if shift { app.editor.redo(mut e) } else { app.editor.undo(mut e) },
+            121 => app.editor.redo(mut e),
             65360 => app.editor.navigate(mut e,.Start,shift),
             65367 => app.editor.navigate(mut e,.Finish,shift),
             65361 => app.editor.navigate(mut e,.WordLeft,shift),
@@ -45,7 +46,7 @@ priv fn change(mut b: Book, mut l: app.layout.Layout, to: u64) needs { std.sys.F
 }
 
 pub fn keypress(mut b: Book, mut l: app.layout.Layout, state: u64, code: u32) -> bool needs { app.keys.Xkb, std.sys.Fs } {
-    let key = app.keys.Xkb.symbol(state, code)
+    let key = app.keys.Xkb.lower(app.keys.Xkb.symbol(state, code))
     let ch = app.keys.Xkb.unicode(state, code)
     let ctrl = app.keys.Xkb.active(state, c"Control", 8) > 0
     let shift = app.keys.Xkb.active(state, c"Shift", 8) > 0
@@ -77,7 +78,7 @@ pub fn keypress(mut b: Book, mut l: app.layout.Layout, state: u64, code: u32) ->
     } else if key == 65472 {
         if !app.editor.find_next(mut b.doc,b.field.body) { b.notice = "見つかりません" }
     } else if !ctrl && (key == 65362 || key == 65364) && !l.rows.is_empty() {
-        let pos = app.layout.vertical(l, b.doc.cursor, key == 65362)
+        let pos = app.layout.vertical(l, b.doc, key == 65362)
         app.editor.place(mut b.doc,pos,shift)
     } else if key == 65365 || key == 65366 {
         let delta = l.visible.to_i64()
@@ -110,11 +111,15 @@ pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mu
         ctl.drag = false
         if app.wire.arg(e,3) == 0 { return false }
         let pt = ctl.pointer
+        let panel = app.layout.prompt(w.width.to_f64())
+        let inside = pt.x >= panel.left && pt.x < panel.right
         if pt.y < 58.0 {
             if pt.x > w.width.to_f64()-122.0 { field(mut b,.Open) }
             else if pt.x > w.width.to_f64()-230.0 { field(mut b,.Search) }
-        } else if b.mode == .Open && pt.x >= std.num.max(14.0,w.width.to_f64()-540.0) && pt.y >= 122.0 && pt.y < 260.0 {
-            let selected = (b.choice/4)*4 + ((pt.y-122.0)/34.0).to_u64()
+        } else if b.mode != .Body && inside && pt.y >= panel.top && pt.y < panel.bottom {
+            return false
+        } else if b.mode == .Open && inside && pt.y >= panel.bottom && pt.y < panel.bottom+4.0*34.0 {
+            let selected = (b.choice/4)*4 + ((pt.y-panel.bottom)/34.0).to_u64()
             if selected < b.choices.len() {
                 b.choice = selected
                 b.field = app.editor.new("")
@@ -124,8 +129,9 @@ pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mu
         } else if pt.x < l.side && pt.y >= 112.0 {
             change(mut b,mut l,((pt.y-112.0)/46.0).to_u64())
         } else if !l.rows.is_empty() && pt.x >= l.side && pt.y >= l.top && pt.y < w.height.to_f64()-38.0 {
+            let pos = app.layout.hit(l,pt.x,pt.y)
             field(mut b,.Body)
-            app.editor.place(mut b.doc,app.layout.hit(l,pt.x,pt.y),false)
+            app.editor.place(mut b.doc,pos,false)
             ctl.drag = true
         }
         return true
@@ -135,4 +141,25 @@ pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mu
         return true
     }
     false
+}
+
+test "clicking the prompt over the first body row leaves input in the active field" {
+    provide { app.wire.Unix, std.Unsafe, std.sys.MemFs } {
+        let c = app.wire.open(-1)?
+        defer app.wire.close(c)
+        let w = app.wire.Window { base: 1, shm: 2, surface: 3, shell: 4, top: 5, seat: 6,
+            cursor_manager: 7, input: 8, data: 9, manager: 10, viewport: 11, fractional: 12 }
+        let click = app.wire.Event { id: w.pointer, opcode: 3, data: app.wire.words([1,0,272,1]).into_vec() }
+        let ctl = Controls { pointer: app.layout.Point { x: 600.0, y: 100.0 } }
+        let b = Book { doc: app.editor.new("本文"), field: app.editor.new("入力欄") }
+        let l = app.layout.Layout {}
+        app.layout.update(mut l,b.doc,w.width.to_f64(),w.height.to_f64())
+        for mode in [Mode.Search, Mode.Open] {
+            b.mode = mode
+            app.editor.compose(mut b.field,"にほん",3)
+            let _ = pointer(c,w,mut ctl,mut b,mut l,click)?
+            assert b.mode == mode && !ctl.drag
+            assert b.field.preedit == "にほん" && b.doc.cursor == 0
+        }
+    }
 }

@@ -7,10 +7,51 @@ pub extern service Xkb {
     fn drop_map(keymap: u64) = "xkb_keymap_unref"
     fn state(keymap: u64) -> u64 = "xkb_state_new"
     fn drop_state(state: u64) = "xkb_state_unref"
+    fn state_keymap(state: u64) -> u64 = "xkb_state_get_keymap"
+    fn repeats(keymap: u64, code: u32) -> i32 = "xkb_keymap_key_repeats"
+    fn lower(keysym: u32) -> u32 = "xkb_keysym_to_lower"
     fn modifiers(state: u64, down: u32, held: u32, locked: u32, group_down: u32, group_held: u32, group: u32) -> u32 = "xkb_state_update_mask"
     fn symbol(state: u64, key: u32) -> u32 = "xkb_state_key_get_one_sym"
     fn unicode(state: u64, key: u32) -> u32 = "xkb_state_key_get_utf32"
     fn active(state: u64, name: std.ffi.CStr, components: u32) -> i32 = "xkb_state_mod_name_is_active"
+}
+
+@derive(Copy)
+pub struct Repeat {
+    pub delay: u64 = 0
+    pub period: u64 = 0
+    pub code: u32 = 0
+    pub deadline: u64 = 0
+}
+
+pub fn stop(mut r: Repeat) {
+    r.code = 0
+    r.deadline = 0
+}
+
+pub fn configure(mut r: Repeat, rate: u32, delay_ms: u32) {
+    stop(mut r)
+    r.delay = delay_ms.to_u64() * 1_000_000
+    r.period = if rate == 0 { 0 } else { 1_000_000_000u64 / rate.to_u64() }
+}
+
+pub fn start(mut r: Repeat, code: u32, now: u64) {
+    if r.period == 0 { return }
+    r.code = code
+    r.deadline = now + r.delay
+}
+
+test "repeat respects the initial delay, key release and a disabled rate" {
+    let r = Repeat {}
+    configure(mut r,25,400)
+    start(mut r,22,100)
+    assert r.deadline == 400_000_100
+    assert r.period == 40_000_000
+    stop(mut r)
+    assert r.deadline == 0
+    configure(mut r,0,100)
+    start(mut r,22,500)
+    assert r.deadline == 0
 }
 
 pub fn load(fd: i32, len: u64) -> u64 needs { Xkb, app.wire.Unix } fails { app.wire.Protocol } {
