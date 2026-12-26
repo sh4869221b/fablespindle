@@ -73,6 +73,7 @@ pub fn keypress(mut b: Book, mut l: app.layout.Layout, state: u64, code: u32) ->
             let count = b.choices.len()
             b.choice = if key == 65362 { (b.choice + count - 1)%count } else { (b.choice + 1)%count }
             b.field = app.editor.new("")
+            b.focus_changed = true
         } else if key == 65293 || key == 65421 { submit(mut b) }
         else { edit(mut b.field,key,ch,ctrl,shift) }
     } else if key == 65472 {
@@ -123,6 +124,7 @@ pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mu
             if selected < b.choices.len() {
                 b.choice = selected
                 b.field = app.editor.new("")
+                b.focus_changed = true
                 submit(mut b)
                 l.reveal = true
             }

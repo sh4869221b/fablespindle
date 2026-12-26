@@ -37,6 +37,13 @@ pub fn close_clipboard(board: Clipboard) needs { Unix } {
     for job in board.sending { close_fd(job.fd) }
 }
 
+pub fn cancel_paste(mut board: Clipboard) needs { Unix } {
+    if board.reader < 0 { return }
+    close_fd(board.reader)
+    board.reader = -1
+    board.incoming.clear()
+}
+
 pub fn copy(mut c: Connection, w: Window, mut board: Clipboard, serial: u32, value: str) needs { IO } fails { Protocol, std.os.Errno } {
     if value.is_empty() { return }
     let id = allocate(mut c)
@@ -124,9 +131,7 @@ priv fn read_paste(mut board: Clipboard) -> Option<Ready> needs { Unix, std.os.L
     let n = try { std.sys.read_raw(board.reader, mut chunk)? } catch {
         std.os.Errno { code } => {
             if code == std.os.EAGAIN { return .None }
-            close_fd(board.reader)
-            board.reader = -1
-            board.incoming.clear()
+            cancel_paste(mut board)
             return .Some(.InvalidPaste)
         },
     }

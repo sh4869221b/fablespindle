@@ -4,6 +4,11 @@ priv fn cleanup(ctl: Controls) needs { app.keys.Xkb } {
     if ctl.keyboard != 0 { app.keys.Xkb.drop_state(ctl.keyboard) }
 }
 
+priv fn selection(b: Book) -> (u64,u64) {
+    if b.mode == .Body { (b.doc.cursor,b.doc.anchor) }
+    else { (b.field.cursor,b.field.anchor) }
+}
+
 priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.wire.Clipboard, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event) -> bool needs { app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, std.sys.Fs, std.os.Libc } fails { app.wire.Protocol, std.os.Errno } {
     let state = ctl.keyboard
     if e.opcode == 0 {
@@ -111,6 +116,9 @@ priv fn run() needs {
     let l = app.layout.Layout {}
     loop {
         let changed = false
+        b.focus_changed = false
+        let focused = ctl.focus
+        let range = selection(b)
         match app.wire.clipboard_wait(c,mut board,app.a11y.fd(a11y),ctl.repeat.deadline)? {
             .Wayland => {
                 let e = app.wire.next(mut c)?
@@ -159,6 +167,14 @@ priv fn run() needs {
                 ctl.repeat.deadline = std.perf.now_ns() + ctl.repeat.period
                 changed = true
             }
+        }
+        // A pipe may deliver the paste several input events after Ctrl+V.
+        if b.focus_changed || (focused && !ctl.focus) || selection(b) != range {
+            app.wire.cancel_paste(mut board)
+        }
+        if b.focus_changed {
+            app.keys.stop(mut ctl.repeat)
+            app.ime.refocus(c,w.input,mut ctl.ime)?
         }
         if changed {
             ctl.ime.notify = true

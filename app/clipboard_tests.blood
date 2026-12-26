@@ -73,6 +73,14 @@ test "external selection is read only on request and released on replacement" {
         paste(c, mut board)?
         let get = next(mut server)?
         assert get.id == 0xff000000 && get.opcode == 1
+        // Switching editors after just part of an offer must discard that part.
+        let first = take_fd(mut server)?
+        let _ = std.os.Libc.write(first, "前の章")?
+        assert read_paste(mut board).is_none()
+        cancel_paste(mut board)
+        close_fd(first)
+        paste(c, mut board)?
+        let _ = next(mut server)?
         let fd = take_fd(mut server)?
         let _ = std.os.Libc.write(fd, "外部からの貼り付け")?
         close_fd(fd)

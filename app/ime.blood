@@ -3,6 +3,7 @@ namespace app.ime
 pub struct Input {
     pub active: bool = false
     pub serial: u32 = 0
+    pub first_serial: u32 = 0
     pub pending: Pending = Pending {}
     pub notify: bool = false
     pub external: bool = false
@@ -46,7 +47,8 @@ priv fn apply(mut input: Input, mut doc: app.editor.Editor, p: Pending) {
 // new state in response to an actual change or a matching delayed acknowledgement.
 priv fn done(mut input: Input, mut doc: app.editor.Editor, serial: u32) -> bool {
     let p = std.mem.replace(mut input.pending, Pending {})
-    if !input.active { return false }
+    // A delayed done is valid within this enable, never across focus changes.
+    if !input.active || serial < input.first_serial { return false }
     let hidden = !p.preedit.is_empty() && p.cursor == std.u32.MAX
     let changed = (p.commit is .Some(text) && !text.is_empty()) ||
         p.before > 0 || p.after > 0 || p.preedit != doc.preedit ||
@@ -64,21 +66,28 @@ priv fn done(mut input: Input, mut doc: app.editor.Editor, serial: u32) -> bool 
     changed
 }
 
+priv fn enable(c: app.wire.Connection, id: u32, mut input: Input) needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno } {
+    input = Input { active: true, serial: input.serial, first_serial: input.serial+1, notify: true }
+    app.wire.request(c,id,1,[])?
+    app.wire.request(c,id,5,[0x200,0])? // multiline, normal text
+}
+
+pub fn refocus(c: app.wire.Connection, id: u32, mut input: Input) needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno } {
+    if !input.active { return }
+    app.wire.request(c,id,2,[])? // disable the previous editor
+    app.wire.request(c,id,7,[])?
+    input.serial += 1
+    enable(c,id,mut input)?
+}
+
 pub fn event(c: app.wire.Connection, mut input: Input, mut doc: app.editor.Editor, e: app.wire.Event) -> bool needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno, std.Malformed } {
     match e.opcode {
         0 => {
-            input.active = true
-            input.notify = true
-            app.wire.request(c,e.id,1,[])? // enable
-            app.wire.request(c,e.id,5,[0x200,0])? // multiline, normal text
+            enable(c,e.id,mut input)?
             return true
         },
         1 => {
-            input.active = false
-            input.awaiting_done = false
-            input.just_deleted = false
-            input.pending = Pending {}
-            input.hidden = false
+            input = Input { serial: input.serial }
             app.editor.cancel(mut doc)
             return true
         },
@@ -170,4 +179,26 @@ test "preedit echo stops after matching done without losing a delayed update" {
     assert !done(mut input,mut doc,2)
     assert !input.notify
     assert doc.body.is_empty()
+}
+
+test "a new editor rejects the previous input context's delayed deletion and commit" {
+    provide { std.sys.Host, std.os.Libc, std.Unsafe, app.wire.Unix } {
+        let (a,b) = std.os.unix_pair()?
+        defer std.os.close(move a)?
+        defer std.os.close(move b)?
+        let c = app.wire.open(a.borrow().raw_fd())?
+        defer app.wire.close(c)
+        let input = Input { active: true, serial: 4, pending: Pending { commit: .Some("前") } }
+        let doc = app.editor.new("本文")
+        app.editor.place(mut doc,3,false)
+        refocus(c,8,mut input)?
+        update(c,8,mut input,doc,0,0,22)?
+        assert !done(mut input,mut doc,4)
+        input.pending = Pending { before: 3, commit: .Some("誤") }
+        assert !done(mut input,mut doc,4)
+        assert doc.body == "本文" && doc.cursor == 3
+        input.pending = Pending { commit: .Some("の") }
+        assert done(mut input,mut doc,6)
+        assert doc.body == "本の文"
+    }
 }

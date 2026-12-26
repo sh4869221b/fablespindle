@@ -13,6 +13,7 @@ pub struct Book {
     pub doc: app.editor.Editor
     pub field: app.editor.Editor
     pub mode: Mode = .Body
+    pub focus_changed: bool = false
     pub notice: str = ""
     pub choices: Vec<str> = []
     pub choice: u64 = 0
@@ -84,6 +85,7 @@ pub fn switch(mut b: Book, index: u64) needs { std.sys.Fs } {
     if from != index || loading {
         std.mem.swap(mut b.doc, mut b.chapters[index].draft)
     }
+    b.focus_changed = from != index || loading || b.mode != .Body
     b.current = index
     b.mode = .Body
     b.notice = ""
@@ -112,6 +114,7 @@ pub fn field(mut b: Book, mode: Mode) needs { std.sys.Fs } {
         b.field = app.editor.new(initial)
         app.editor.select_all(mut b.field)
     }
+    b.focus_changed = mode != .Body || mode != b.mode
     b.mode = mode
     b.notice = ""
 }
