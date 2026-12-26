@@ -28,7 +28,8 @@ jobs:
             tar -xz --strip-components=1 -C "$RUNNER_TEMP/llama"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           echo "LIBRARY_PATH=$RUNNER_TEMP/llama" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/llama" >> "$GITHUB_ENV"
+          # Blood's native test subprocesses run without LD_LIBRARY_PATH.
+          sudo ldconfig "$RUNNER_TEMP/llama"
       - name: Check and test without a display, model or GPU
         run: |
           blood pkg fetch
