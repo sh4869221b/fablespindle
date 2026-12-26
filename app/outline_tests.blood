@@ -1,0 +1,136 @@
+namespace app
+
+test "outline split merge reorder and deletion keep the original manuscript and selected identity" {
+    provide { std.sys.Host } {
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        let l = app.layout.Layout {}
+        b.work.project = studio.Project {
+            id:"p",title:"試験",chapters:[
+                studio.Chapter { id:"first",title:"第一章",body:"海辺の灯。",status:"Completed",
+                    outline:[studio.Field { key:"目的",value:"灯を探す" }] },
+                studio.Chapter { id:"second",title:"第二章",body:"港へ着く。",status:"Draft" }
+            ]
+        }
+        editor_for(mut b,mut l,0)
+        assert outline_action(mut b,mut l,Action { id:"outline_split" })?
+        b.field = app.editor.new("3")
+        assert outline_action(mut b,mut l,Action { id:"apply" })?
+        assert b.work.project.chapters.len() == 3
+        assert b.work.project.chapters[0].id == "first"
+        assert b.work.project.chapters[0].status == "Completed"
+        assert b.work.project.chapters[0].body == "海辺の"
+        assert b.work.project.chapters[1].body == "灯。"
+        assert b.doc.body == "灯。"
+        let new_id = b.work.project.chapters[1].id.clone()
+        assert !new_id.is_empty() && new_id != "first"
+        assert outline_action(mut b,mut l,Action { id:"outline_down",index:1 })?
+        assert b.work.project.chapters[1].id == "second"
+        assert b.work.project.chapters[2].id == new_id
+        assert b.work.nav.chapter == 2 && b.doc.body == "灯。"
+        assert outline_action(mut b,mut l,Action { id:"outline_up",index:2 })?
+        assert b.work.project.chapters[1].id == new_id
+        assert outline_action(mut b,mut l,Action { id:"outline_select",index:0 })?
+        assert outline_action(mut b,mut l,Action { id:"outline_merge" })?
+        assert b.work.nav.dialog == "confirm" && b.work.project.chapters.len() == 3
+        assert outline_action(mut b,mut l,Action { id:"confirm" })?
+        assert b.work.project.chapters.len() == 2
+        assert b.work.project.chapters[0].id == "first" && b.work.project.chapters[0].status == "Completed"
+        assert b.work.project.chapters[0].body == "海辺の\n\n灯。"
+        assert b.work.project.chapters[1].id == "second" && b.work.project.chapters[1].body == "港へ着く。"
+        assert outline_action(mut b,mut l,Action { id:"outline_delete" })?
+        assert b.work.project.chapters.len() == 2
+        dismiss(mut b)
+        assert b.work.project.chapters.len() == 2
+        assert outline_action(mut b,mut l,Action { id:"outline_delete" })?
+        assert outline_action(mut b,mut l,Action { id:"confirm" })?
+        assert b.work.project.chapters.len() == 1
+        assert b.work.project.chapters[0].id == "second" && b.doc.body == "港へ着く。"
+        assert b.work.nav.chapter == 0 && b.work.project.current == 0
+    }
+}
+
+test "outline generation adds or updates the captured chapter without overwriting the manuscript" {
+    provide { std.sys.Host } {
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        let l = app.layout.Layout {}
+        b.work.project = studio.Project {
+            id:"p", title:"試験",
+            plot:[studio.Field { key:"前提",value:"港町" },studio.Field { key:"テーマ",value:"友情" }],
+            chapters:[
+                studio.Chapter { id:"first", title:"第一章", body:"第一章の原稿", status:"Completed" },
+                studio.Chapter { id:"second", title:"第二章", body:"第二章の原稿", status:"Draft" }
+            ]
+        }
+        editor_for(mut b,mut l,1)
+        let candidate = studio.ai.Candidate {
+            fields:[studio.Field { key:"タイトル",value:"夕暮れの港" },studio.Field { key:"要約",value:"船が戻る" }],refs:[]
+        }
+        let run = Run {
+            kind:.Some(.Outline),
+            record:studio.Generation { id:"run",project_id:"p",chapter_id:"first",operation:"章構成を再生成",status:"生成完了" }
+        }
+        apply_outline(mut b,mut l,run,candidate)?
+        assert b.work.project.chapters[0].title == "夕暮れの港"
+        assert b.work.project.chapters[0].body == "第一章の原稿"
+        assert b.work.project.chapters[0].status == "Completed"
+        assert b.work.project.chapters[1].title == "第二章" && b.doc.body == "第二章の原稿"
+        run.record.operation = "章構成を生成"
+        run.record.chapter_id = ""
+        apply_outline(mut b,mut l,run,candidate)?
+        assert b.work.project.chapters.len() == 3
+        assert b.work.project.chapters[2].title == "夕暮れの港"
+        assert b.work.project.chapters[2].body.is_empty() && b.work.nav.chapter == 2
+        run.record.operation = "章構成を再生成"
+        run.record.chapter_id = "deleted"
+        assert (try apply_outline(mut b,mut l,run,candidate)).is_err()
+        assert b.work.project.chapters.len() == 3 && b.work.project.chapters[1].title == "第二章"
+        let plot = studio.ai.Candidate {
+            fields:[studio.Field { key:"前提",value:"海辺" },studio.Field { key:"テーマ",value:"別れ" }],refs:[]
+        }
+        let plot_run = Run {
+            kind:.Some(.Plot),selected_key:"テーマ",
+            record:studio.Generation { id:"plot",project_id:"p",operation:"部分再生成：テーマ",status:"生成完了" }
+        }
+        apply_outline(mut b,mut l,plot_run,plot)?
+        assert studio.get(b.work.project.plot,"前提") == "港町"
+        assert studio.get(b.work.project.plot,"テーマ") == "別れ"
+        plot_run.record.operation = "矛盾分析"
+        plot_run.selected_key = ""
+        apply_outline(mut b,mut l,plot_run,plot)?
+        assert studio.get(b.work.project.plot,"前提") == "港町"
+    }
+}
+
+test "plot templates have editable stage content and partial regeneration actions" {
+    provide { std.sys.Host } {
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        let l = app.layout.Layout {}
+        b.work.project = studio.Project { id:"p",title:"作品" }
+        b.work.nav.page = .Plot
+        for i in 0..plot_templates().len() {
+            assert outline_action(mut b,mut l,Action { id:"plot_template",index:i })?
+            let template = plot_templates()[i]
+            assert plot_template(b.work.project) == template
+            let stages = plot_stages(template)
+            assert !stages.is_empty()
+            assert outline_action(mut b,mut l,Action { id:"plot_edit_stage",index:0 })?
+            b.field = app.editor.new("構成の内容")
+            assert outline_action(mut b,mut l,Action { id:"apply" })?
+            assert studio.get(b.work.project.plot,plot_stage_key(template,stages[0])) == "構成の内容"
+        }
+        assert studio.get(b.work.project.plot,"三幕構成 / 第一幕・設定") == "構成の内容"
+        let f = app.ui.Frame {}
+        let y = 20.0
+        let side = 20.0
+        app.ui.begin(mut f,1300.0,800.0,.{ light:false, modal:false })
+        outline_view(mut f,b.work,mut y,mut side)
+        let partial = 0u64
+        for item in f.items {
+            if item.action == "suggest" && item.name.starts_with("部分再生成：") {
+                assert item.index == 3
+                partial += 1
+            }
+        }
+        assert partial == studio.ai.keys(.Plot).len()
+    }
+}

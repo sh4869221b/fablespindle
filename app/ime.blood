@@ -1,6 +1,7 @@
 namespace app.ime
 
 pub struct Input {
+    pub entered: bool = false
     pub active: bool = false
     pub serial: u32 = 0
     pub first_serial: u32 = 0
@@ -67,23 +68,26 @@ priv fn done(mut input: Input, mut doc: app.editor.Editor, serial: u32) -> bool 
 }
 
 priv fn enable(c: app.wire.Connection, id: u32, mut input: Input) needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno } {
-    input = Input { active: true, serial: input.serial, first_serial: input.serial+1, notify: true }
+    input = Input { entered: true, active: true, serial: input.serial, first_serial: input.serial+1, notify: true }
     app.wire.request(c,id,1,[])?
     app.wire.request(c,id,5,[0x200,0])? // multiline, normal text
 }
 
-pub fn refocus(c: app.wire.Connection, id: u32, mut input: Input) needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno } {
-    if !input.active { return }
-    app.wire.request(c,id,2,[])? // disable the previous editor
-    app.wire.request(c,id,7,[])?
-    input.serial += 1
-    enable(c,id,mut input)?
+pub fn refocus(c: app.wire.Connection, id: u32, mut input: Input, editable: bool) needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno } {
+    if !input.entered { return }
+    if input.active {
+        app.wire.request(c,id,2,[])?
+        app.wire.request(c,id,7,[])?
+        input = Input { entered: true, serial: input.serial+1 }
+    }
+    if editable { enable(c,id,mut input)? }
 }
 
-pub fn event(c: app.wire.Connection, mut input: Input, mut doc: app.editor.Editor, e: app.wire.Event) -> bool needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno, std.Malformed } {
+pub fn event(c: app.wire.Connection, mut input: Input, mut doc: app.editor.Editor, e: app.wire.Event, editable: bool) -> bool needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno, std.Malformed } {
     match e.opcode {
         0 => {
-            enable(c,e.id,mut input)?
+            input.entered = true
+            if editable { enable(c,e.id,mut input)? }
             return true
         },
         1 => {
@@ -188,10 +192,10 @@ test "a new editor rejects the previous input context's delayed deletion and com
         defer std.os.close(move b)?
         let c = app.wire.open(a.borrow().raw_fd())?
         defer app.wire.close(c)
-        let input = Input { active: true, serial: 4, pending: Pending { commit: .Some("前") } }
+        let input = Input { entered: true, active: true, serial: 4, pending: Pending { commit: .Some("前") } }
         let doc = app.editor.new("本文")
         app.editor.place(mut doc,3,false)
-        refocus(c,8,mut input)?
+        refocus(c,8,mut input,true)?
         update(c,8,mut input,doc,0,0,22)?
         assert !done(mut input,mut doc,4)
         input.pending = Pending { before: 3, commit: .Some("誤") }

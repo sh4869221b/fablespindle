@@ -15,21 +15,31 @@ fn decode(ctx: Context, batch: Batch, start: i32, tokens: [i32]) needs { Llama }
     }
     if !Llama.output(batch, index, true) { fail ProbeError { message: "出力位置を設定できません" } }
     let status = Llama.process(ctx, 1, batch) // LLAMA_PROCESS_TYPE_DECODE
-    if status == 1 { fail ProbeError { message: "KV キャッシュに空きがありません" } }
+    if status == 1 { fail ProbeError { kind: .Context, message: "KV キャッシュに空きがありません" } }
     if status != 0 { fail ProbeError { message: "llama_process に失敗しました ($status)" } }
 }
 
-fn emit(mut pending: std.bytes.Bytes, piece: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    // A Japanese code point can span multiple tokens.
-    pending.push_bytes(piece)
-    if (try std.bytes.validate_utf8(pending)).is_ok() {
-        std.sys.Stdio.write_out(pending)?
-        pending.clear()
+// A code point may span tokens. Emit every complete scalar, retaining only
+// a valid incomplete UTF-8 prefix for the next token.
+fn take_utf8(mut pending: std.bytes.Bytes) -> str fails { std.Malformed } {
+    let finish = std.bytes.utf8_safe_prefix_len(pending,pending.len())
+    let text = std.text.from_utf8_slice(pending.view_range(0,finish))?
+    if finish == pending.len() { pending.clear() }
+    else {
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(pending.view_range(finish,pending.len()))
+        pending = move rest
     }
+    text
+}
+
+fn emit(mut pending: std.bytes.Bytes, piece: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    pending.push_bytes(piece)
+    std.sys.Stdio.write_out(take_utf8(mut pending)?)?
 }
 
 // Each call owns its context, batch and sampler. True means cancellation was observed.
-fn generate(model: Model, cancel: u64 -> bool) -> bool needs { Llama, std.sys.Stdio } fails { ProbeError, std.Malformed, std.sys.IoError } {
+fn probe_generate(model: Model, cancel: u64 -> bool) -> bool needs { Llama, std.sys.Stdio } fails { ProbeError, std.Malformed, std.sys.IoError } {
     let opts = Llama.context_params()
     opts.n_ctx = CONTEXT
     opts.n_batch = BATCH

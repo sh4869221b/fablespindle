@@ -1,0 +1,138 @@
+namespace app.disk
+
+pub enum Request {
+    Start,
+    Open(str),
+    Save { project: studio.Project, existing: bool, backup: bool },
+    Draft(studio.Project),
+    Discard(str),
+    Archive { project: studio.Project, backup: bool },
+    ListSnapshots(str),
+    Restore(str),
+    InspectBackup(str),
+    Duplicate(str),
+    Publish { id: str, markdown: bool },
+    Remove(str),
+    Settings(studio.Settings),
+    History(studio.Generation)
+}
+
+pub enum Reply {
+    Started { root: str, prefs: studio.Settings, works: Vec<studio.Project> },
+    Opened { project: studio.Project, directory: str, history: Vec<studio.Generation>, recovery: Option<studio.Project>, works: Vec<studio.Project> },
+    Saved { id: str, directory: str, works: Vec<studio.Project> },
+    Removed { id:str, works:Vec<studio.Project> },
+    Preferences(studio.Settings),
+    Recorded,
+    Drafted,
+    Discarded,
+    Archived(str),
+    Snapshots(Vec<str>),
+    BackupSettings(studio.Settings),
+    Published(str),
+    Failed { message: str, saving: bool }
+}
+
+pub struct Bus {
+    priv commands: std.sync.Channel<Request>
+    priv replies: std.sync.Channel<Reply>
+}
+
+pub fn bus() -> Bus {
+    Bus { commands: std.sync.Channel.unbounded<Request>(), replies: std.sync.Channel.unbounded<Reply>() }
+}
+
+pub fn shutdown(b: Bus) { b.commands.close() }
+
+pub fn release(move b: Bus) {
+    let Bus { commands,replies } = move b
+    std.sync.Channel.release(move commands)
+    std.sync.Channel.release(move replies)
+}
+
+pub fn submit(b: Bus, move cmd: Request) -> bool { b.commands.try_send(move cmd).is_ok() }
+
+pub fn next(b: Bus) -> Option<Reply> {
+    let .Ok(value) = b.replies.try_recv() else { return .None }
+    .Some(move value)
+}
+
+priv fn open_work(s: store.ProjectStore, move project: studio.Project) -> Reply
+    needs { std.sys.Fs, std.sys.Clock } fails { store.Error } {
+    let active = move project
+    let id = active.id.clone()
+    active.opened = store.visit(s,id)?
+    .Opened { project:move active, directory:store.project_dir(s,id)?, history:store.history(s,id)?,
+        recovery:store.recovery(s,id)?, works:store.list(s)? }
+}
+
+priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { store.Error } {
+    match cmd {
+        .Start => .Started { root:root.clone(), prefs:store.settings(s)?, works:store.list(s)? },
+        .Open(id) => open_work(s,store.load(s,id)?)?,
+        .Save { project, existing, backup } => {
+            if existing { store.draft(s,project)? }
+            store.save(s,project)?
+            if backup { let _ = store.backup(s,project.id)? }
+            .Saved { id:project.id.clone(), directory:store.project_dir(s,project.id)?, works:store.list(s)? }
+        },
+        .Draft(p) => { store.draft(s,p)?; .Drafted },
+        .Discard(id) => { store.discard_draft(s,id)?; .Discarded },
+        .Archive { project, backup } => {
+            store.draft(s,project)?
+            store.save(s,project)?
+            .Archived(if backup { store.backup(s,project.id)? } else { store.snapshot(s,project.id)? })
+        },
+        .ListSnapshots(id) => .Snapshots(store.snapshots(s,id)?),
+        .Restore(path) => open_work(s,store.restore(s,path)?)?,
+        .InspectBackup(path) => .BackupSettings(store.backup_settings(path)?),
+        .Publish { id,markdown } => .Published(store.publish_text(s,id,markdown)?),
+        .Duplicate(id) => {
+            let copy = store.duplicate(s,id)?
+            copy.title.push("（複製）")
+            copy.created = std.sys.Clock.wall().ns
+            copy.updated = copy.created
+            store.save(s,copy)?
+            open_work(s,move copy)?
+        },
+        .Remove(id) => {
+            store.remove(s,id)?
+            .Removed { id:id.clone(), works:store.list(s)? }
+        },
+        .Settings(prefs) => {
+            store.set_settings(s,prefs)?
+            .Preferences(store.settings(s)?)
+        },
+        .History(g) => { store.record(s,g)?; .Recorded }
+    }
+}
+
+// All SQLite and manuscript I/O runs serially here, including the final flush.
+pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let .Ok(first) = try b.commands.recv() else { return }
+    try {
+        std.sys.Fs.make_dir_all(root)?
+        // A second process must not publish a stale in-memory copy of the library.
+        std.sys.Fs.with_lock(std.path.join(root,"library.lock"),.ExclusiveNonBlocking) {
+            let s = store.open(root)?
+            let _ = b.replies.send(execute(s,root,first)?)
+            loop {
+                let .Ok(command) = try b.commands.recv() else { break }
+                let reply = try { execute(s,root,command)? } catch {
+                    store.Error { message } => Reply.Failed { message, saving:command is .Save { .. } | .Archive { .. } | .Draft(_) }
+                }
+                let _ = b.replies.send(move reply)
+            }
+        }?
+    } catch {
+        store.Error { message } => {
+            b.commands.close()
+            let _ = b.replies.send(.Failed { message,saving:false })
+        },
+        std.sys.IoError { kind,.. } => {
+            b.commands.close()
+            let _ = b.replies.send(.Failed { message:"本棚を開けません。別の起動中のアプリと保存先の権限を確認してください（$kind）",saving:false })
+        }
+    }
+}

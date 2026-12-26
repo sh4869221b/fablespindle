@@ -2,6 +2,8 @@ Package {
     name: "storage"
     entry: "storage.main"
     deps: [
+        Dep { name: "studio" }
+        Dep { name: "store", caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }

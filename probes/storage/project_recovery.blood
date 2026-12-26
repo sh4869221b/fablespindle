@@ -1,0 +1,37 @@
+namespace storage
+
+// Interrupt a real publish after the independent recovery draft has reached the WAL.
+priv fn crash_project(root:str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process }
+    fails { std.sys.IoError, sql.Error, store.Error, std.os.Errno } {
+    if std.sys.Fs.exists(root)? { fail sql.Error.Usage }
+    let s = store.open(root)?
+    let p = studio.Project { id:store.new_id()?, title:"復旧試験", chapters:[
+        studio.Chapter { id:"one", title:"第一章", body:"完成稿。", status:"Completed" },
+        studio.Chapter { id:"two", title:"第二章", body:"保存済みの原稿。", status:"Draft" }
+    ] }
+    store.save(s,p)?
+    p.chapters[1].body = "未保存の下書き。"
+    store.draft(s,p)?
+    provide { sql.sqlite.Open(std.path.join(root,"app.db"),.{}) } {
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            let _ = tx.exec(sql.frag("UPDATE chapters SET file='unfinished.md' WHERE id='two'"))?
+            std.sys.Process.kill(std.sys.Process.pid().to_u64(),9)?
+        })?
+    }
+    fail sql.Error.Transaction
+}
+
+priv fn recover_project(root:str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError, sql.Error, store.Error } {
+    if !std.sys.Fs.exists(std.path.join(root,"app.db"))? { fail sql.Error.Usage }
+    let s = store.open(root)?
+    store.verify(s)?
+    let library = store.list(s)?
+    if library.len() != 1 { fail sql.Error.Internal }
+    let p = store.load(s,library[0].id)?
+    if p.chapters.len() != 2 || p.chapters[0].status != "Completed" ||
+        p.chapters[0].body != "完成稿。" || p.chapters[1].body != "保存済みの原稿。" { fail sql.Error.Internal }
+    let .Some(draft) = store.recovery(s,p.id)? else { fail sql.Error.Internal }
+    if draft.chapters.len() != 2 || draft.chapters[1].body != "未保存の下書き。" { fail sql.Error.Internal }
+    std.sys.Stdio.eprintln("Recovered the completed chapter, saved manuscript and separate draft after SIGKILL.")
+}

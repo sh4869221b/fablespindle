@@ -72,23 +72,52 @@ struct ContextParams {
 @repr(transparent) @derive(Copy) struct Batch { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Sampler { priv raw: u64 }
 
-extern service Llama {
+@repr(C)
+@derive(Copy)
+struct GgufParams { no_alloc: bool = true, ctx: u64 = 0 }
+@repr(transparent) @derive(Copy) struct Gguf { priv raw: u64 }
+
+@repr(C)
+@derive(Copy)
+struct ChainParams { no_perf: bool }
+
+// Commands using this service are serialized by the owning inference worker.
+pub shareable extern service Llama {
+    fn gguf_open(path: std.ffi.CStr, move params: GgufParams) -> Option<Gguf> = "gguf_init_from_file"
+    fn gguf_free(gguf: Gguf) = "gguf_free"
+    fn gguf_find(gguf: Gguf, key: std.ffi.CStr) -> i64 = "gguf_find_key"
+    fn gguf_type(gguf: Gguf, index: i64) -> i32 = "gguf_get_kv_type"
+    fn gguf_str(gguf: Gguf, index: i64) -> std.ffi.CStr = "gguf_get_val_str"
+    fn gguf_u32(gguf: Gguf, index: i64) -> u32 = "gguf_get_val_u32"
+    fn gguf_data_offset(gguf: Gguf) -> u64 = "gguf_get_data_offset"
+    fn gguf_tensor_count(gguf: Gguf) -> i64 = "gguf_get_n_tensors"
+    fn gguf_tensor_offset(gguf: Gguf, index: i64) -> u64 = "gguf_get_tensor_offset"
+    fn gguf_tensor_size(gguf: Gguf, index: i64) -> u64 = "gguf_get_tensor_size"
+    fn alloc(size: u64) -> u64 = "malloc"
+    fn free(ptr: u64) = "free"
     fn version() -> std.ffi.CStr = "llama_version"
     fn backend_init() = "llama_backend_init"
     fn backend_free() = "llama_backend_free"
     fn load_backend(path: std.ffi.CStr) -> Option<Registry> = "ggml_backend_load"
+    fn registry(name: std.ffi.CStr) -> Option<Registry> = "ggml_backend_reg_by_name"
     fn registry_name(reg: Registry) -> std.ffi.CStr = "ggml_backend_reg_name"
     fn device_count(reg: Registry) -> u64 = "ggml_backend_reg_dev_count"
     fn device(reg: Registry, index: u64) -> Device = "ggml_backend_reg_dev_get"
     fn device_type(dev: Device) -> i32 = "ggml_backend_dev_type"
     fn device_name(dev: Device) -> std.ffi.CStr = "ggml_backend_dev_name"
+    fn device_description(dev: Device) -> std.ffi.CStr = "ggml_backend_dev_description"
     fn device_memory(dev: Device, mut free: u64, mut total: u64) = "ggml_backend_dev_memory"
 
     @c_symbol("fablespindle_progress") fn on_load() -> std.ffi.CFn<fn(f32, u64) -> bool>
+    @c_symbol("fablespindle_quiet_progress") fn quiet_load() -> std.ffi.CFn<fn(f32, u64) -> bool>
     fn model_params() -> ModelParams = "llama_model_default_params"
     fn load(path: std.ffi.CStr, move params: ModelParams) -> Option<Model> = "llama_model_load_from_file"
     fn free_model(model: Model) = "llama_model_free"
     fn vocab(model: Model) -> Vocab = "llama_model_get_vocab"
+    fn model_meta(model: Model, key: std.ffi.CStr, @ptr mut buf: [u8], capacity: u64) -> i32 = "llama_model_meta_val_str"
+    fn model_ftype(model: Model) -> i32 = "llama_model_ftype"
+    fn ftype_name(kind: i32) -> std.ffi.CStr = "llama_ftype_name"
+    fn model_context(model: Model) -> i32 = "llama_model_n_ctx_train"
     fn context_params() -> ContextParams = "llama_context_default_params"
     fn context(model: Model, move params: ContextParams) -> Option<Context> = "llama_init_from_model"
     fn n_ctx(ctx: Context) -> u32 = "llama_n_ctx"
@@ -103,6 +132,13 @@ extern service Llama {
     fn output(batch: Batch, index: i32, enable: bool) -> bool = "llama_batch_ext_set_output_logits"
     fn process(ctx: Context, kind: i32, batch: Batch) -> i32 = "llama_process"
     fn free_batch(batch: Batch) = "llama_batch_ext_free"
+    fn chain_params() -> ChainParams = "llama_sampler_chain_default_params"
+    fn chain(move params: ChainParams) -> Option<Sampler> = "llama_sampler_chain_init"
+    fn chain_add(chain: Sampler, sampler: Sampler) = "llama_sampler_chain_add"
+    fn grammar(vocab: Vocab, grammar: std.ffi.CStr, root: std.ffi.CStr) -> Option<Sampler> = "llama_sampler_init_grammar"
+    fn temperature(value: f32) -> Option<Sampler> = "llama_sampler_init_temp"
+    fn top_p(value: f32, keep: u64) -> Option<Sampler> = "llama_sampler_init_top_p"
+    fn distribution(seed: u32) -> Option<Sampler> = "llama_sampler_init_dist"
     fn greedy() -> Option<Sampler> = "llama_sampler_init_greedy"
     fn sample(sampler: Sampler, ctx: Context, index: i32) -> i32 = "llama_sampler_sample"
     fn free_sampler(sampler: Sampler) = "llama_sampler_free"

@@ -1,0 +1,48 @@
+namespace app
+
+test "preference input accepts supported editor values and absolute directories" {
+    let p = studio.Settings {}
+    assert pref_number("14",14,40,"bad")? == 14
+    assert pref_number("40",14,40,"bad")? == 40
+    assert (try pref_number("41",14,40,"bad")).is_err()
+    assert (try pref_number("145.5",145,240,"bad")).is_err()
+    assert directory_value("/custom/作品",p)? == "/custom/作品"
+    assert directory_value("",p)? == ""
+    assert (try directory_value("relative/作品",p)).is_err()
+}
+
+test "English navigation preserves a project's title even if it matches a translated label" {
+    let f = app.ui.Frame {}
+    app.ui.begin(mut f,1280.0,800.0,.{ light:false, modal:false })
+    app.ui.put(mut f,.Left,app.ui.rect(20.0,17.0,150.0,36.0),card_item(.Menu,"本棚","","page",page_index(.Library)))
+    app.ui.put(mut f,.Left,app.ui.rect(20.0,61.0,150.0,24.0),card_item(.Caption,"本棚","","",0))
+    app.ui.put(mut f,.Window,app.ui.rect(216.0,17.0,450.0,30.0),card_item(.Caption,"本棚    /    原稿","","",0))
+    app.ui.put(mut f,.Center,app.ui.rect(20.0,20.0,360.0,40.0),card_item(.Heading,"原稿","","",0))
+    app.ui.put(mut f,.Center,app.ui.rect(20.0,92.0,360.0,124.0),card_item(.Card,"人物","作品情報","open",0))
+    translate(mut f,studio.Settings { language:"English" })
+    assert f.items[0].name == "Library"
+    assert f.items[1].name == "本棚"
+    assert f.items[2].name == "本棚    /    Manuscript"
+    assert f.items[3].name == "Manuscript"
+    assert f.items[4].name == "人物" && f.items[4].value == "作品情報"
+}
+
+test "System appearance uses known desktop preference and retains the dark default otherwise" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME","/writer")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME","/config")
+        std.sys.Env.Test.set("XDG_CURRENT_DESKTOP","KDE")
+        assert !system_light()
+        std.sys.Fs.make_dir_all("/config")?
+        std.sys.write_text("/config/kdeglobals","[General]\nColorScheme = BreezeLight\n")?
+        assert system_light()
+        std.sys.write_text("/config/kdeglobals","[General]\nColorScheme = BreezeDark\n")?
+        assert !system_light()
+        std.sys.Env.Test.set("XDG_CURRENT_DESKTOP","Hyprland")
+        std.sys.Fs.make_dir_all("/config/gtk-4.0")?
+        std.sys.write_text("/config/gtk-4.0/settings.ini","[Settings]\ngtk-application-prefer-dark-theme = 0\n")?
+        assert system_light()
+        std.sys.Env.Test.set("GTK_THEME","Adwaita:dark")
+        assert !system_light()
+    }
+}

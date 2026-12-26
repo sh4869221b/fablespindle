@@ -1,0 +1,197 @@
+namespace app.model
+
+pub enum Request {
+    Load { backend: str, path: str },
+    Inspect(str),
+    Unload,
+    Generate { prompt: str, options: inference.Options }
+}
+
+pub struct Inspection { pub path: str, pub info: inference.Capabilities, pub bytes: u64 }
+
+pub enum Update {
+    Inspected(Inspection),
+    Loaded(inference.Capabilities),
+    Unloaded,
+    Token { text: str, stats: inference.Stats },
+    Memory(inference.Capabilities),
+    Finished(inference.Stats),
+    Failed { error: inference.Error, stats: inference.Stats, loaded: Option<inference.Capabilities> }
+}
+
+// Only the worker owns the engine. The UI never borrows an active session.
+pub struct Bus {
+    priv requests: std.sync.Channel<Request>
+    priv updates: std.sync.Channel<Update>
+    priv stop: std.sync.Atomic<bool>
+}
+
+pub fn bus() -> Bus {
+    Bus {
+        requests: std.sync.Channel.new<Request>(1),
+        updates: std.sync.Channel.unbounded<Update>(),
+        stop: std.sync.Atomic.new(false)
+    }
+}
+
+pub fn release(move b: Bus) {
+    let Bus { requests, updates, .. } = move b
+    std.sync.Channel.release(move requests)
+    std.sync.Channel.release(move updates)
+}
+
+pub fn shutdown(b: Bus) {
+    b.stop.store(true,.Release)
+    b.requests.close()
+}
+
+@derive(Copy,Eq)
+pub enum Status { Empty, Inspecting, Loading, Ready, Generating, Stopping, Unloading, Failed }
+
+pub struct Manager {
+    pub status: Status = .Empty
+    pub loaded: Option<inference.Capabilities> = .None
+    pub inspected: Option<Inspection> = .None
+    pub browse_paths: Vec<str> = []
+    pub stats: inference.Stats = inference.Stats {}
+    pub output: str = ""
+    pub failure: Option<inference.Error> = .None
+}
+
+pub fn busy(m: Manager) -> bool {
+    m.status is .Inspecting | .Loading | .Unloading | .Generating | .Stopping
+}
+
+pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
+    if busy(m) { return false }
+    let status = match request {
+        .Load { .. } => Status.Loading,
+        .Inspect(_) => Status.Inspecting,
+        .Unload => Status.Unloading,
+        .Generate { .. } => Status.Generating
+    }
+    if status == .Generating && m.loaded.is_none() { return false }
+    b.stop.store(false,.Release)
+    if b.requests.try_send(move request).is_err() { return false }
+    m.status = status
+    m.failure = .None
+    m.inspected = .None
+    if status != .Inspecting {
+        m.output.clear()
+        m.stats = inference.Stats {}
+    }
+    true
+}
+
+pub fn stop(b: Bus, mut m: Manager) {
+    if m.status == .Generating {
+        b.stop.store(true,.Release)
+        m.status = .Stopping
+    }
+}
+
+pub fn poll(b: Bus, mut m: Manager) -> bool {
+    let changed = false
+    loop {
+        let .Ok(update) = b.updates.try_recv() else { break }
+        changed = true
+        match move update {
+            .Inspected(result) => {
+                m.inspected = .Some(move result)
+                m.status = if m.loaded.is_some() { .Ready } else { .Empty }
+            },
+            .Memory(info) => { m.loaded = .Some(move info) },
+            .Loaded(info) => {
+                m.loaded = .Some(move info)
+                m.status = .Ready
+            },
+            .Unloaded => {
+                m.loaded = .None
+                m.status = .Empty
+            },
+            .Token { text, stats } => {
+                m.output.push(text)
+                m.stats = move stats
+            },
+            .Finished(stats) => {
+                m.stats = move stats
+                m.status = .Ready
+            },
+            .Failed { error, stats, loaded } => {
+                if m.status != .Inspecting { m.stats = move stats }
+                m.loaded = move loaded
+                m.failure = .Some(move error)
+                m.status = .Failed
+            }
+        }
+    }
+    changed
+}
+
+priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Update
+    needs { std.sys.Fs, std.sys.Stdio, inference.Native } fails { inference.Error } {
+    match request {
+        .Inspect(path) => {
+            let bytes = try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.len } catch {
+                std.sys.IoError { .. } => fail inference.Error { kind: .Model, message: "モデルファイルを開けません" }
+            }
+            let info = inference.inspect(path)?
+            .Inspected(Inspection { path:path.clone(), info:move info, bytes })
+        },
+        .Load { backend, path } => {
+            inference.load_model(mut engine,backend,path)?
+            let info = inference.live_capabilities(engine) ?? fail inference.Error { kind: .Model, message: "モデル情報を取得できません" }
+            .Loaded(move info)
+        },
+        .Unload => {
+            inference.unload_model(mut engine)
+            .Unloaded
+        },
+        .Generate { prompt, options } => {
+            let deadline = std.perf.now_ns()+300_000_000_000
+            try { inference.begin(mut engine,prompt,options)? } catch {
+                inference.Error { message, kind } => return .Failed {
+                    error: inference.Error { message, kind },
+                    stats: inference.Stats {}, loaded: inference.live_capabilities(engine)
+                }
+            }
+            defer inference.end(mut engine)
+            let refresh = 0u64
+            loop {
+                if b.stop.load(.Acquire) {
+                    inference.cancel(mut engine)
+                    break
+                }
+                let now = std.perf.now_ns()
+                if now >= deadline {
+                    inference.end(mut engine)
+                    fail inference.Error { kind: .Timeout, message: "生成が時間制限を超えました" }
+                }
+                if now >= refresh {
+                    if inference.live_capabilities(engine) is .Some(info) { let _ = b.updates.send(.Memory(move info)) }
+                    refresh = now+1_000_000_000
+                }
+                let part = inference.next(mut engine)?
+                if part.done { break }
+                let _ = b.updates.send(.Token { text: move part.text, stats: inference.stats(engine) })
+            }
+            if inference.live_capabilities(engine) is .Some(info) { let _ = b.updates.send(.Memory(move info)) }
+            .Finished(inference.stats(engine))
+        }
+    }
+}
+
+pub fn run(b: Bus) needs { std.sys.Fs, std.sys.Stdio, inference.Native } {
+    let engine = inference.new()
+    defer inference.close(mut engine)
+    loop {
+        let .Ok(request) = try b.requests.recv() else { break }
+        if b.requests.is_closed() { break }
+        // FFI path and grammar strings only live through one synchronous command.
+        let result = provide { std.mem.Arena } { try execute(b,mut engine,request) }
+        match move result {
+            .Ok(event) => { let _ = b.updates.send(move event) },
+            .Err(error) => { let _ = b.updates.send(.Failed { error:move error, stats:inference.stats(engine), loaded:inference.live_capabilities(engine) }) }
+        }
+    }
+}

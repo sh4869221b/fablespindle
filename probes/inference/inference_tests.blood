@@ -5,6 +5,8 @@ test "llama.h b13368 by-value structs on Linux x86-64" {
     assert std.mem.align_of<ModelParams>() == 8
     assert std.mem.size_of<ContextParams>() == 176
     assert std.mem.align_of<ContextParams>() == 8
+    assert std.mem.size_of<GgufParams>() == 16
+    assert std.mem.align_of<GgufParams>() == 8
 }
 
 test "emit preserves Japanese characters split across tokens" {
@@ -22,4 +24,58 @@ test "VRAM check leaves room for the context before loading" {
     let gguf: u64 = 3106738272
     assert (try check_vram(gguf, gguf)).is_err()
     check_vram(16 * 1024 * 1024 * 1024, gguf)?
+}
+
+test "fake inference is deterministic across cancellation and reuse" {
+    provide { Llama, std.Unsafe, std.mem.Arena, std.sys.MemFs, std.sys.Stdio.Capture } {
+        let engine = Engine {}
+        defer close(mut engine)
+        assert (try begin(mut engine,"章",Options {})).is_err()
+        load_model(mut engine,"fake","")?
+        let .Some(info) = capabilities(engine) else { assert false; return }
+        assert info.backend == "fake" && info.structured
+        let options = Options { fake_text: ["澪", "は", "歩く。"] }
+        begin(mut engine,"章",options)?
+        assert (try begin(mut engine,"章",options)).is_err()
+        assert next(mut engine)?.text == "澪"
+        cancel(mut engine)
+        assert stats(engine).cancelled && stats(engine).generated_tokens == 1
+        assert next(mut engine)?.done
+        assert generate(mut engine,"章",options)? == "澪は歩く。"
+        assert !stats(engine).cancelled && stats(engine).generated_tokens == 3
+        assert generate_stream(mut engine,"章",options,{ _ => false })? == "澪"
+        assert stats(engine).cancelled
+        let short = Options { max_tokens: 1, fake_text: ["澪", "は"] }
+        assert generate(mut engine,"章",short)? == "澪"
+        assert stats(engine).limited
+        assert generate_structured(mut engine,"章",Options { grammar: "root ::= \"{}\"", fake_text: ["{}"] })? == "{}"
+        unload_model(mut engine)
+        assert capabilities(engine).is_none()
+    }
+}
+
+test "UTF-8 chunks emit complete prefix and retain only incomplete scalar" {
+    let pending = std.bytes.Bytes.new()
+    let bytes: [u8] = "冬の"
+    pending.push_bytes(bytes[..4])
+    assert take_utf8(mut pending)? == "冬"
+    assert pending.len() == 1
+    pending.push_bytes(bytes[4..])
+    assert take_utf8(mut pending)? == "の"
+    assert pending.is_empty()
+    pending.push_byte(255)
+    assert (try take_utf8(mut pending)).is_err()
+}
+
+test "GGUF inspection distinguishes unsupported format and corrupt header" {
+    provide { Llama, std.Unsafe, std.mem.Arena, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write("old.gguf",[71u8,71u8,85u8,70u8,1u8,0u8,0u8,0u8])?
+        let result = try inspect("old.gguf")
+        let .Err(error) = result else { assert false; return }
+        assert error.kind == .Unsupported
+        std.sys.Fs.write("truncated.gguf",[71u8,71u8,85u8,70u8])?
+        let result = try inspect("truncated.gguf")
+        let .Err(error) = result else { assert false; return }
+        assert error.kind == .Corrupt
+    }
 }

@@ -1,0 +1,357 @@
+namespace app
+
+priv fn plot_templates() -> Vec<str> {
+    ["三幕構成","起承転結","序破急","Hero's Journey","カスタム"]
+}
+
+priv fn plot_stages(template: str) -> Vec<str> {
+    match template {
+        "三幕構成" => ["第一幕・設定","第二幕・対立","第三幕・解決"],
+        "起承転結" => ["起・導入","承・発展","転・転換","結・結末"],
+        "序破急" => ["序・導入","破・展開","急・結末"],
+        "Hero's Journey" => ["日常世界","冒険への誘い","招命の拒絶","賢者との出会い",
+            "第一関門突破","試練・仲間・敵","最も危険な場所への接近","最大の試練",
+            "報酬","帰路","復活","宝を持って帰還"],
+        _ => ["独自構成"]
+    }
+}
+
+priv fn plot_template(p: studio.Project) -> str {
+    let t = studio.get(p.plot,"構成テンプレート")
+    if plot_templates().contains(t) { t.clone() } else { "三幕構成" }
+}
+
+priv fn plot_stage_key(template: str, stage: str) -> str { "$template / $stage" }
+
+priv fn outline_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    if !has_project(s) { return }
+    let p = s.project
+    if s.nav.page == .Plot {
+        let template = plot_template(p)
+        caption(mut f,.Center,mut y,"構成テンプレート  ·  $template")
+        let stages = plot_stages(template)
+        for i in 0..stages.len() {
+            entry(mut f,.Center,mut y,stages[i],studio.get(p.plot,plot_stage_key(template,stages[i])),"plot_edit_stage",i)
+        }
+        heading(mut f,.Center,mut y,"プロットの詳細")
+        let keys = studio.ai.keys(.Plot)
+        let width = content_width(f,.Center)
+        let action_width = std.num.min(128.0,width*0.4)
+        for i in 0..keys.len() {
+            let key = keys[i]
+            app.ui.put(mut f,.Center,app.ui.rect(20.0,y,width-action_width-8.0,62.0),
+                card_item(.Entry,key,studio.get(p.plot,key),"plot_edit",i))
+            app.ui.put(mut f,.Center,app.ui.rect(20.0+width-action_width,y+24.0,action_width,38.0),
+                card_item(.Button,"部分再生成：$key","","suggest",3))
+            y += 70.0
+        }
+        caption(mut f,.Right,mut side,"構成テンプレート")
+        let templates = plot_templates()
+        for i in 0..templates.len() {
+            let item = card_item(.Button,templates[i],"","plot_template",i)
+            item.selected = templates[i] == template
+            row(mut f,.Right,mut side,36.0,move item)
+        }
+        caption(mut f,.Right,mut side,"AI でプロットを作る")
+        for label in ["プロットを生成","全体再生成","詳細化","簡略化","別案","複数案","構成改善","矛盾分析"] {
+            row(mut f,.Right,mut side,36.0,card_item(.Button,label,"","suggest",3))
+        }
+        return
+    }
+
+    let count = p.chapters.len()
+    caption(mut f,.Center,mut y,"$count 章")
+    button(mut f,.Center,mut y,"章を追加","outline_add",true)
+    if count == 0 {
+        paragraph(mut f,.Center,mut y,"まず章を追加して、物語の流れを決めましょう。")
+    }
+    for i in 0..count {
+        let ch = p.chapters[i]
+        let item = card_item(.Item,"${i+1}.  ${ch.title}",chapter_progress(s,ch),"outline_select",i)
+        item.selected = s.nav.chapter == i
+        row(mut f,.Center,mut y,56.0,move item)
+    }
+    caption(mut f,.Right,mut side,"AI で章を構成")
+    row(mut f,.Right,mut side,36.0,card_item(.Primary,"章構成を生成","","suggest",4))
+    if s.nav.chapter >= count { return }
+    let n = s.nav.chapter
+    let ch = p.chapters[n]
+    heading(mut f,.Right,mut side,"${n+1}.  ${ch.title}")
+    caption(mut f,.Right,mut side,chapter_progress(s,ch))
+    for label in ["章構成を再生成","章構成を詳細化"] {
+        row(mut f,.Right,mut side,36.0,card_item(.Button,label,"","suggest",4))
+    }
+    let move_up = card_item(.Button,"上へ移動","",if n > 0 { "outline_up" } else { "" },n)
+    let move_down = card_item(.Button,"下へ移動","",if n+1 < count { "outline_down" } else { "" },n)
+    let w = (content_width(f,.Right)-8.0)/2.0
+    app.ui.put(mut f,.Right,app.ui.rect(20.0,side,w,36.0),move move_up)
+    app.ui.put(mut f,.Right,app.ui.rect(28.0+w,side,w,36.0),move move_down)
+    side += 44.0
+    button(mut f,.Right,mut side,"章を分割…","outline_split",false)
+    row(mut f,.Right,mut side,36.0,card_item(.Button,"次章と統合…","",
+        if n+1 < count { "outline_merge" } else { "" },n))
+    button(mut f,.Right,mut side,"章を削除…","outline_delete",false)
+    row(mut f,.Right,mut side,36.0,card_item(.Primary,"本文を執筆する","","outline_manuscript",n))
+    caption(mut f,.Right,mut side,"章の詳細")
+    let keys = studio.ai.keys(.Outline)
+    entry(mut f,.Right,mut side,keys[0],ch.title,"outline_edit",0)
+    for i in 1..keys.len() {
+        let key = keys[i]
+        entry(mut f,.Right,mut side,key,studio.get(ch.outline,key),"outline_edit",i)
+    }
+    caption(mut f,.Right,mut side,"章 ID")
+    paragraph(mut f,.Right,mut side,ch.id)
+    caption(mut f,.Right,mut side,"制作状態")
+    let statuses = chapter_states()
+    for i in 0..statuses.len() {
+        if statuses[i] == "Queued" || statuses[i] == "Generating" { continue }
+        let item = card_item(.Button,chapter_label(statuses[i]),"","outline_status",i)
+        item.selected = ch.status == statuses[i]
+        row(mut f,.Right,mut side,36.0,move item)
+    }
+}
+
+priv fn outline_find(p: studio.Project, id: str) -> u64 {
+    for i in 0..p.chapters.len() { if p.chapters[i].id == id { return i } }
+    p.chapters.len()
+}
+
+priv fn outline_length(body: str) -> u64 {
+    std.text.grapheme_count(body)
+}
+
+priv fn outline_split_body(body: str, after: u64) -> (str,str) fails { store.Error } {
+    let at = 0u64
+    for _ in 0..after {
+        if at == body.len() { fail store.Error { message:"本文の文字数を超えています" } }
+        at = body.next_grapheme(at)
+    }
+    (body[..at].clone(),body[at..].clone())
+}
+
+priv fn outline_merge_fields(mut target: Vec<studio.Field>, other: [studio.Field]) {
+    for field in other {
+        if field.value.is_empty() { continue }
+        let old = studio.get(target,field.key)
+        if old.is_empty() { studio.set(mut target,field.key,field.value) }
+        else if old != field.value { studio.set(mut target,field.key,"$old\n${field.value}") }
+    }
+}
+
+priv fn outline_mutable(b: Book) fails { store.Error } {
+    if b.work.generation.current.is_some() || app.model.busy(b.work.model) {
+        fail store.Error { message:"生成が完了または停止してから章構成を変更してください" }
+    }
+}
+
+priv fn outline_confirm(mut b: Book,kind: str) {
+    let n = b.work.nav.chapter
+    if n >= b.work.project.chapters.len() { return }
+    let ch = b.work.project.chapters[n]
+    if kind == "outline_merge" && n+1 >= b.work.project.chapters.len() { return }
+    b.choices = [ch.id.clone()]
+    let title = if kind == "outline_merge" { "次章と統合しますか？" } else { "章を削除しますか？" }
+    let detail = if kind == "outline_merge" {
+        let following = b.work.project.chapters[n+1]
+        b.choices.push(following.id.clone())
+        "「${ch.title}」と「${following.title}」の原稿・章構成を統合します。前の章のIDと制作状態を維持し、後の章は一覧から削除します。"
+    } else {
+        "「${ch.title}」の原稿（${outline_length(ch.body)} 文字）と章構成・要約を削除します。"
+    }
+    b.work.confirm_text = detail.clone()
+    dialog(mut b,"confirm",title,kind,n)
+}
+
+priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let id = cmd.id
+    if id == "outline_select" {
+        if cmd.index < b.work.project.chapters.len() {
+            editor_for(mut b,mut l,cmd.index)
+            app.ui.scroll(mut b.work.frame,.Right,-1.0e9)
+            if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true; b.work.frame.narrow_left = false }
+        }
+    } else if id == "outline_manuscript" {
+        if cmd.index < b.work.project.chapters.len() {
+            editor_for(mut b,mut l,cmd.index)
+            go(mut b,.Manuscript)
+        }
+    } else if id == "plot_template" {
+        outline_mutable(b)?
+        let templates = plot_templates()
+        if cmd.index < templates.len() {
+            studio.set(mut b.work.project.plot,"構成テンプレート",templates[cmd.index])
+            modified(mut b.work)
+        }
+    } else if id == "plot_edit" || id == "plot_edit_stage" {
+        outline_mutable(b)?
+        let template = plot_template(b.work.project)
+        let keys = if id == "plot_edit" { studio.ai.keys(.Plot) } else { plot_stages(template) }
+        if cmd.index >= keys.len() { return true }
+        let label = keys[cmd.index]
+        let key = if id == "plot_edit" { label.clone() } else { plot_stage_key(template,label) }
+        b.choices = [key.clone()]
+        input(mut b,label,"plot_edit_value",0,studio.get(b.work.project.plot,key))
+    } else if id == "outline_add" {
+        outline_mutable(b)?
+        input(mut b,"新しい章のタイトル","outline_add_value",0,"第${b.work.project.chapters.len()+1}章")
+    } else if id == "outline_edit" {
+        outline_mutable(b)?
+        let n = b.work.nav.chapter
+        let keys = studio.ai.keys(.Outline)
+        if n >= b.work.project.chapters.len() || cmd.index >= keys.len() { return true }
+        let ch = b.work.project.chapters[n]
+        let key = keys[cmd.index]
+        let value = if key == "タイトル" { ch.title.clone() } else { studio.get(ch.outline,key) }
+        b.choices = [ch.id.clone(),key.clone()]
+        input(mut b,key,"outline_edit_value",n,value)
+    } else if id == "outline_split" {
+        outline_mutable(b)?
+        let n = b.work.nav.chapter
+        if n >= b.work.project.chapters.len() { return true }
+        let ch = b.work.project.chapters[n]
+        let length = outline_length(ch.body)
+        b.choices = [ch.id.clone()]
+        input(mut b,"分割位置・前半の文字数（0〜$length）","outline_split_value",n,"${length/2}")
+    } else if id == "outline_delete" || id == "outline_merge" {
+        outline_mutable(b)?
+        outline_confirm(mut b,id)
+    } else if id == "outline_status" {
+        outline_mutable(b)?
+        let n = b.work.nav.chapter
+        let statuses = chapter_states()
+        if n >= b.work.project.chapters.len() || cmd.index >= statuses.len() { return true }
+        b.work.project.chapters[n].status = statuses[cmd.index].clone()
+        b.work.project.chapters[n].updated = std.sys.Clock.wall().ns
+        modified(mut b.work)
+    } else if id == "outline_up" || id == "outline_down" {
+        outline_mutable(b)?
+        let n = cmd.index
+        let count = b.work.project.chapters.len()
+        if n >= count || (id == "outline_up" && n == 0) || (id == "outline_down" && n+1 >= count) { return true }
+        let destination = if id == "outline_up" { n-1 } else { n+1 }
+        let old = b.work.project.chapters[n].clone()
+        b.work.project.chapters[n] = b.work.project.chapters[destination].clone()
+        b.work.project.chapters[destination] = move old
+        editor_for(mut b,mut l,destination)
+        modified(mut b.work)
+    } else if id == "confirm" && (b.work.nav.key == "outline_merge" || b.work.nav.key == "outline_delete") {
+        outline_mutable(b)?
+        let n = if b.choices.is_empty() { b.work.project.chapters.len() }
+            else { outline_find(b.work.project,b.choices[0]) }
+        if n >= b.work.project.chapters.len() { fail store.Error { message:"対象の章が見つかりません" } }
+        if b.work.nav.key == "outline_merge" {
+            if b.choices.len() != 2 || n+1 >= b.work.project.chapters.len() ||
+                b.work.project.chapters[n+1].id != b.choices[1] {
+                fail store.Error { message:"統合する章の順序が変更されています" }
+            }
+            let other = b.work.project.chapters[n+1].clone()
+            let ch = b.work.project.chapters[n].clone()
+            if !other.body.is_empty() {
+                if !ch.body.is_empty() && !ch.body.ends_with("\n") && !other.body.starts_with("\n") { ch.body.push("\n\n") }
+                ch.body.push(other.body)
+            }
+            outline_merge_fields(mut ch.outline,other.outline)
+            outline_merge_fields(mut ch.summary,other.summary)
+            outline_merge_fields(mut ch.state,other.state)
+            ch.updated = std.sys.Clock.wall().ns
+            b.work.project.chapters[n] = move ch
+            let _ = b.work.project.chapters.try_remove(n+1)
+        } else { let _ = b.work.project.chapters.try_remove(n) }
+        dismiss(mut b)
+        let target = if b.work.project.chapters.is_empty() { 0u64 }
+            else { std.num.min(n,b.work.project.chapters.len()-1) }
+        editor_for(mut b,mut l,target)
+        modified(mut b.work)
+    } else if id == "apply" {
+        let key = b.work.nav.key
+        let value = b.field.body.trim()
+        if key == "plot_edit_value" && b.choices.len() == 1 {
+            outline_mutable(b)?
+            studio.set(mut b.work.project.plot,b.choices[0],value)
+        } else if key == "outline_add_value" {
+            outline_mutable(b)?
+            if value.is_empty() { fail store.Error { message:"章のタイトルを入力してください" } }
+            let now = std.sys.Clock.wall().ns
+            b.work.project.chapters.push(studio.Chapter { id:store.new_id()?,title:value.clone(),created:now,updated:now })
+            editor_for(mut b,mut l,b.work.project.chapters.len()-1)
+        } else if key == "outline_edit_value" && b.choices.len() == 2 {
+            outline_mutable(b)?
+            let n = outline_find(b.work.project,b.choices[0])
+            if n >= b.work.project.chapters.len() { fail store.Error { message:"対象の章が見つかりません" } }
+            let field = b.choices[1]
+            if field == "タイトル" {
+                if value.is_empty() { fail store.Error { message:"章のタイトルを入力してください" } }
+                b.work.project.chapters[n].title = value.clone()
+            } else { studio.set(mut b.work.project.chapters[n].outline,field,value) }
+            b.work.project.chapters[n].updated = std.sys.Clock.wall().ns
+        } else if key == "outline_split_value" && b.choices.len() == 1 {
+            outline_mutable(b)?
+            let n = outline_find(b.work.project,b.choices[0])
+            if n >= b.work.project.chapters.len() { fail store.Error { message:"対象の章が見つかりません" } }
+            let length = try { std.num.parse_u64(value)? } catch { _ => fail store.Error { message:"分割位置を数字で入力してください" } }
+            let original = b.work.project.chapters[n]
+            let (before,after) = outline_split_body(original.body,length)?
+            let now = std.sys.Clock.wall().ns
+            let next = studio.Chapter {
+                id:store.new_id()?, title:"${original.title}（後半）", status:original.status.clone(),
+                body:move after, outline:original.outline.clone(), created:now, updated:now
+            }
+            b.work.project.chapters[n].body = move before
+            b.work.project.chapters[n].updated = now
+            try { b.work.project.chapters.insert(n+1,move next)? } catch {
+                _ => fail store.Error { message:"章の追加位置が見つかりません" }
+            }
+            editor_for(mut b,mut l,n+1)
+        } else { return false }
+        dismiss(mut b)
+        modified(mut b.work)
+    } else { return false }
+
+    true
+}
+
+priv fn apply_outline(mut b:Book,mut l:app.layout.Layout,run:Run,candidate:studio.ai.Candidate)
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    if run.record.project_id != b.work.project.id { fail store.Error { message:"生成元の作品が開かれていません" } }
+    if run.kind == .Some(.Plot) {
+        if run.record.operation.contains("矛盾分析") { return }
+        if run.selected_key.is_empty() {
+            if run.record.operation.starts_with("部分再生成") {
+                fail store.Error { message:"部分再生成の対象が指定されていません" }
+            }
+            studio.ai.accept(mut b.work.project.plot,candidate)
+        } else {
+            if !studio.ai.keys(.Plot).contains(run.selected_key) {
+                fail store.Error { message:"部分再生成の対象が見つかりません" }
+            }
+            let value = studio.get(candidate.fields,run.selected_key)
+            if value.is_empty() { fail store.Error { message:"部分再生成の対象が候補に含まれていません" } }
+            studio.set(mut b.work.project.plot,run.selected_key,value)
+        }
+    } else if run.kind == .Some(.Outline) {
+        let title = studio.get(candidate.fields,"タイトル")
+        if title.is_empty() || title == "なし" { fail store.Error { message:"生成した章のタイトルがありません" } }
+        let new_chapter = run.record.operation == "章構成を生成"
+        if !new_chapter && run.record.operation != "章構成を再生成" && run.record.operation != "章構成を詳細化" {
+            fail store.Error { message:"不明な章構成の生成操作です" }
+        }
+        let now = std.sys.Clock.wall().ns
+        let n = if new_chapter {
+            if !run.record.chapter_id.is_empty() { fail store.Error { message:"新規章の生成対象に既存の章IDが指定されています" } }
+            b.work.project.chapters.push(studio.Chapter { id:store.new_id()?,title:title.clone(),created:now,updated:now })
+            b.work.project.chapters.len()-1
+        } else {
+            let index = outline_find(b.work.project,run.record.chapter_id)
+            if index >= b.work.project.chapters.len() { fail store.Error { message:"生成対象の章が見つかりません" } }
+            index
+        }
+        b.work.project.chapters[n].title = title.clone()
+        for field in candidate.fields {
+            if field.key != "タイトル" { studio.set(mut b.work.project.chapters[n].outline,field.key,field.value) }
+        }
+        b.work.project.chapters[n].updated = now
+        if new_chapter { editor_for(mut b,mut l,n) }
+    } else { fail store.Error { message:"プロット・章構成の生成結果がありません" } }
+    modified(mut b.work)
+}

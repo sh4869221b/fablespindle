@@ -1,0 +1,45 @@
+namespace store
+
+pub fn draft(s: ProjectStore, p: studio.Project) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let data = std.json.encode(p)
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            let _ = sql.exec("INSERT INTO drafts VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET data=excluded.data",
+                [sql.text(p.id), sql.text(data)])?
+        }
+    } catch {
+        e => fail Error { message: "下書きを記録できませんでした: ${e}" }
+    }
+}
+
+pub fn recovery(s: ProjectStore, id: str) -> Option<studio.Project> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            let row = sql.scalar_opt<str>("SELECT data FROM drafts WHERE project_id=?", [sql.text(id)])?
+            match row {
+                .Some(data) => {
+                    let p = std.json.decode<studio.Project>(data)?
+                    if p.id != id { fail Error { message: "下書きの作品IDが一致しません。" } }
+                    .Some(p)
+                },
+                .None => .None
+            }
+        }
+    } catch {
+        Error { message } => fail Error { message: message },
+        std.json.Bad { at, .. } => fail Error { message: "下書きデータが不正です: ${at}" },
+        e => fail Error { message: "下書きを読み込めませんでした: ${e}" }
+    }
+}
+
+pub fn discard_draft(s: ProjectStore, id: str) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            let _ = sql.exec("DELETE FROM drafts WHERE project_id=?", [sql.text(id)])?
+        }
+    } catch {
+        e => fail Error { message: "下書きを破棄できませんでした: ${e}" }
+    }
+}

@@ -1,0 +1,242 @@
+namespace app
+
+priv fn english(p: studio.Settings) -> bool { p.language == "English" }
+
+priv fn pref_text(p: studio.Settings, ja: str, en: str) -> str {
+    if english(p) { en.clone() } else { ja.clone() }
+}
+
+priv fn preference_option(mut f: app.ui.Frame, action: str, label: str, selected: bool, x: f64, y: f64, w: f64, index: u64) {
+    let item = card_item(.Button,label,"",action,index)
+    item.selected = selected
+    app.ui.put(mut f,.Center,app.ui.rect(x,y,w,36.0),move item)
+}
+
+priv fn preference_toggle(mut f: app.ui.Frame, p: studio.Settings, mut y: f64, label: str, action: str, enabled: bool) {
+    let value = if enabled { pref_text(p,"有効","On") } else { pref_text(p,"無効","Off") }
+    let item = card_item(.Item,label,value,action,0)
+    item.selected = enabled
+    row(mut f,.Center,mut y,56.0,move item)
+}
+
+priv fn settings_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
+    let p = s.settings
+    let w = content_width(f,.Center)
+    caption(mut f,.Center,mut y,pref_text(p,"一般","General"))
+    caption(mut f,.Center,mut y,pref_text(p,"言語（主要ナビゲーション）","Language (main navigation)"))
+    let half = (w-8.0)/2.0
+    preference_option(mut f,"prefs-language","日本語",!english(p),20.0,y,half,0)
+    preference_option(mut f,"prefs-language","English",english(p),28.0+half,y,half,1)
+    y += 44.0
+    caption(mut f,.Center,mut y,pref_text(p,"テーマ","Theme"))
+    let third = (w-16.0)/3.0
+    preference_option(mut f,"prefs-theme","Dark",p.theme=="Dark",20.0,y,third,0)
+    preference_option(mut f,"prefs-theme","Light",p.theme=="Light",28.0+third,y,third,1)
+    preference_option(mut f,"prefs-theme","System",p.theme=="System",36.0+third*2.0,y,third,2)
+    y += 44.0
+    preference_toggle(mut f,p,mut y,pref_text(p,"自動保存","Auto Save"),"prefs-autosave",p.autosave)
+    preference_toggle(mut f,p,mut y,pref_text(p,"手動保存時のバックアップ","Backup on manual save"),"prefs-backup",p.backup)
+    row(mut f,.Center,mut y,8.0,card_item(.Divider,"","","",0))
+
+    caption(mut f,.Center,mut y,pref_text(p,"エディター","Editor"))
+    entry(mut f,.Center,mut y,pref_text(p,"本文フォント","Manuscript Font"),p.font,"prefs-font",0)
+    entry(mut f,.Center,mut y,pref_text(p,"文字サイズ (14–40 px)","Font Size (14–40 px)"),"${p.size}","prefs-size",0)
+    entry(mut f,.Center,mut y,pref_text(p,"行間 (145–240 %)","Line Height (145–240 %)"),"${p.line_height}","prefs-line-height",0)
+    preference_toggle(mut f,p,mut y,pref_text(p,"行の折り返し","Word Wrap"),"prefs-wrap",p.wrap)
+    row(mut f,.Center,mut y,8.0,card_item(.Divider,"","","",0))
+
+    caption(mut f,.Center,mut y,pref_text(p,"保存先","Storage"))
+    entry(mut f,.Center,mut y,pref_text(p,"新規作品の保存先","New Projects Directory"),p.projects,"prefs-projects",0)
+    entry(mut f,.Center,mut y,pref_text(p,"モデルフォルダー","Model Directory"),p.models,"prefs-models",0)
+    entry(mut f,.Center,mut y,pref_text(p,"キャッシュフォルダー","Cache Directory"),p.cache,"prefs-cache",0)
+
+    heading(mut f,.Right,mut side,pref_text(p,"設定の適用範囲","Settings Scope"))
+    paragraph(mut f,.Right,mut side,pref_text(p,"設定は変更ごとに保存します。テーマ・エディター設定は次の描画から反映されます。","Each change is saved. Theme and editor settings apply on the next redraw."))
+    paragraph(mut f,.Right,mut side,pref_text(p,"System は起動時に取得できるデスクトップの外観を使用します。","System uses the desktop appearance detected at startup."))
+    paragraph(mut f,.Right,mut side,pref_text(p,"English は主要ナビゲーション、共通操作とこの環境設定画面に適用します。作品の内容は変更しません。","English applies to main navigation, common actions and this settings page. Project content is preserved."))
+    caption(mut f,.Right,mut side,pref_text(p,"データベース・設定","Database & Settings"))
+    if !s.root.is_empty() { paragraph(mut f,.Right,mut side,std.path.join(s.root,"app.db")) }
+
+    if !s.directory.is_empty() {
+        caption(mut f,.Right,mut side,pref_text(p,"開いている作品","Open Project"))
+        paragraph(mut f,.Right,mut side,s.directory)
+    }
+    let names = [pref_text(p,"新規作品","New Projects"),pref_text(p,"モデル","Models"),pref_text(p,"キャッシュ","Cache")]
+    let paths = [p.projects.clone(),p.models.clone(),p.cache.clone()]
+    for i in 0..paths.len() {
+        if !paths[i].is_empty() {
+            caption(mut f,.Right,mut side,names[i])
+            paragraph(mut f,.Right,mut side,paths[i])
+        }
+    }
+    paragraph(mut f,.Right,mut side,pref_text(p,"作品の保存先を変更しても既存作品の保存場所は変わりません。モデルフォルダーはファイル選択の初期位置に使います。キャッシュは保存先の設定のみです。","Changing the projects directory preserves existing locations. The models directory is the file selection starting location. Cache currently configures the directory only."))
+}
+
+priv fn pref_number(value: str, minimum: u32, maximum: u32, message: str) -> u32 fails { store.Error } {
+    let n = try { std.num.parse_u32(value)? } catch {
+        _ => fail store.Error { message:message.clone() }
+    }
+    if n < minimum || n > maximum { fail store.Error { message:message.clone() } }
+    n
+}
+
+priv fn directory_value(value: str, p: studio.Settings) -> str fails { store.Error } {
+    if !value.is_empty() && !std.path.is_abs(value) {
+        fail store.Error { message:pref_text(p,"絶対パスを入力してください","Enter an absolute path") }
+    }
+    value.clone()
+}
+
+priv fn settings_action(mut b: Book, disk: app.disk.Bus, cmd: Action) -> bool fails { store.Error } {
+    let applying = cmd.id=="apply" && b.work.nav.key.starts_with("prefs-")
+    if !applying && !cmd.id.starts_with("prefs-") { return false }
+    let p = b.work.settings.clone()
+    if b.work.pending > 0 || b.work.opening {
+        notice(mut b.work,pref_text(p,"保存・読込処理の終了後に変更してください","Wait for the current storage operation"),false)
+        return true
+    }
+    if applying {
+        let value = b.field.body.trim()
+        match b.work.nav.key {
+            "prefs-font" => {
+                if value.is_empty() { fail store.Error { message:pref_text(p,"フォント名を入力してください","Enter a font family") } }
+                p.font = value.clone()
+            },
+            "prefs-size" => { p.size = pref_number(value,14,40,pref_text(p,"文字サイズは14〜40です","Font size must be 14–40"))? },
+            "prefs-line-height" => { p.line_height = pref_number(value,145,240,pref_text(p,"行間は145〜240です","Line height must be 145–240"))? },
+            "prefs-projects" => { p.projects = directory_value(value,p)? },
+            "prefs-models" => { p.models = directory_value(value,p)? },
+            "prefs-cache" => { p.cache = directory_value(value,p)? },
+            _ => { return false }
+        }
+        dismiss(mut b)
+    } else {
+        match cmd.id {
+            "prefs-language" => {
+                if cmd.index > 1 { return true }
+                p.language = if cmd.index == 0 { "日本語" } else { "English" }
+            },
+            "prefs-theme" => {
+                if cmd.index > 2 { return true }
+                p.theme = ["Dark","Light","System"][cmd.index].clone()
+            },
+            "prefs-autosave" => { p.autosave = !p.autosave },
+            "prefs-backup" => { p.backup = !p.backup },
+            "prefs-wrap" => { p.wrap = !p.wrap },
+            "prefs-font" => { input(mut b,pref_text(p,"本文フォント","Manuscript Font"),cmd.id,0,p.font); return true },
+            "prefs-size" => { input(mut b,pref_text(p,"文字サイズ (14–40 px)","Font Size (14–40 px)"),cmd.id,0,"${p.size}"); return true },
+            "prefs-line-height" => { input(mut b,pref_text(p,"行間 (145–240 %)","Line Height (145–240 %)"),cmd.id,0,"${p.line_height}"); return true },
+            "prefs-projects" => { input(mut b,pref_text(p,"新規作品の保存先","New Projects Directory"),cmd.id,0,p.projects); return true },
+            "prefs-models" => { input(mut b,pref_text(p,"モデルフォルダー","Model Directory"),cmd.id,0,p.models); return true },
+            "prefs-cache" => { input(mut b,pref_text(p,"キャッシュフォルダー","Cache Directory"),cmd.id,0,p.cache); return true },
+            _ => { return false }
+        }
+    }
+    send_disk(mut b.work,disk,.Settings(move p))
+    true
+}
+
+priv fn english_page(page: Page) -> str {
+    match page {
+        .Library => "Library", .Project => "Project", .Idea => "Ideas",
+        .Bible => "World Bible", .Characters => "Characters", .Locations => "Locations",
+        .Plot => "Plot", .Outline => "Outline", .Manuscript => "Manuscript",
+        .History => "Generation History", .Summary => "Chapter Summary & Story",
+        .Export => "Export", .Batch => "Batch", .Jobs => "Jobs", .Models => "Models",
+        .Settings => "Settings", .Map => "Mind Map", .Timeline => "Timeline",
+        .Analyze => "Analysis", .Review => "Review"
+    }
+}
+
+priv fn translate(mut f: app.ui.Frame, prefs: studio.Settings) {
+    if !english(prefs) { return }
+    let list = pages()
+    for i in 0..f.items.len() {
+        let item = f.items[i]
+        if item.action == "page" && item.index < list.len() {
+            f.items[i].name = english_page(list[item.index])
+        } else if item.role == .Heading && item.area == .Center && item.bounds.y == 20.0 {
+            for page in list {
+                if item.name == page_name(page) { f.items[i].name = english_page(page); break }
+            }
+        } else if item.role == .Caption && item.area == .Window && item.bounds.y == 17.0 {
+            for page in list {
+                let name = page_name(page)
+                let suffix = "    /    $name"
+                if item.name == name { f.items[i].name = english_page(page); break }
+                if item.name.ends_with(suffix) {
+                    f.items[i].name = "${item.name[..item.name.len()-suffix.len()]}    /    ${english_page(page)}"
+                    break
+                }
+            }
+        } else if item.role == .Caption && item.area == .Left && item.name == "ワークスペース" && i+1 < f.items.len() {
+            if f.items[i+1].action == "page" && f.items[i+1].index == page_index(.Models) { f.items[i].name = "Workspace" }
+        } else if item.role == .Heading && item.area == .Overlay && item.name == "コマンド" {
+            f.items[i].name = "Commands"
+        } else {
+            match item.action {
+                "navigation" => if item.name == "メニュー" { f.items[i].name = "Menu" },
+                "inspector" => if item.name == "詳細" { f.items[i].name = "Inspector" },
+                "commands" => if item.name == "コマンド   Ctrl K" { f.items[i].name = "Commands   Ctrl K" },
+                "new" => {
+                    if item.name == "新規作品" { f.items[i].name = "New Project" }
+                    else if item.name == "最初の作品を作る" { f.items[i].name = "Create First Project" }
+                },
+                "save" => if item.name == "保存" { f.items[i].name = "Save" },
+                "apply" => if item.name == "決定    Enter" { f.items[i].name = "Apply    Enter" },
+                "dismiss" => if item.name == "戻る    Esc" { f.items[i].name = "Back    Esc" },
+                "confirm" => if item.name == "実行する" { f.items[i].name = "Confirm" },
+                "split" => if item.name == "詳細欄の幅" { f.items[i].name = "Inspector width" },
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn theme_hint(name: str) -> Option<bool> {
+    let t = std.text.lower(name)
+    if t.contains("dark") { return .Some(false) }
+    if t.contains("light") || t == "adwaita" || t == "breeze" { return .Some(true) }
+    .None
+}
+
+priv fn desktop_appearance(path: str, gtk: bool) -> Option<bool> needs { std.sys.Fs } {
+    let contents = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None
+    }
+    let preferred: Option<bool> = .None
+    let theme: Option<bool> = .None
+    for raw in std.text.lines(contents) {
+        let .Ok(pair) = try std.text.split_once(raw,"=") else { continue }
+        let key = pair.before.trim()
+        let value = pair.after.trim()
+        if gtk {
+            if key == "gtk-application-prefer-dark-theme" {
+                if value == "1" || value == "true" { preferred = .Some(false) }
+                else if value == "0" || value == "false" { preferred = .Some(true) }
+            } else if key == "gtk-theme-name" { theme = theme_hint(value) }
+        } else if key == "ColorScheme" { theme = theme_hint(value) }
+    }
+    if preferred is .Some(false) { return .Some(false) }
+    if theme is .Some(light) { return .Some(light) }
+    preferred
+}
+
+priv fn system_light() -> bool needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("GTK_THEME") is .Some(value) {
+        if theme_hint(value) is .Some(light) { return light }
+    }
+    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? ""
+    let root = if std.path.is_abs(config) { config.clone() }
+        else if std.sys.Env.var_non_empty("HOME") is .Some(home) { std.path.join(home,".config") }
+        else { return false }
+    let desktop = std.text.lower(std.sys.Env.var_non_empty("XDG_CURRENT_DESKTOP") ?? "")
+    if desktop.contains("kde") || desktop.contains("plasma") {
+        if desktop_appearance(std.path.join(root,"kdeglobals"),false) is .Some(light) { return light }
+    }
+    for file in ["gtk-4.0/settings.ini","gtk-3.0/settings.ini"] {
+        if desktop_appearance(std.path.join(root,file),true) is .Some(light) { return light }
+    }
+    false
+}

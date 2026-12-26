@@ -1,0 +1,184 @@
+namespace app
+
+priv fn option_value(p:studio.Project, key:str, initial:str) -> str {
+    let value = studio.get(p.meta,key)
+    if !value.is_empty() { return value }
+    let idea = studio.get(p.idea,key)
+    if !idea.is_empty() { idea } else { initial.clone() }
+}
+
+priv fn generation_keys() -> Vec<str> {
+    ["Temperature","Top P","Seed","Max Tokens","目標文字数","文体","視点","人称","追加指示"]
+}
+
+priv fn generation_defaults() -> Vec<str> {
+    ["0.7","0.9","42","768","320","読みやすい小説","主人公の視点","三人称",""]
+}
+
+priv fn generation_value(s:AppState, k:u64) -> str {
+    let key = generation_keys()[k].clone()
+    if k == 4 && s.nav.chapter < s.project.chapters.len() {
+        let count = studio.get(s.project.chapters[s.nav.chapter].outline,key)
+        if !count.is_empty() && count != "なし" { return count }
+    }
+    if k == 4 { return generation_defaults()[k].clone() }
+    option_value(s.project,key,generation_defaults()[k])
+}
+
+priv fn probability(key:str,value:str) -> f32 fails { store.Error } {
+    let v = try { std.num.parse_f32(value)? } catch {
+        std.Malformed { .. } => fail store.Error { message:"$key に数値を指定してください" }
+    }
+    if key == "Top P" && !(v > 0.0 && v <= 1.0) { fail store.Error { message:"Top P は 0 より大きく 1 以下で指定してください" } }
+    if key == "Temperature" && !(v >= 0.0 && v <= 2.0) { fail store.Error { message:"Temperature は 0〜2 の範囲で指定してください" } }
+    v
+}
+
+priv fn sampling(s:AppState, context:u32) -> inference.Options fails { store.Error } {
+    let seed = pref_number(generation_value(s,2),0,std.u32.MAX,"Seed は 0〜4294967295 の整数です")?
+    let max_tokens = pref_number(generation_value(s,3),1,4096,"Max Tokens は 1〜4096 の整数です")?
+    inference.Options {
+        temperature:probability("Temperature",generation_value(s,0))?,
+        top_p:probability("Top P",generation_value(s,1))?,
+        seed, max_tokens, context
+    }
+}
+
+priv fn chapter_instruction(s:AppState) -> str {
+    let c = s.project.chapters[s.nav.chapter]
+    let length = generation_value(s,4)
+    let style = generation_value(s,5)
+    let pov = generation_value(s,6)
+    let person = generation_value(s,7)
+    let direction = generation_value(s,8)
+    "日本語の小説『${s.project.title}』の第${s.nav.chapter+1}章「${c.title}」を書いてください。\n目標は $length 文字。文体は「$style」、視点は「$pov」、人称は「$person」。\n追加指示  $direction\n既出の出来事と設定を守り、説明や見出しを付けず本文だけを出力してください。文末まで書き切ってください。"
+}
+
+priv fn subject(s:AppState,operation:str) -> str {
+    if s.nav.entity >= s.project.entities.len() { return "" }
+    if operation == "詳細化" || operation == "再構成" || operation == "別案を生成" || operation == "複数案を生成" ||
+        operation == "名前を生成" || operation == "背景を生成" || operation == "関係を生成" {
+        s.project.entities[s.nav.entity].id.clone()
+    } else { "" }
+}
+
+priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, multiple:bool, id:str) -> str {
+    let prompt = "作品『${s.project.title}』を対象に「$operation」を行ってください。"
+    if !id.is_empty() {
+        let n = entity_index(s.project,id)
+        if n < s.project.entities.len() {
+            prompt.push("対象は${s.project.entities[n].name}（ID $id）です。")
+        }
+    }
+    if kind == .Relationship {
+        prompt.push("対象から見た関係を ${std.text.join(studio.ai.relations(),"・")} から選び、相手の人物IDだけを参照に含めます。")
+    }
+    if kind == .Outline { prompt.push("目標文字数は章の長さを示す正の整数を半角数字だけで記入してください。") }
+    if operation == "章構成を生成" {
+        prompt.push("次の第${s.project.chapters.len()+1}章の構成です。既存章とは異なる題名と展開を提示してください。")
+    }
+    if kind == .Plot { prompt.push("構成は「${plot_template(s.project)}」。既存の企画・登場人物に沿ってください。") }
+    if operation.contains("矛盾分析") { prompt.push("各構成要素で見つけた矛盾と根拠を記述します。") }
+    if kind is .Summary | .State {
+        prompt.push("本文に明記された事実だけを記録し、推測を補わないでください。")
+        if kind == .State && s.nav.chapter < s.project.chapters.len() {
+            let summary = studio.get(s.project.chapters[s.nav.chapter].summary,"要約")
+            if !summary.is_empty() { prompt.push("\n承認済みの章要約  $summary") }
+        }
+    }
+    prompt.push("\n${studio.ai.instruction(kind,multiple)}\n各値は短い一文にし、該当する参照IDがなければ参照は空の配列にしてください。")
+    prompt
+}
+
+priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str) -> (Run,inference.Options)
+    needs { std.sys.Random,std.sys.Clock } fails { store.Error } {
+    if !has_project(s) { fail store.Error { message:"先に作品を開いてください" } }
+    let .Some(info) = s.model.loaded else { fail store.Error { message:"モデル画面で GGUF をロードしてください" } }
+    let multiple = operation.contains("複数案")
+    let id = if kind is .Some(.Character) | .Some(.Setting) | .Some(.Relationship) { subject(s,operation) } else { "" }
+    let index = s.nav.chapter
+    let has_chapter = index < s.project.chapters.len()
+    if !has_chapter && (kind.is_none() || kind is .Some(.Summary) || kind is .Some(.State)) {
+        fail store.Error { message:"対象の章を選んでください" }
+    }
+    let ctx = std.num.min(8192u32,info.context)
+    let options = if kind.is_none() { sampling(s,ctx)? }
+        else { inference.Options { context:ctx, max_tokens:if multiple { 2048 } else { 1024 }, temperature:0.0 } }
+    let instruction = if kind is .Some(k) {
+        structured_instruction(s,k,operation,multiple,id)
+    } else { chapter_instruction(s) }
+    let target = if operation == "章構成を生成" { s.project.chapters.len() } else { index }
+    let context = try { studio.context.build(s.project,target,operation,instruction,options.context,options.max_tokens)? } catch {
+        studio.context.TooLong { message } => fail store.Error { message }
+    }
+    if info.structured && kind is .Some(k) {
+        let ids = Vec.new<str>()
+        for entity in s.project.entities {
+            if ids.len() == 8 { break }
+            if k == .Relationship && entity.kind != "Character" { continue }
+            if entity.id != id && context.contains("ID=${entity.id}]") { ids.push(entity.id.clone()) }
+        }
+        if k == .Relationship && ids.is_empty() { fail store.Error { message:"関係を作る別の人物を登録してください" } }
+        for chapter in s.project.chapters {
+            if ids.len() == 8 { break }
+            if operation != "関係を生成" && context.contains("ID=${chapter.id}]") { ids.push(chapter.id.clone()) }
+        }
+        options.grammar = studio.ai.grammar(k,multiple,ids)
+    }
+    let params = "backend=${info.backend}  model=${s.loaded_path}  temperature=${options.temperature}  top_p=${options.top_p}  max_tokens=${options.max_tokens}  context=${options.context}  grammar=${!options.grammar.is_empty()}"
+    let chapter_id = if has_chapter && operation != "章構成を生成" { s.project.chapters[index].id.clone() } else { "" }
+    let record = studio.Generation {
+        id:store.new_id()?, project_id:s.project.id.clone(), chapter_id,
+        operation:operation.clone(), model:info.model_name.clone(), quantization:info.quantization.clone(),
+        prompt:instruction, context, parameters:params, seed:options.seed, status:"生成中", created:std.sys.Clock.wall().ns
+    }
+    let prefix = "部分再生成："
+    let selected_key = if operation.starts_with(prefix) { operation[prefix.len()..].clone() } else { "" }
+    (Run { record,kind,multiple,entity_id:id,selected_key }, move options)
+}
+
+priv fn start_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,kind:Option<studio.ai.Kind>,operation:str)
+    needs {std.sys.Random,std.sys.Clock} fails {store.Error} {
+    if app.model.busy(s.model) || s.generation.current.is_some() { fail store.Error { message:"すでに処理中です" } }
+    if s.generation.review.is_some() { fail store.Error { message:"前の候補を確認してください" } }
+    let (run,opts) = prepare_run(s,kind,operation)?
+    let prompt = "${run.record.prompt}\n\n${run.record.context}"
+    if !app.model.submit(models,mut s.model,.Generate { prompt,options:move opts }) {
+        fail store.Error { message:"生成を開始できません" }
+    }
+    record_run(mut s,disk,run.record)
+    s.generation.current = .Some(move run)
+    notice(mut s,"$operation  ·  生成中    Esc で停止",false)
+}
+
+priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project) -> Vec<studio.ai.Candidate> {
+    finish_record(mut run,model)
+    if run.record.status != "生成完了" { return [] }
+    if run.kind is .Some(kind) {
+        let out = try { studio.ai.validate(kind,run.multiple,model.output,p)? } catch {
+            studio.ai.Invalid { message,.. } => { run.record.status = message; return [] }
+        }
+        return out
+    }
+    if std.text.grapheme_count(model.output.trim()) < 4 { run.record.status = "出力が短すぎます" }
+    []
+}
+
+priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
+    let .Some(run) = std.mem.replace(mut b.work.generation.current,.None) else { return }
+    let choices = result_status(mut run,b.work.model,b.work.project)
+    record_run(mut b.work,disk,run.record)
+    if run.record.status == "生成完了" {
+        let operation = run.record.operation.clone()
+        b.work.generation.review = .Some(move run)
+        b.work.generation.proposals = move choices
+        b.work.generation.candidate = 0
+        if b.work.nav.dialog.is_empty() && b.doc.preedit.is_empty() && !b.work.quitting {
+            dialog(mut b,"proposal","$operation  ·  内容の確認","",0)
+        }
+        notice(mut b.work,"候補を生成しました。内容を確認して採用できます",false)
+    } else {
+        let partial = if run.record.output.is_empty() { "" } else { "  ·  部分出力は生成履歴に保存" }
+        notice(mut b.work,"${run.record.status}$partial",!b.work.model.stats.cancelled)
+    }
+}

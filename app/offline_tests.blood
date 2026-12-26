@@ -1,0 +1,139 @@
+namespace app.model
+
+// Drive the actual command and event queues with deterministic fake output.
+pub fn answer(b:Bus,mut engine:inference.Engine,script:str) needs { inference.Native,std.sys.Fs,std.sys.Stdio } fails { inference.Error } {
+    let .Ok(request) = b.requests.try_recv() else { assert false; return }
+    let cmd = match move request {
+        .Generate { prompt,options } => {
+            let opts = move options
+            if !script.is_empty() { opts.fake_text = [script.clone()] }
+            Request.Generate { prompt, options:move opts }
+        },
+        other => move other
+    }
+    let event = execute(b,mut engine,cmd)?
+    assert b.updates.send(move event).is_ok()
+}
+
+namespace app
+
+priv fn idle_disk(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus) needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    let deadline = std.perf.now_ns()+15_000_000_000
+    while b.work.pending != 0 && std.perf.now_ns() < deadline {
+        if !replies(mut b,mut l,disk) { std.tasks.sleep(std.time.millis(1))? }
+    }
+    assert b.work.pending == 0 && !b.work.error
+}
+
+priv fn response(kind:studio.ai.Kind) -> str {
+    let fields = Vec.new<str>()
+    for key in studio.ai.keys(kind) {
+        let value = match key {
+            "名前" => "白井みなと",
+            "タイトル" => "霧の朝",
+            "前提" => "郵便船が島に帰る",
+            "要約" => "配達員が灯台に着く。",
+            "現在地" => "岬の灯台",
+            "目標文字数" => "240",
+            _ => "なし"
+        }
+        fields.push("${std.json.encode(key)}:${std.json.encode(value)}")
+    }
+    fields.push(r#""参照":[]"#)
+    "{${std.text.join(fields,",")}}"
+}
+
+test "offline novel from idea to a reviewed draft, durable reopen and two exports" {
+    provide { std.sys.Host, std.tasks.PoolTasks, inference.Llama, std.Unsafe, std.mem.Arena } {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-novel")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        b.work.enabled = true
+        let l = app.layout.Layout {}
+        scope {
+            let files = fork { app.disk.run(disk,root) }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            let conflict = try std.sys.Fs.with_lock(std.path.join(root,"library.lock"),.ExclusiveNonBlocking) { true }
+            assert conflict.is_err()
+            action(mut b,mut l,models,disk,Action { id:"new" })?
+            app.editor.insert(mut b.field,"島の手紙")
+            action(mut b,mut l,models,disk,Action { id:"apply" })?
+            idle_disk(mut b,mut l,disk)?
+            assert has_project(b.work)
+            go(mut b,.Idea)
+            action(mut b,mut l,models,disk,Action { id:"planning-idea",name:"基本アイデア" })?
+            app.editor.insert(mut b.field,"海辺で手紙を届ける。")
+            action(mut b,mut l,models,disk,Action { id:"apply" })?
+            assert app.model.submit(models,mut b.work.model,.Load { backend:"fake",path:"" })
+            app.model.answer(models,mut engine,"")?
+            assert tick(mut b,mut l,models,disk)
+            let kinds = [studio.ai.Kind.Character,.Plot,.Outline]
+            let names = ["人物候補を生成","プロットを生成","章構成を生成"]
+            let indices = [1u64,3u64,4u64]
+            for i in 0u64..3u64 {
+                action(mut b,mut l,models,disk,Action { id:"suggest",name:names[i].clone(),index:indices[i] })?
+                app.model.answer(models,mut engine,response(kinds[i]))?
+                assert tick(mut b,mut l,models,disk)
+                assert b.work.nav.dialog == "proposal"
+                action(mut b,mut l,models,disk,Action { id:"accept" })?
+            }
+            assert b.work.project.entities[0].name == "白井みなと"
+            assert studio.get(b.work.project.plot,"前提") == "郵便船が島に帰る"
+            assert b.work.project.chapters[0].title == "霧の朝"
+            go(mut b,.Manuscript)
+            action(mut b,mut l,models,disk,Action { id:"generate" })?
+            action(mut b,mut l,models,disk,Action { id:"stop" })?
+            app.model.answer(models,mut engine,"")?
+            assert tick(mut b,mut l,models,disk)
+            assert b.work.model.stats.cancelled && b.doc.body.is_empty()
+            action(mut b,mut l,models,disk,Action { id:"generate" })?
+            app.model.answer(models,mut engine,"")?
+            assert tick(mut b,mut l,models,disk)
+            assert b.doc.body.is_empty() && b.work.nav.dialog == "proposal"
+            action(mut b,mut l,models,disk,Action { id:"accept" })?
+            assert b.doc.body.contains("冬の港に灯りがともる。")
+            for k in [studio.ai.Kind.Summary,.State] {
+                app.model.answer(models,mut engine,response(k))?
+                assert tick(mut b,mut l,models,disk)
+                assert b.work.project.chapters[0].state.is_empty()
+                action(mut b,mut l,models,disk,Action { id:"accept" })?
+            }
+            assert studio.get(b.work.project.chapters[0].state,"現在地") == "岬の灯台"
+            app.editor.insert(mut b.doc,"\n船が着いた。")
+            edited_chapter(mut b)
+            save(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+            let expected = b.doc.body.clone()
+            let project_id = b.work.project.id.clone()
+            let next = Book { doc:app.editor.new(""),field:app.editor.new("") }
+            next.work.enabled = true
+            send_disk(mut next.work,disk,.Start)
+            idle_disk(mut next,mut l,disk)?
+            action(mut next,mut l,models,disk,Action { id:"open_project",index:0 })?
+            assert !text_target(next)
+            idle_disk(mut next,mut l,disk)?
+            assert next.work.project.id == project_id && next.doc.body == expected
+            assert next.work.history.len() == 7 && next.work.history[3].status == "停止"
+            assert next.work.history[4].status == "採用" && next.work.history[4].tokens > 0
+            assert studio.get(next.work.project.chapters[0].summary,"要約") == "配達員が灯台に着く。"
+            assert studio.get(next.work.project.chapters[0].state,"現在地") == "岬の灯台"
+            go(mut next,.Export)
+            for id in ["txt","markdown"] {
+                action(mut next,mut l,models,disk,Action { id:id.clone() })?
+                idle_disk(mut next,mut l,disk)?
+                let output = std.sys.Fs.read_text(next.work.published)?
+                assert output.contains("霧の朝") && output.contains(expected)
+            }
+        }
+    }
+}

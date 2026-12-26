@@ -1,0 +1,163 @@
+namespace app
+
+@derive(Copy,Eq)
+pub enum Page {
+    Library, Project, Idea, Bible, Characters, Locations, Plot, Outline, Manuscript,
+    History, Summary, Export, Batch, Jobs, Models, Settings, Map, Timeline, Analyze, Review
+}
+
+pub struct NavigationState {
+    pub page: Page = .Library
+    pub entity: u64 = 0
+    pub chapter: u64 = 0
+    pub model: u64 = 0
+    pub preview: u64 = 0
+    pub dialog: str = ""
+    pub title: str = ""
+    pub key: str = ""
+    pub index: u64 = 0
+}
+
+pub struct Action {
+    pub id: str = ""
+    pub name: str = ""
+    pub index: u64 = 0
+}
+
+pub struct AppState {
+    pub enabled: bool = false
+    pub nav: NavigationState = NavigationState {}
+    pub frame: app.ui.Frame = app.ui.Frame {}
+    pub action: Action = Action {}
+    pub settings: studio.Settings = studio.Settings {}
+    pub model: app.model.Manager = app.model.Manager {}
+    pub project: studio.Project = studio.Project { id: "", title: "" }
+    pub library: Vec<studio.Project> = []
+    pub history: Vec<studio.Generation> = []
+    pub generation: GenerationManager = GenerationManager {}
+    pub root: str = ""
+    pub directory: str = ""
+    pub pending: u64 = 0
+    pub opening: bool = false
+    pub dirty: bool = false
+    pub due: u64 = 0
+    pub quitting: bool = false
+    pub loading_path: str = ""
+    pub recovery: Option<studio.Project> = .None
+    pub snapshots: Vec<str> = []
+    pub backup_path: str = ""
+    pub published: str = ""
+    pub backup_prefs: Option<studio.Settings> = .None
+    pub confirm_text: str = ""
+    pub message: str = ""
+    pub error: bool = false
+    pub grid: bool = true
+    pub search: str = ""
+    pub find: str = ""
+    pub recent: bool = true
+    pub filter: str = ""
+    pub loaded_path: str = ""
+    pub system_light: bool = false
+}
+
+pub fn page_name(page: Page) -> str {
+    match page {
+        .Library => "本棚", .Project => "作品情報", .Idea => "アイデア",
+        .Bible => "世界設定", .Characters => "人物", .Locations => "場所",
+        .Plot => "プロット", .Outline => "章構成", .Manuscript => "原稿",
+        .History => "生成履歴", .Summary => "章要約と物語状態", .Export => "書き出し",
+        .Batch => "一括制作", .Jobs => "処理状況", .Models => "モデル",
+        .Settings => "環境設定", .Map => "マインドマップ", .Timeline => "年表",
+        .Analyze => "本文解析", .Review => "作品レビュー"
+    }
+}
+
+priv fn pages() -> Vec<Page> {
+    [.Library,.Project,.Idea,.Bible,.Characters,.Locations,.Plot,.Outline,.Manuscript,
+     .Summary,.History,.Export,.Models,.Settings,.Jobs,.Batch,.Map,.Timeline,.Analyze,.Review]
+}
+
+pub fn page_index(page: Page) -> u64 {
+    let list = pages()
+    for i in 0..list.len() { if list[i] == page { return i } }
+    0
+}
+
+pub fn has_project(s: AppState) -> bool { !s.project.id.is_empty() }
+
+pub fn manuscript(b: Book) -> bool {
+    b.work.nav.page == .Manuscript && b.work.nav.dialog.is_empty() &&
+        b.work.nav.chapter < b.work.project.chapters.len()
+}
+
+pub fn text_target(b: Book) -> bool {
+    if !b.work.enabled { return true }
+    if b.work.opening || b.work.quitting { return false }
+    if b.mode == .Form {
+        let f = b.work.frame
+        return !app.ui.selectable(f,f.focus) || f.items[f.focus].action == "edit"
+    }
+    if !manuscript(b) { return false }
+    let f = b.work.frame
+    f.focus >= f.items.len() || f.items[f.focus].role == .Paper
+}
+
+pub fn light(s: AppState) -> bool {
+    s.settings.theme == "Light" || (s.settings.theme == "System" && s.system_light)
+}
+
+pub fn notice(mut s: AppState, message: str, error: bool) {
+    s.message = message.clone()
+    s.error = error
+}
+
+pub fn queue(mut s: AppState, id: str, index: u64) {
+    s.action = Action { id:id.clone(), index }
+}
+
+pub fn go(mut b: Book, page: Page) {
+    app.editor.cancel(mut b.doc)
+    app.editor.cancel(mut b.field)
+    b.focus_changed = true
+    b.mode = .Body
+    b.work.nav.page = page
+    b.work.nav.dialog = ""
+    b.work.frame.narrow_right = false
+    b.work.frame.narrow_left = false
+    app.ui.reset(mut b.work.frame)
+}
+
+pub fn dismiss(mut b: Book) {
+    b.work.nav.dialog = ""
+    b.work.nav.key = ""
+    b.work.frame.focus = std.u64.MAX
+    b.work.frame.show_focus = false
+    b.focus_changed = true
+    b.mode = .Body
+    b.field = app.editor.new("")
+}
+
+pub fn dialog(mut b: Book, kind: str, title: str, key: str, index: u64) {
+    app.editor.cancel(mut b.doc)
+    b.focus_changed = true
+    b.mode = .Body
+    b.work.nav.dialog = kind.clone()
+    b.work.nav.key = key.clone()
+    b.work.nav.title = title.clone()
+    b.work.nav.index = index
+    b.work.frame.focus = std.u64.MAX
+    app.ui.scroll(mut b.work.frame,.Overlay,-1.0e9)
+}
+
+pub fn input(mut b: Book, title: str, key: str, index: u64, value: str) {
+    dialog(mut b,"edit",title,key,index)
+    b.mode = .Form
+    b.field = app.editor.new(value)
+    app.editor.select_all(mut b.field)
+}
+
+pub fn activate(mut s: AppState, n: u64) {
+    if !app.ui.selectable(s.frame,n) { return }
+    let item = s.frame.items[n]
+    s.action = Action { id:item.action.clone(), index:item.index, name:item.name.clone() }
+}

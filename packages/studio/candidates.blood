@@ -1,0 +1,215 @@
+namespace studio.ai
+
+@derive(Copy, Eq)
+pub enum Kind { Idea, Character, Setting, Relationship, Plot, Outline, Summary, State }
+
+pub fn relations() -> Vec<str> {
+    ["家族","友人","恋愛","敵対","ライバル","上司","部下","師弟","同僚","その他"]
+}
+
+pub fn keys(kind: Kind) -> Vec<str> {
+    match kind {
+        .Idea => ["基本アイデア", "テーマ", "キーワード", "ジャンル", "サブジャンル", "雰囲気", "作者ロール", "想定読者", "文体", "視点", "NG要素", "制約"],
+        .Character => ["名前", "読み", "外見", "性格", "経歴", "所属", "目的", "秘密", "話し方", "能力", "弱点"],
+        .Setting => ["名前", "要約", "説明", "種類", "場所", "歴史", "世界のルール"],
+        .Relationship => ["関係","説明"],
+        .Plot => ["前提", "テーマ", "導入", "発端", "展開", "対立", "転換点", "クライマックス", "解決", "結末", "人物の変化", "サブプロット", "伏線"],
+        .Outline => ["タイトル", "要約", "目的", "人物", "場所", "イベント", "対立", "伏線", "目標文字数"],
+        .Summary => ["要約", "主要イベント", "人物・関係の変化", "新事実", "場所の変化", "判明した秘密", "新規伏線", "回収済み伏線", "未解決の疑問"],
+        .State => ["現在時刻", "現在地", "人物状態", "人物関係", "進行中の対立", "未解決イベント", "重要アイテム", "判明した秘密", "世界状態", "未回収伏線", "回収済み伏線"]
+    }
+}
+
+pub fn grammar(kind: Kind, multiple: bool, ids: [str]) -> str {
+    let rules = if multiple { "root ::= ws \"[\" ws candidate ws \",\" ws candidate ws \"]\" ws\n" } else { "root ::= ws candidate ws\n" }
+    rules.push("candidate ::= \"{\" ws ")
+    for key in keys(kind) {
+        let literal = std.json.encode(std.json.encode(key))
+        rules.push(literal)
+        rules.push(" ws \":\" ws ")
+        if key == "目標文字数" { rules.push("\"\\\"\" [1-9] [0-9]{0,6} \"\\\"\"") }
+        else if key == "関係" {
+            let choices = Vec.new<str>()
+            for role in relations() { choices.push(std.json.encode(std.json.encode(role))) }
+            rules.push("(${std.text.join(choices," | ")})")
+        } else { rules.push("value") }
+        rules.push(" ws \",\" ws ")
+    }
+    rules.push("\"\\\"参照\\\"\" ws \":\" ws refs ws \"}\"\n")
+    // Restrict references to IDs actually supplied with this request. Each
+    // suffix can only name a later item, so a reference cannot be repeated.
+    if ids.is_empty() { rules.push("refs ::= \"[\" ws \"]\"\n") }
+    else if kind == .Relationship {
+        let choices = Vec.new<str>()
+        for id in ids { choices.push(std.json.encode(std.json.encode(id))) }
+        rules.push("refs ::= \"[\" ws (${std.text.join(choices," | ")}) ws \"]\"\n")
+    }
+    else {
+        rules.push("refs ::= \"[\" ws references0? ws \"]\"\n")
+        for i in 0..ids.len() {
+            let literal = std.json.encode(std.json.encode(ids[i]))
+            rules.push("references$i ::= $literal")
+            if i+1 < ids.len() {
+                rules.push(" (ws \",\" ws references${i+1})? | references${i+1}")
+            }
+            rules.push("\n")
+        }
+    }
+    rules.push("value ::= \"\\\"\" ([^\\\"\\\\\\x00-\\x1F] | \"\\\\\" [\\\"\\\\/bfnrt] | \"\\\\u\" [0-9a-fA-F]{4}){1,96} \"\\\"\"\n")
+    rules.push("ws ::= [ \\t\\n\\r]?\n")
+    rules
+}
+
+pub fn instruction(kind: Kind, multiple: bool) -> str {
+    let schema = std.text.join(keys(kind), "、")
+    let shape = if multiple { "異なる候補を2件含むJSON配列" } else { "候補1件のJSONオブジェクト" }
+    "日本語で${shape}を出力してください。必要な項目は${schema}です。各値は文字列とし、説明は20字程度の具体的な短文1つ、その他は簡潔に記述してください。該当しない項目は「なし」としてください。「参照」は入力で提示された人物・設定・章のIDのみを含む文字列配列とし、該当がなければ[]を出力してください。JSON以外の文章は不要です。"
+}
+
+@derive(Copy, Eq, Show)
+pub enum InvalidKind { Empty, Syntax, Schema, Required, Reference, Repetition, TooShort }
+
+@derive(Show)
+pub struct Invalid { pub kind: InvalidKind, pub message: str }
+
+pub struct Candidate {
+    pub fields: Vec<studio.Field>
+    pub refs: Vec<str>
+}
+
+fn primary(kind: Kind) -> str {
+    match kind {
+        .Idea => "基本アイデア",
+        .Character => "名前",
+        .Setting | .Relationship => "説明",
+        .Plot => "前提",
+        .Outline => "要約",
+        .Summary => "要約",
+        .State => ""
+    }
+}
+
+fn characters(value: str) -> u64 {
+    let count: u64 = 0
+    for _ in value.chars() { count += 1 }
+    count
+}
+
+// Detect literal cycles without interpreting legitimate recurring words in prose.
+fn repeats(value: str) -> bool {
+    let bytes = value.len()
+    for width in 1..(bytes / 3 + 1) {
+        if !value.is_char_boundary(width) || bytes % width != 0 { continue }
+        let repeated = true
+        let at = width
+        while at < bytes {
+            if !value.is_char_boundary(at) || !value.is_char_boundary(at + width) || value[at..at + width] != value[..width] {
+                repeated = false
+                break
+            }
+            at += width
+        }
+        if repeated { return true }
+    }
+    false
+}
+
+fn known(project: studio.Project, id: str) -> bool {
+    for entity in project.entities { if entity.id == id { return true } }
+    for chapter in project.chapters { if chapter.id == id { return true } }
+    false
+}
+
+fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project) -> Candidate fails { Invalid } {
+    if !node.is_object() { fail Invalid { kind: .Schema, message: "候補はJSONオブジェクトである必要があります" } }
+    let expected = keys(kind)
+    let fields: Vec<studio.Field> = []
+    let total: u64 = 0
+    let meaningful: u64 = 0
+    for key in expected {
+        let .Some(item) = node.get(key) else { fail Invalid { kind: .Required, message: "必須項目「$key」がありません" } }
+        let .Some(decoded) = item.as_str() else { fail Invalid { kind: .Schema, message: "「$key」は文字列である必要があります" } }
+        let value = decoded.trim()
+        if value.contains("\0") { fail Invalid { kind:.Schema, message:"「$key」に使用できない文字が含まれています" } }
+        if value.is_empty() { fail Invalid { kind: .Required, message: "「$key」が空です" } }
+        let count = characters(value)
+        if key == "目標文字数" {
+            let n = try { std.num.parse_u32(value)? } catch {
+                std.Malformed { .. } | std.Overflow { .. } => fail Invalid { kind:.Schema, message:"章の目標文字数には正の整数が必要です" }
+            }
+            if n == 0 { fail Invalid { kind:.Schema, message:"章の目標文字数には正の整数が必要です" } }
+        }
+        if key == "関係" && !relations().contains(value) {
+            fail Invalid { kind:.Schema, message:"人物関係の種類が不正です" }
+        }
+        if count > 96 { fail Invalid { kind: .Schema, message: "「$key」が96文字を超えています" } }
+        if repeats(value) { fail Invalid { kind: .Repetition, message: "「$key」に反復があります" } }
+        if value != "なし" {
+            total += count
+            meaningful += 1
+        }
+        fields.push(studio.Field { key: key.clone(), value: value.clone() })
+    }
+    let .Some(references) = node.get("参照") else { fail Invalid { kind: .Required, message: "参照がありません" } }
+    if node.len() != expected.len() + 1 || !references.is_array() || references.len() > 8 {
+        fail Invalid { kind: .Schema, message: "候補の項目または参照配列が不正です" }
+    }
+    let refs: Vec<str> = []
+    for i in 0..references.len() {
+        let .Some(reference) = references.at(i) else { fail Invalid { kind: .Schema, message: "参照配列が不正です" } }
+        let .Some(id) = reference.as_str() else { fail Invalid { kind: .Schema, message: "参照IDは文字列である必要があります" } }
+        if id.is_empty() || !known(project, id) { fail Invalid { kind: .Reference, message: "作品内に参照ID「$id」がありません" } }
+        for previous in refs {
+            if previous == id { fail Invalid { kind: .Reference, message: "参照ID「$id」が重複しています" } }
+        }
+        refs.push(move id)
+    }
+    if kind == .Relationship {
+        if refs.len() != 1 { fail Invalid { kind:.Reference, message:"関係を結ぶ人物を1人指定してください" } }
+        let character = for e in project.entities {
+            if e.id == refs[0] && e.kind == "Character" { break true }
+        } else { false }
+        if !character { fail Invalid { kind:.Reference, message:"関係の相手は既存の人物を指定してください" } }
+    }
+    let required = primary(kind)
+    if !required.is_empty() {
+        let value = studio.get(fields, required)
+        if value == "なし" { fail Invalid { kind: .Required, message: "「$required」を記述してください" } }
+    }
+    if total < 4 { fail Invalid { kind: .TooShort, message: "候補の内容が短すぎます" } }
+    if meaningful >= 3 {
+        let first = ""
+        let same = for field in fields {
+            if field.value == "なし" { continue }
+            if first.is_empty() { first = field.value.clone() }
+            else if field.value != first { break false }
+        } else { true }
+        if same { fail Invalid { kind: .Repetition, message: "複数項目に同じ内容が反復されています" } }
+    }
+    Candidate { fields: move fields, refs: move refs }
+}
+
+pub fn validate(kind: Kind, multiple: bool, raw: str, project: studio.Project) -> Vec<Candidate> fails { Invalid } {
+    if raw.trim().is_empty() { fail Invalid { kind: .Empty, message: "出力が空です" } }
+    let doc = try { std.json.Doc.parse_with(raw, std.json.ParseOptions { surrogates: .Reject })? } catch {
+        std.json.Bad { .. } => fail Invalid { kind: .Syntax, message: "JSONの構文が不正です" }
+    }
+    let root = doc.root()
+    if !multiple { return [parse_candidate(kind, root, project)?] }
+    if !root.is_array() || root.len() != 2 { fail Invalid { kind: .Schema, message: "異なる候補2件の配列が必要です" } }
+    let candidates: Vec<Candidate> = []
+    for i in 0..2 {
+        let .Some(node) = root.at(i) else { fail Invalid { kind: .Schema, message: "候補配列が不正です" } }
+        candidates.push(parse_candidate(kind, node, project)?)
+    }
+    let different = for i in 0..candidates[0].fields.len() {
+        if candidates[0].fields[i].value != candidates[1].fields[i].value { break true }
+    } else { false }
+    if !different { fail Invalid { kind: .Repetition, message: "複数の候補が同じ内容です" } }
+    candidates
+}
+
+// The caller invokes this only after the user's confirmation.
+pub fn accept(mut fields: Vec<studio.Field>, candidate: Candidate) {
+    for field in candidate.fields { studio.set(mut fields, field.key, field.value) }
+}

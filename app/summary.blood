@@ -1,0 +1,33 @@
+namespace app
+
+priv fn summary_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    let n = s.nav.chapter
+    if n >= s.project.chapters.len() {
+        paragraph(mut f,.Center,mut y,"章を作成すると、章ごとの要約と物語の変化を確認できます。")
+        row(mut f,.Center,mut y,36.0,card_item(.Primary,"章構成へ","","page",page_index(.Outline)))
+        return
+    }
+    let chapter = s.project.chapters[n]
+    row(mut f,.Center,mut y,40.0,card_item(.Menu,chapter_heading(n,chapter.title),"章を選択","chapters",0))
+    caption(mut f,.Center,mut y,"承認済みの内容を次の章の生成時に参照します")
+    for kind in [studio.ai.Kind.Summary,.State] {
+        let summary = kind == .Summary
+        heading(mut f,.Center,mut y,if summary { "章要約" } else { "物語の現在状態" })
+        let fields = if summary { chapter.summary.view_of() } else { chapter.state.view_of() }
+        if fields.is_empty() { caption(mut f,.Center,mut y,"まだ承認済みの情報がありません") }
+        for field in fields {
+            caption(mut f,.Center,mut y,field.key)
+            paragraph(mut f,.Center,mut y,field.value)
+        }
+    }
+    heading(mut f,.Right,mut side,"章の本文を解析")
+    paragraph(mut f,.Right,mut side,"要約を採用すると、続けて物語の状態を提案します。候補を却下した場合は現在の内容を維持します。")
+    if chapter.body.trim().is_empty() {
+        paragraph(mut f,.Right,mut side,"本文を入力してから解析してください。")
+    } else {
+        row(mut f,.Right,mut side,36.0,card_item(.Primary,"章要約","","suggest",5))
+        row(mut f,.Right,mut side,36.0,card_item(.Button,"物語状態の更新","","suggest",6))
+    }
+    row(mut f,.Right,mut side,36.0,card_item(.Button,"本文を編集","","page",page_index(.Manuscript)))
+    row(mut f,.Right,mut side,36.0,card_item(.Button,"生成履歴を確認","","page",page_index(.History)))
+}

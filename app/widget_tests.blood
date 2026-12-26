@@ -1,0 +1,26 @@
+namespace app.ui
+
+test "keyboard focus, clipping and pointer agree after scrolling and changing panes" {
+    let f = Frame {}
+    begin(mut f,1100.0,600.0,.{ light:false, modal:false })
+    put(mut f,.Left,rect(12.0,8.0,160.0,40.0),Item { role:.Menu, name:"本棚", action:"library" })
+    put(mut f,.Center,rect(12.0,580.0,180.0,40.0),Item { role:.Button, name:"次章", action:"next" })
+    let click = app.layout.Point { x:16.0, y:80.0 }
+    assert at(f,click) == 0
+    cycle(mut f,false)
+    cycle(mut f,false)
+    let r = bounds(f,1)
+    assert f.focus == 1 && r.y+r.h <= 556.0
+    assert at(f,app.layout.Point { x:r.x+3.0,y:r.y+3.0 }) == f.focus
+    cycle(mut f,true)
+    assert f.focus == 0
+    split(mut f,830.0)
+    begin(mut f,1100.0,600.0,.{ light:true, modal:true })
+    assert pane(f,.Right).clip.w == 270.0 && f.light
+    put(mut f,.Left,rect(12.0,8.0,160.0,40.0),Item { role:.Menu, name:"本棚", action:"library" })
+    put(mut f,.Overlay,rect(16.0,16.0,180.0,50.0),Item { role:.Entry, name:"作品名", action:"input" })
+    finish(mut f)
+    assert f.focus == 1 && at(f,click) == std.u64.MAX
+    cycle(mut f,false)
+    assert f.focus == 1
+}

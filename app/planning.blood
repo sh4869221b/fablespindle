@@ -1,0 +1,351 @@
+namespace app
+
+priv fn entity_kinds() -> Vec<str> {
+    ["Character","Location","Organization","Item","Event","Rule","Theme","Concept","Technology","Species","Terminology","Custom"]
+}
+
+priv fn entity_labels() -> Vec<str> {
+    ["人物","場所","組織","アイテム","イベント","世界のルール","テーマ","概念","技術","種族","用語","その他"]
+}
+
+priv fn entity_label(kind: str) -> str {
+    let kinds = entity_kinds()
+    let labels = entity_labels()
+    for i in 0..kinds.len() { if kinds[i] == kind { return labels[i].clone() } }
+    kind.clone()
+}
+
+priv fn visible_entity(page: Page, e: studio.Entity) -> bool {
+    page == .Bible || (page == .Characters && e.kind == "Character") || (page == .Locations && e.kind == "Location")
+}
+
+priv fn entity_fields(kind: str) -> Vec<str> {
+    let keys: Vec<str> = ["要約","説明","タグ","ノート","関連情報","出典"]
+    let specific: Vec<str> = match kind {
+        "Character" => ["読み","別名","愛称","年齢","性別","外見","性格","経歴","職業","所属","目的","欲求","恐怖","秘密","一人称","二人称","話し方","口癖","能力","弱点","所持品","初登場章","登場章","メモ"],
+        "Location" => ["種類","地域","外観","内部","雰囲気","歴史","関連人物","関連組織","関連イベント","関連ルール","登場章","メモ","場所","世界のルール"],
+        "Organization" => ["種類","目的","思想","組織構造","リーダー","メンバー","拠点","同盟","敵対関係","関連イベント","メモ"],
+        "Item" => ["種類","所有者","能力","由来","現在位置","初登場章","関連イベント","重要度"],
+        "Event" => ["日時","順序","場所","人物","組織","原因","結果","関連章"],
+        "Rule" => ["種類","世界のルール","制約","適用範囲"],
+        _ => ["種類","場所","歴史","世界のルール"]
+    }
+    for key in specific { keys.push(key.clone()) }
+    keys
+}
+
+priv fn planning_suggest(mut f: app.ui.Frame,mut side:f64,name:str,index:u64) {
+    row(mut f,.Right,mut side,36.0,card_item(.Button,name,"","suggest",index))
+}
+
+priv fn entity_index(project: studio.Project, id: str) -> u64 {
+    for i in 0..project.entities.len() { if project.entities[i].id == id { return i } }
+    std.u64.MAX
+}
+
+priv fn reverse_relation(relation: str) -> str {
+    if relation == "上司" { return "部下" }
+    if relation == "部下" { return "上司" }
+    relation.clone()
+}
+
+priv fn add_link(mut entities:Vec<studio.Entity>,a:u64,b:u64,relation:str,now:i64) {
+    if a == b || a >= entities.len() || b >= entities.len() { return }
+    let first = entities[a].id.clone()
+    let second = entities[b].id.clone()
+    let back = reverse_relation(relation)
+    let forward_exists = for link in entities[a].links {
+        if link.target == second && link.kind == relation { break true }
+    } else { false }
+    let backward_exists = for link in entities[b].links {
+        if link.target == first && link.kind == back { break true }
+    } else { false }
+    if !forward_exists { entities[a].links.push(studio.Link { target:move second, kind:relation.clone() }) }
+    if !backward_exists { entities[b].links.push(studio.Link { target:move first, kind:move back }) }
+    entities[a].updated = now
+    entities[b].updated = now
+}
+
+priv fn remove_link(mut entities:Vec<studio.Entity>,a:u64,index:u64,now:i64) {
+    if a >= entities.len() || index >= entities[a].links.len() { return }
+    let id = entities[a].id.clone()
+    let link = entities[a].links[index].clone()
+    let reverse = reverse_relation(link.kind)
+    entities[a].links.retain({ l => l.target != link.target || l.kind != link.kind })
+    entities[a].updated = now
+    for entity in mut entities {
+        if entity.id != link.target { continue }
+        entity.links.retain({ l => l.target != id || l.kind != reverse })
+        entity.updated = now
+    }
+}
+
+priv fn planning_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    if s.nav.page == .Idea {
+        for key in studio.ai.keys(.Idea) {
+            entry(mut f,.Center,mut y,key,studio.get(s.project.idea,key),"planning-idea",0)
+        }
+        heading(mut f,.Right,mut side,"アイデアのAI支援")
+        for name in ["アイデアを展開","アイデアを整理","アイデアの別案","アイデアの複数案","テーマ候補を生成"] {
+            planning_suggest(mut f,mut side,name,0)
+        }
+        planning_suggest(mut f,mut side,"世界観候補を生成",2)
+        planning_suggest(mut f,mut side,"人物候補を生成",1)
+        return
+    }
+    let kinds = entity_kinds()
+    let labels = entity_labels()
+    caption(mut f,.Center,mut y,"新規項目")
+    for i in 0..kinds.len() {
+        if s.nav.page == .Bible || (s.nav.page == .Characters && i == 0) || (s.nav.page == .Locations && i == 1) {
+            row(mut f,.Center,mut y,36.0,card_item(.Button,"${labels[i]}を作成","","planning-create",i))
+        }
+    }
+    caption(mut f,.Center,mut y,"登録済み")
+    for i in 0..s.project.entities.len() {
+        let e = s.project.entities[i]
+        if !visible_entity(s.nav.page,e) { continue }
+        let item = card_item(.Item,e.name,entity_label(e.kind),"planning-select",i)
+        item.selected = s.nav.entity == i
+        row(mut f,.Center,mut y,56.0,move item)
+    }
+    heading(mut f,.Right,mut side,"AIで新規生成")
+    for i in 0..kinds.len() {
+        if s.nav.page == .Bible || (s.nav.page == .Characters && i == 0) || (s.nav.page == .Locations && i == 1) {
+            planning_suggest(mut f,mut side,"${labels[i]}を生成",if i == 0 { 1 } else { 2 })
+        }
+    }
+    let i = s.nav.entity
+    if i >= s.project.entities.len() || !visible_entity(s.nav.page,s.project.entities[i]) { return }
+    let e = s.project.entities[i]
+    heading(mut f,.Center,mut y,e.name)
+    entry(mut f,.Center,mut y,"名前",e.name,"planning-entity-name",i)
+    pair(mut f,.Center,mut y,("複製","planning-duplicate"),("削除…","planning-delete"))
+    let keys = entity_fields(e.kind)
+    for key in keys {
+        entry(mut f,.Center,mut y,key,studio.get(e.fields,key),"planning-entity-field",i)
+    }
+    for field in e.fields {
+        if field.key != "名前" && !keys.contains(field.key) {
+            entry(mut f,.Center,mut y,field.key,field.value,"planning-entity-field",i)
+        }
+    }
+    caption(mut f,.Center,mut y,"ID  ${e.id}")
+    caption(mut f,.Center,mut y,"作成日時  ${library_full_date(e.created)}")
+    caption(mut f,.Center,mut y,"更新日時  ${library_full_date(e.updated)}")
+    heading(mut f,.Right,mut side,"選択項目のAI支援")
+    let task = if e.kind == "Character" { 1 } else { 2 }
+    for name in ["詳細化","再構成","別案を生成","複数案を生成","名前を生成"] {
+        planning_suggest(mut f,mut side,name,task)
+    }
+    if e.kind == "Character" {
+        planning_suggest(mut f,mut side,"背景を生成",task)
+        planning_suggest(mut f,mut side,"関係を生成",task)
+    }
+    heading(mut f,.Right,mut side,"関連項目・人物関係")
+    for n in 0..e.links.len() {
+        let link = e.links[n]
+        let target = entity_index(s.project,link.target)
+        let name = if target < s.project.entities.len() { s.project.entities[target].name.clone() } else { link.target.clone() }
+        row(mut f,.Right,mut side,48.0,card_item(.Item,name,link.kind,"planning-follow",target))
+        row(mut f,.Right,mut side,36.0,card_item(.Button,"関係を解除","","planning-unlink",n))
+    }
+    caption(mut f,.Right,mut side,"相互リンクを追加")
+    if e.kind == "Character" { paragraph(mut f,.Right,mut side,std.text.join(studio.ai.relations(),"・")) }
+    for n in 0..s.project.entities.len() {
+        if n == i { continue }
+        let target = s.project.entities[n]
+        row(mut f,.Right,mut side,48.0,card_item(.Item,target.name,entity_label(target.kind),"planning-link",n))
+    }
+}
+
+priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let applying = cmd.id == "apply" && b.work.nav.key.starts_with("planning-")
+    let confirming = cmd.id == "confirm" && b.work.nav.key == "planning-delete"
+    if !applying && !confirming && !cmd.id.starts_with("planning-") { return false }
+    if !has_project(b.work) { return true }
+    let now = std.sys.Clock.wall().ns
+    let selected = b.work.nav.entity
+    let valid = selected < b.work.project.entities.len()
+    if applying {
+        let key = b.work.nav.key.clone()
+        let n = b.work.nav.index
+        let title = b.work.nav.title.clone()
+        let value = b.field.body.trim()
+        match key {
+            "planning-idea" => studio.set(mut b.work.project.idea,title,value),
+            "planning-create" => {
+                let kinds = entity_kinds()
+                if n >= kinds.len() { return true }
+                if value.is_empty() { fail store.Error { message:"名前を入力してください" } }
+                b.work.project.entities.push(studio.Entity { id:store.new_id()?,kind:kinds[n].clone(),name:value.clone(),created:now,updated:now })
+                b.work.nav.entity = b.work.project.entities.len()-1
+            },
+            "planning-entity-name" => {
+                if n >= b.work.project.entities.len() { return true }
+                if value.is_empty() { fail store.Error { message:"名前を入力してください" } }
+                b.work.project.entities[n].name = value.clone()
+                b.work.project.entities[n].updated = now
+            },
+            "planning-entity-field" => {
+                if n >= b.work.project.entities.len() { return true }
+                studio.set(mut b.work.project.entities[n].fields,title,value)
+                b.work.project.entities[n].updated = now
+            },
+            "planning-link" => {
+                if !valid || n >= b.work.project.entities.len() || n == selected { return true }
+                if value.is_empty() { fail store.Error { message:"関係を入力してください" } }
+                if b.work.project.entities[selected].kind == "Character" && b.work.project.entities[n].kind == "Character" && !studio.ai.relations().contains(value) {
+                    fail store.Error { message:"家族・友人・恋愛・敵対・ライバル・上司・部下・師弟・同僚・その他から入力してください" }
+                }
+                add_link(mut b.work.project.entities,selected,n,value,now)
+            },
+            _ => return false
+        }
+        dismiss(mut b)
+    } else if confirming {
+        let n = b.work.nav.index
+        if n >= b.work.project.entities.len() { return true }
+        let id = b.work.project.entities[n].id.clone()
+        b.work.project.entities.retain({ e => e.id != id })
+        for e in mut b.work.project.entities {
+            let before = e.links.len()
+            e.links.retain({ l => l.target != id })
+            if e.links.len() != before { e.updated = now }
+        }
+        b.work.nav.entity = std.u64.MAX
+        dismiss(mut b)
+    } else {
+        match cmd.id {
+            "planning-idea" => { input(mut b,cmd.name,cmd.id,0,studio.get(b.work.project.idea,cmd.name)); return true },
+            "planning-select" => {
+                if cmd.index < b.work.project.entities.len() { b.work.nav.entity = cmd.index }
+                return true
+            },
+            "planning-create" => {
+                let labels = entity_labels()
+                if cmd.index < labels.len() { input(mut b,"${labels[cmd.index]}の名前",cmd.id,cmd.index,"") }
+                return true
+            },
+            "planning-entity-name" => {
+                if cmd.index < b.work.project.entities.len() { input(mut b,"名前",cmd.id,cmd.index,b.work.project.entities[cmd.index].name) }
+                return true
+            },
+            "planning-entity-field" => {
+                if cmd.index < b.work.project.entities.len() { input(mut b,cmd.name,cmd.id,cmd.index,studio.get(b.work.project.entities[cmd.index].fields,cmd.name)) }
+                return true
+            },
+            "planning-delete" => {
+                if valid {
+                    dialog(mut b,"confirm","項目の削除",cmd.id,selected)
+                    b.work.confirm_text = "${b.work.project.entities[selected].name} と関連リンクを削除しますか？"
+                }
+                return true
+            },
+            "planning-duplicate" => {
+                if !valid { return true }
+                let copy = b.work.project.entities[selected].clone()
+                copy.id = store.new_id()?
+                copy.name.push("（複製）")
+                copy.created = now
+                copy.updated = now
+                let links = std.mem.replace(mut copy.links,Vec.new<studio.Link>())
+                b.work.project.entities.push(move copy)
+                let index = b.work.project.entities.len()-1
+                for link in links {
+                    let target = entity_index(b.work.project,link.target)
+                    add_link(mut b.work.project.entities,index,target,link.kind,now)
+                }
+                b.work.nav.entity = index
+            },
+            "planning-link" => {
+                if !valid || cmd.index >= b.work.project.entities.len() || cmd.index == selected { return true }
+                let target = b.work.project.entities[cmd.index]
+                let both = b.work.project.entities[selected].kind == "Character" && target.kind == "Character"
+                let title = if both { "関係  家族・友人・恋愛・敵対・ライバル・上司・部下・師弟・同僚・その他" } else { "${target.name}との関係" }
+                input(mut b,title,cmd.id,cmd.index,if both { "友人" } else { "関連" })
+                return true
+            },
+            "planning-follow" => {
+                if cmd.index < b.work.project.entities.len() {
+                    go(mut b,.Bible)
+                    b.work.nav.entity = cmd.index
+                }
+                return true
+            },
+            "planning-unlink" => { if !valid { return true }; remove_link(mut b.work.project.entities,selected,cmd.index,now) },
+            _ => return false
+        }
+    }
+    modified(mut b.work)
+    true
+}
+
+priv fn apply_planning(mut s:AppState,kind:studio.ai.Kind,operation:str,entity_id:str,candidate:studio.ai.Candidate) needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    if kind == .Idea {
+        if operation == "テーマ候補を生成" {
+            let theme = studio.get(candidate.fields,"テーマ")
+            if theme.is_empty() || theme == "なし" { fail store.Error { message:"テーマ候補がありません" } }
+            studio.set(mut s.project.idea,"テーマ",theme)
+        } else { studio.ai.accept(mut s.project.idea,candidate) }
+        modified(mut s)
+        return
+    }
+    let n = entity_index(s.project,entity_id)
+    if kind == .Relationship {
+        if candidate.refs.len() != 1 { fail store.Error { message:"関係の相手が特定できません" } }
+        let target = entity_index(s.project,candidate.refs[0])
+        if n == target || n >= s.project.entities.len() || target >= s.project.entities.len() ||
+            s.project.entities[n].kind != "Character" || s.project.entities[target].kind != "Character" {
+            fail store.Error { message:"生成対象の人物を確認できません" }
+        }
+        add_link(mut s.project.entities,n,target,studio.get(candidate.fields,"関係"),std.sys.Clock.wall().ns)
+        modified(mut s)
+        return
+    }
+    if !(kind is .Character | .Setting) { fail store.Error { message:"設定の生成用途が不正です" } }
+    let kinds = entity_kinds()
+    let labels = entity_labels()
+    let creation_kind = if kind == .Character { "Character" } else {
+        for i in 1..kinds.len() {
+            if operation == "${labels[i]}を生成" { break kinds[i].clone() }
+        } else { "Custom" }
+    }
+    let creating = operation == "${entity_label(creation_kind)}を生成" || operation == "人物候補を生成" || operation == "世界観候補を生成"
+    if !creating && n >= s.project.entities.len() { fail store.Error { message:"対象の設定がありません" } }
+    let name = studio.get(candidate.fields,"名前")
+    if (creating || operation == "名前を生成") && (name.is_empty() || name == "なし") {
+        fail store.Error { message:"設定の名前がありません" }
+    }
+    let now = std.sys.Clock.wall().ns
+    if creating {
+        s.project.entities.push(studio.Entity { id:store.new_id()?,kind:creation_kind,name:name.clone(),created:now,updated:now })
+    }
+    let index = if creating { s.project.entities.len()-1 } else { n }
+    let rename_only = operation == "名前を生成"
+    let background_only = operation == "背景を生成"
+    if (creating || !background_only) && !name.is_empty() && name != "なし" {
+        s.project.entities[index].name = name.clone()
+    }
+    for field in candidate.fields {
+        if rename_only || field.key == "名前" || field.value == "なし" { continue }
+        if background_only && field.key != "経歴" { continue }
+        studio.set(mut s.project.entities[index].fields,field.key,field.value)
+    }
+    if !rename_only && !background_only {
+        let chapters: Vec<str> = []
+        for id in candidate.refs {
+            let target = entity_index(s.project,id)
+            if target < s.project.entities.len() {
+                let rel = if s.project.entities[index].kind == "Character" && s.project.entities[target].kind == "Character" { "その他" } else { "関連" }
+                add_link(mut s.project.entities,index,target,rel,now)
+            } else {
+                for chapter in s.project.chapters { if chapter.id == id { chapters.push(id.clone()); break } }
+            }
+        }
+        if !chapters.is_empty() { studio.set(mut s.project.entities[index].fields,"登場章",std.text.join(chapters,"、")) }
+    }
+    s.project.entities[index].updated = now
+    s.nav.entity = index
+    modified(mut s)
+}

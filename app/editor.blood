@@ -6,6 +6,7 @@ pub struct Editor {
     pub anchor: u64 = 0
     pub preedit: str = ""
     pub preedit_cursor: u64 = 0
+    pub edits: u64 = 0
     priv original_selection: Option<(u64, u64)> = .None
     priv past: Vec<Change> = []
     priv future: Vec<Change> = []
@@ -157,6 +158,7 @@ priv fn splice(mut body: str, lo: u64, hi: u64, text: str) {
 
 priv fn replace(mut e: Editor, lo: u64, hi: u64, text: str) {
     if e.body[lo..hi] != text {
+        e.edits += 1
         e.past.push(Change {
             at: lo, removed: e.body[lo..hi].clone(), added: text.clone(),
             cursor: e.cursor, anchor: e.anchor
@@ -177,6 +179,7 @@ pub fn resume_conversion(mut e: Editor) {
         return
     }
     splice(mut e.body,prev.at,prev.at,prev.removed)
+    e.edits += 1
     e.original_selection = .Some((prev.cursor,prev.anchor))
     e.anchor = prev.at
     e.cursor = prev.at + prev.removed.len()
@@ -214,6 +217,7 @@ pub fn undo(mut e: Editor) {
     }
     let .Some(edit) = e.past.try_pop() else { return }
     splice(mut e.body, edit.at, edit.at + edit.added.len(), edit.removed)
+    e.edits += 1
     e.cursor = edit.cursor
     e.anchor = edit.anchor
     e.future.push(move edit)
@@ -223,6 +227,7 @@ pub fn redo(mut e: Editor) {
     cancel(mut e)
     let .Some(edit) = e.future.try_pop() else { return }
     splice(mut e.body, edit.at, edit.at + edit.removed.len(), edit.added)
+    e.edits += 1
     e.cursor = edit.at + edit.added.len()
     e.anchor = e.cursor
     e.past.push(move edit)

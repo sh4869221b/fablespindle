@@ -1,7 +1,7 @@
 namespace inference
 
 @derive(Show)
-struct ProbeError { message: str }
+struct ProbeError { message: str, kind: ErrorKind = .Generation }
 
 // llama_model_load_from_file calls this static function synchronously with no borrowed state.
 @c_fn("fablespindle_progress")
@@ -12,10 +12,10 @@ fn progress(value: f32, _data: u64) -> bool {
     true
 }
 
-fn backend(name: str) -> Device needs { Llama, std.sys.Stdio } fails { ProbeError, std.Malformed } {
-    // Load just one GPU plugin. ggml also needs a CPU backend for host tensors.
-    // GGML checks the CPU feature set before accepting a specialized plugin.
-    let optimized = if std.cpu.has_avx512_vnni() {
+fn backend(name: str, report: bool) -> Device needs { Llama, std.sys.Stdio } fails { ProbeError, std.Malformed } {
+    // ggml keeps a process-wide registry. Reuse it when changing or reloading models.
+    let existing = Llama.registry(c"CPU")
+    let optimized = if existing.is_some() { existing } else if std.cpu.has_avx512_vnni() {
         Llama.load_backend(c"/usr/lib/ggml/libggml-cpu-zen4.so")
     } else { Option<Registry>.None }
     let engine = if optimized.is_some() { optimized } else {
@@ -26,8 +26,14 @@ fn backend(name: str) -> Device needs { Llama, std.sys.Stdio } fails { ProbeErro
     }
     let reg: Option<Registry> = match name {
         "cpu" => .Some(cpu),
-        "hip" => Llama.load_backend(c"/usr/lib/ggml/libggml-hip.so"),
-        "vulkan" => Llama.load_backend(c"/usr/lib/ggml/libggml-vulkan.so"),
+        "hip" => {
+            let loaded = Llama.registry(c"ROCm")
+            if loaded.is_some() { loaded } else { Llama.load_backend(c"/usr/lib/ggml/libggml-hip.so") }
+        },
+        "vulkan" => {
+            let loaded = Llama.registry(c"Vulkan")
+            if loaded.is_some() { loaded } else { Llama.load_backend(c"/usr/lib/ggml/libggml-vulkan.so") }
+        },
         _ => fail ProbeError { message: "cpu / hip / vulkan を指定してください" },
     }
     let .Some(selected) = reg else { fail ProbeError { message: "$name を読み込めません" } }
@@ -36,7 +42,7 @@ fn backend(name: str) -> Device needs { Llama, std.sys.Stdio } fails { ProbeErro
     if Llama.device_type(dev) != (if name == "cpu" { 0 } else { 1 }) {
         fail ProbeError { message: "$name のデバイス種別が一致しません" }
     }
-    std.sys.Stdio.eprintln("backend=${Llama.registry_name(selected).to_str()?} device=${Llama.device_name(dev).to_str()?}")
+    if report { std.sys.Stdio.eprintln("backend=${Llama.registry_name(selected).to_str()?} device=${Llama.device_name(dev).to_str()?}") }
     dev
 }
 
@@ -49,19 +55,25 @@ fn check_vram(available: u64, file_size: u64) fails { ProbeError } {
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
-    provide { Llama, std.mem.Arena } {
-        try { run(std.os.args())?; 0 } catch {
-            ProbeError { message } => { std.sys.Stdio.eprintln(message); 1 },
+    provide { Llama, std.mem.Arena, std.Unsafe } {
+        try {
+            let args = std.os.args()
+            if args.len() == 3 && args[2] == "--structured" { structured_probe(args[0],args[1])? }
+            else { run(args)? }
+            0
+        } catch {
+            ProbeError { message, .. } => { std.sys.Stdio.eprintln(message); 1 },
+            Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 },
             _ => ?,
         }
     }
 }
 
 fn run(args: [str]) needs { Llama, std.mem.Arena, std.sys.Stdio, std.sys.Fs } fails { std.Malformed, std.sys.IoError, ProbeError } {
-    if args.len() != 2 { fail ProbeError { message: "inference cpu|hip|vulkan model.gguf" } }
+    if args.len() != 2 { fail ProbeError { message: "inference cpu|hip|vulkan model.gguf [--structured]" } }
     let version = Llama.version().to_str()?
     if version != "1.2.0-dev" { fail ProbeError { message: "未検証の libllama $version" } }
-    let dev = backend(args[0])?
+    let dev = backend(args[0],true)?
     Llama.backend_init()
     defer Llama.backend_free()
     let file_size = std.sys.Fs.stat(std.sys.Fs.resolve(args[1])?)?.len
@@ -82,6 +94,18 @@ fn run(args: [str]) needs { Llama, std.mem.Arena, std.sys.Stdio, std.sys.Fs } fa
         fail ProbeError { message: "モデルを読み込めません" }
     }
     defer Llama.free_model(model)
-    if !generate(model, { n => n == 8 })? { fail ProbeError { message: "取消地点を確認できません" } }
-    let _ = generate(model, { _ => false })?
+    if !probe_generate(model, { n => n == 8 })? { fail ProbeError { message: "取消地点を確認できません" } }
+    let _ = probe_generate(model, { _ => false })?
+}
+
+fn structured_probe(selected: str, path: str) needs { Native, std.sys.Stdio, std.sys.Fs } fails { Error, std.sys.IoError } {
+    if selected != "cpu" && selected != "hip" && selected != "vulkan" { fail Error { kind: .Settings, message: "cpu / hip / vulkan を指定してください" } }
+    let engine = new()
+    defer close(mut engine)
+    load_model(mut engine,selected,path)?
+    let result = generate_structured(mut engine,"冬の港を題材として短い日本語の章題をJSONのtitleに出力してください。", Options {
+        max_tokens: 64,
+        grammar: r#"root ::= "{\"title\":\"" [ぁ-んァ-ヶ一-龯ー]{1,12} "\"}""#
+    })?
+    std.sys.Stdio.write_out("$result\n")?
 }

@@ -30,6 +30,7 @@ pub struct Layout {
     pub side: f64 = 0.0
     pub col: f64 = 10.0
     pub width: f64 = 0.0
+    pub horizontal: f64 = 0.0
     pub font: u32 = 20
     pub cursor: Point = Point { x: 0.0, y: 0.0 }
     pub caret: u64 = 0
@@ -151,6 +152,7 @@ pub fn scroll(mut l: Layout, amount: i64) {
 }
 
 pub fn update(mut l: Layout, doc: app.editor.Editor, w: f64, h: f64) {
+    l.top = 94.0
     l.side = if w > 810.0 { 232.0 } else { 0.0 }
     let margin = if l.side > 0.0 { 76.0 } else { 46.0 }
     l.width = std.num.max(10.0, std.num.min(850.0, w-l.side-2.0*margin))
@@ -158,13 +160,35 @@ pub fn update(mut l: Layout, doc: app.editor.Editor, w: f64, h: f64) {
     l.step = l.font.to_f64()*1.8
     l.col = l.font.to_f64()/2.0
     l.visible = std.num.max(1u64,(std.num.max(0.0,h-l.top-54.0)/l.step).to_u64())
+    compose_rows(mut l,doc,true)
+}
+
+pub fn page(mut l: Layout, doc: app.editor.Editor, r: app.ui.Rect, prefs: studio.Settings) {
+    l.side = r.x
+    l.top = r.y+10.0
+    l.font = prefs.size
+    l.width = std.num.max(10.0,r.w-64.0)
+    l.left = r.x+46.0
+    l.step = l.font.to_f64()*prefs.line_height.to_f64()/100.0
+    l.col = l.font.to_f64()/2.0
+    l.visible = std.num.max(1.0,(r.h-18.0)/l.step).to_u64()
+    compose_rows(mut l,doc,prefs.wrap)
+}
+
+priv fn compose_rows(mut l: Layout, doc: app.editor.Editor, wrapping: bool) {
     l.caret = caret(doc)
     l.text = display(doc)
     l.preedit_start = app.editor.start(doc)
     l.preedit_end = l.preedit_start + doc.preedit.len()
     l.replaced_end = if doc.preedit.is_empty() { l.preedit_start } else { app.editor.end(doc) }
-    l.rows = wrap(l.text,(l.width/l.col).to_u64())
+    l.rows = wrap(l.text,if wrapping { std.num.max(1.0,l.width/l.col).to_u64() } else { std.u64.MAX })
     let idx = row_at(l.rows,l.caret)
+    if wrapping { l.horizontal = 0.0 }
+    else {
+        let x = offset(l,l.rows[idx],l.caret)-l.left
+        l.horizontal = std.num.clamp(l.horizontal,std.num.max(0.0,x-l.width+4.0),x)
+        l.left -= l.horizontal
+    }
     if l.reveal {
         if idx < l.first { l.first = idx }
         if idx >= l.first+l.visible { l.first = idx+1-l.visible }
