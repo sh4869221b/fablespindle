@@ -1,0 +1,92 @@
+namespace app
+
+test "planning edits and links survive duplicate and confirmed deletion" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        b.work.project = studio.Project { id:"test",title:"試験作品" }
+        b.work.nav.page = .Idea
+        assert planning_action(mut b,Action { id:"planning-idea",name:"テーマ" })?
+        b.field.body = "港と記憶"
+        assert planning_action(mut b,Action { id:"apply" })?
+        assert studio.get(b.work.project.idea,"テーマ") == "港と記憶"
+        b.work.nav.page = .Characters
+        assert planning_action(mut b,Action { id:"planning-create",index:0 })?
+        b.field.body = "澪"
+        assert planning_action(mut b,Action { id:"apply" })?
+        assert planning_action(mut b,Action { id:"planning-create",index:0 })?
+        b.field.body = "葵"
+        assert planning_action(mut b,Action { id:"apply" })?
+        assert planning_action(mut b,Action { id:"planning-entity-field",name:"口癖",index:1 })?
+        b.field.body = "また会おう"
+        assert planning_action(mut b,Action { id:"apply" })?
+        assert planning_action(mut b,Action { id:"planning-link",index:0 })?
+        b.field.body = "上司"
+        assert planning_action(mut b,Action { id:"apply" })?
+        assert b.work.project.entities[1].links[0].kind == "上司"
+        assert b.work.project.entities[0].links[0].kind == "部下"
+        assert planning_action(mut b,Action { id:"planning-duplicate" })?
+        assert b.work.project.entities.len() == 3
+        assert studio.get(b.work.project.entities[2].fields,"口癖") == "また会おう"
+        assert b.work.project.entities[0].links.len() == 2
+        assert b.work.project.entities[2].id != b.work.project.entities[1].id
+        assert planning_action(mut b,Action { id:"planning-delete" })?
+        assert b.work.project.entities.len() == 3
+        dismiss(mut b)
+        assert b.work.project.entities.len() == 3
+        assert planning_action(mut b,Action { id:"planning-delete" })?
+        assert planning_action(mut b,Action { id:"confirm" })?
+        assert b.work.project.entities.len() == 2
+        assert b.work.project.entities[0].links.len() == 1
+        assert b.work.dirty
+    }
+}
+
+test "planning view exposes all entity types, character fields and AI actions" {
+    let s = AppState {}
+    s.nav.page = .Bible
+    s.project = studio.Project { id:"test",title:"試験作品",entities:[studio.Entity { id:"person",name:"葵" }] }
+    let f = app.ui.Frame {}
+    app.ui.begin(mut f,1280.0,800.0,.{ light:false, modal:false })
+    let y = 0.0
+    let side = 0.0
+    planning_view(mut f,s,mut y,mut side)
+    let creates: u64 = 0
+    let generated: u64 = 0
+    let fields: Vec<str> = []
+    for item in f.items {
+        if item.action == "planning-create" { creates += 1 }
+        if item.action == "suggest" { generated += 1 }
+        if item.action == "planning-entity-field" { fields.push(item.name.clone()) }
+    }
+    assert creates == 12
+    assert generated >= 19
+    assert fields.contains("タグ") && fields.contains("口癖") && fields.contains("恐怖") && fields.contains("登場章")
+}
+
+test "planning adoption of a character background preserves name and previous settings" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        let s = AppState {}
+        s.project = studio.Project { id:"test",title:"試験作品",entities:[studio.Entity { id:"hero",name:"澪",fields:[studio.Field { key:"外見",value:"銀髪" }] }] }
+        let candidate = studio.ai.Candidate { fields:[studio.Field { key:"名前",value:"葵" },studio.Field { key:"外見",value:"青髪" },studio.Field { key:"経歴",value:"島で育った" }],refs:[] }
+        apply_planning(mut s,.Character,"背景を生成","hero",candidate)?
+        assert s.project.entities.len() == 1
+        assert s.project.entities[0].name == "澪"
+        assert studio.get(s.project.entities[0].fields,"外見") == "銀髪"
+        assert studio.get(s.project.entities[0].fields,"経歴") == "島で育った"
+        apply_planning(mut s,.Character,"人物を生成","hero",candidate)?
+        assert s.project.entities.len() == 2
+        assert s.project.entities[1].name == "葵"
+        assert s.project.entities[1].id != "hero"
+        let location = studio.ai.Candidate { fields:[studio.Field { key:"名前",value:"岬" },studio.Field { key:"説明",value:"灯台のある岬" }],refs:["hero"] }
+        apply_planning(mut s,.Setting,"場所を生成","hero",location)?
+        assert s.project.entities[2].kind == "Location"
+        assert s.project.entities[2].links[0].target == "hero"
+        assert s.project.entities[0].links[0].target == s.project.entities[2].id
+        studio.set(mut s.project.idea,"基本アイデア","海の物語")
+        let idea = studio.ai.Candidate { fields:[studio.Field { key:"基本アイデア",value:"山の物語" },studio.Field { key:"テーマ",value:"友情" }],refs:[] }
+        apply_planning(mut s,.Idea,"テーマ候補を生成","",idea)?
+        assert studio.get(s.project.idea,"基本アイデア") == "海の物語"
+        assert studio.get(s.project.idea,"テーマ") == "友情"
+        assert s.dirty
+    }
+}

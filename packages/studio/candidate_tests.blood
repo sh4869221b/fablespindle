@@ -1,0 +1,96 @@
+namespace studio.ai
+
+fn sample(kind: Kind, text: str, references: str) -> str {
+    let members: Vec<str> = []
+    let encoded = std.json.encode(text)
+    let required = primary(kind)
+    for key in keys(kind) {
+        let name = std.json.encode(key)
+        if key == "目標文字数" { members.push("$name:\"320\"") }
+        else if key == required || key == "現在地" { members.push("$name:$encoded") }
+        else { members.push("$name:\"なし\"") }
+    }
+    members.push("\"参照\":$references")
+    "{${std.text.join(members, ",")}}"
+}
+
+fn rejects(task: Kind, multiple: bool, raw: str, project: studio.Project, expected: InvalidKind) {
+    try {
+        let _ = validate(task, multiple, raw, project)?
+        assert false
+    } catch {
+        Invalid { kind, .. } => assert kind == expected
+    }
+}
+
+test "structured tasks validate their complete schema" {
+    let project = studio.Project {
+        id: "project", title: "試験作品",
+        entities: [studio.Entity { id: "hero", name: "澪" }],
+        chapters: [studio.Chapter { id: "chapter", title: "第一章" }]
+    }
+    let kinds: Vec<Kind> = [.Idea, .Character, .Setting, .Plot, .Outline, .Summary, .State]
+    for kind in kinds {
+        let raw = sample(kind, "雪国の灯台を守る", "[\"hero\",\"chapter\"]")
+        let candidates = validate(kind, false, raw, project)?
+        assert candidates.len() == 1
+        assert candidates[0].fields.len() == keys(kind).len()
+        assert candidates[0].refs.len() == 2
+        assert candidates[0].refs[0] == "hero"
+        assert candidates[0].refs[1] == "chapter"
+        assert grammar(kind, false,[]).contains("ws ::= [ \\t\\n\\r]?")
+        assert instruction(kind, false).contains("参照")
+    }
+}
+
+test "relationship proposals require one known character and a valid role" {
+    let project = studio.Project { id:"p", title:"試験作品", entities:[
+        studio.Entity { id:"hero", name:"澪" },
+        studio.Entity { id:"port", kind:"Location", name:"港" }
+    ] }
+    let raw = r#"{"関係":"上司","説明":"港で同じ仕事をする。","参照":["hero"]}"#
+    let candidates = validate(.Relationship,false,raw,project)?
+    assert candidates[0].refs[0] == "hero"
+    assert studio.get(candidates[0].fields,"関係") == "上司"
+    rejects(.Relationship,false,raw.replace("hero","port"),project,.Reference)
+    rejects(.Relationship,false,raw.replace("上司","場所"),project,.Schema)
+    rejects(.Relationship,false,raw.replace("[\"hero\"]","[]"),project,.Reference)
+}
+
+test "only confirmed candidates modify existing fields" {
+    let project = studio.Project {
+        id: "p", title: "試験作品",
+        idea: [studio.Field { key: "基本アイデア", value: "草稿" }, studio.Field { key: "その他", value: "利用者の記録" }]
+    }
+    let one = sample(.Idea, "雪国の灯台を守る", "[]")
+    let two = sample(.Idea, "山の図書館を探す", "[]")
+    let candidates = validate(.Idea, true, "[$one,$two]", project)?
+    assert studio.get(project.idea, "基本アイデア") == "草稿"
+    // Discarding the first candidate has no effect.
+    accept(mut project.idea, candidates[1])
+    assert studio.get(project.idea, "基本アイデア") == "山の図書館を探す"
+    assert studio.get(project.idea, "その他") == "利用者の記録"
+}
+
+test "invalid structure, content and references remain distinct failures" {
+    let project = studio.Project { id: "p", title: "試験作品" }
+    let valid = sample(.Summary, "雪国の灯台を守る", "[]")
+    rejects(.Summary, false, "  ", project, .Empty)
+    rejects(.Summary, false, "{", project, .Syntax)
+    rejects(.Summary, false, "[]", project, .Schema)
+    rejects(.Summary, false, "{}", project, .Required)
+    rejects(.Summary, false, valid.replace("\"主要イベント\":\"なし\"", "\"主要イベント\":false"), project, .Schema)
+    rejects(.Summary, false, valid.replace("\"主要イベント\":\"なし\",", ""), project, .Required)
+    rejects(.Summary, false, valid.replace("\"主要イベント\":\"なし\"", "\"主要イベント\":\"なし\",\"主要イベント\":\"なし\""), project, .Schema)
+    rejects(.Summary, false, valid.replace("\"主要イベント\":\"なし\"", "\"主要イベント\":\"\""), project, .Required)
+    rejects(.Summary, false, sample(.Summary, "雪国の灯台を守る", "[\"unknown\"]"), project, .Reference)
+    rejects(.Summary, false, sample(.Summary, "雪国の灯台を守る", "[12]"), project, .Schema)
+    rejects(.Summary, false, sample(.Summary, "灯", "[]"), project, .TooShort)
+    rejects(.Summary, false, valid.replace("雪国","雪\\u0000国"), project, .Schema)
+    let outline = sample(.Outline,"灯台へ出発する","[]")
+    rejects(.Outline,false,outline.replace("320","0"),project,.Schema)
+    rejects(.Outline,false,outline.replace("320","三百"),project,.Schema)
+    rejects(.Summary, false, sample(.Summary, "同じ同じ同じ", "[]"), project, .Repetition)
+    rejects(.Summary, true, "[$valid]", project, .Schema)
+    rejects(.Summary, true, "[$valid,$valid]", project, .Repetition)
+}

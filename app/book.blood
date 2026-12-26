@@ -1,13 +1,14 @@
 namespace app
 
 @derive(Copy, Eq)
-pub enum Mode { Body, Search, Open }
+pub enum Mode { Body, Search, Open, Form }
 
 pub struct Chapter {
     pub name: str, pub path: str = "", pub draft: app.editor.Editor, pub loaded: bool
 }
 
 pub struct Book {
+    pub work: AppState = AppState {}
     pub chapters: Vec<Chapter> = []
     pub current: u64 = 0
     pub doc: app.editor.Editor

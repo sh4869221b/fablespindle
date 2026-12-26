@@ -1,0 +1,52 @@
+namespace store
+
+pub fn publish_text(s:ProjectStore,id:str,markdown:bool) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let p = load(s,id)?
+    if p.chapters.is_empty() { fail Error { message:"書き出す章がありません" } }
+    let output = if markdown { "# ${p.title}\n" } else { "${p.title}\n" }
+    for chapter in p.chapters {
+        output.push(if markdown { "\n## " } else { "\n" })
+        output.push(chapter.title)
+        output.push("\n\n")
+        output.push(chapter.body)
+        if !chapter.body.ends_with("\n") { output.push("\n") }
+    }
+    let dir = std.path.join(project_dir(s,id)?,"exports")
+    let ext = if markdown { "md" } else { "txt" }
+    let label = p.title.replace("/","／").replace("\n"," ").replace("\r"," ").trim()
+    let base = if label.is_empty() { "原稿" } else { label[..label.floor_char_boundary(std.num.min(160u64,label.len()))].clone() }
+    try {
+        let path = std.path.join(dir,"$base.$ext")
+        let n = 1u64
+        while std.sys.Fs.exists(path)? {
+            n += 1
+            path = std.path.join(dir,"$base ($n).$ext")
+        }
+        std.sys.write_text(path,output)?
+        path
+    } catch {
+        std.sys.IoError { path,kind } => fail Error { message:"書き出しに失敗しました  $path  $kind" }
+    }
+}
+
+test "publishing reopens saved Japanese chapters in order and never replaces manuscript files" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-export")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let p = studio.Project { id:new_id()?,title:"空/海",chapters:[
+            studio.Chapter { id:"b",title:"朝",body:"鳥が飛ぶ。\n" },
+            studio.Chapter { id:"a",title:"夜",body:"星が光る。" }
+        ] }
+        save(s,p)?
+        let txt = publish_text(s,p.id,false)?
+        let md = publish_text(s,p.id,true)?
+        assert std.sys.Fs.read_text(txt)? == "空/海\n\n朝\n\n鳥が飛ぶ。\n\n夜\n\n星が光る。\n"
+        assert std.sys.Fs.read_text(md)? == "# 空/海\n\n## 朝\n\n鳥が飛ぶ。\n\n## 夜\n\n星が光る。\n"
+        assert publish_text(s,p.id,true)? != md
+        let dir = std.path.join(project_dir(s,p.id)?,"exports")
+        std.sys.Fs.rename(dir,std.path.join(tmp.path(),"moved"))?
+        assert (try publish_text(s,p.id,false)).is_err()
+        assert load(s,p.id)?.chapters[1].body == "星が光る。"
+    }
+}

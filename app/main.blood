@@ -43,7 +43,8 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
             return true
         }
         let ctrl = app.keys.Xkb.active(state,c"Control",8) > 0
-        if ctrl {
+        let composing = if b.mode == .Body { !b.doc.preedit.is_empty() } else { !b.field.preedit.is_empty() }
+        if ctrl && text_target(b) && !composing {
             if key == 99 || key == 120 {
                 let value = if b.mode == .Body { app.editor.selected(b.doc) } else { app.editor.selected(b.field) }
                 app.wire.copy(mut c,w,mut board,app.wire.arg(e,0),value)?
@@ -72,7 +73,8 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
 priv fn redraw(mut c: app.wire.Connection, mut w: app.wire.Window, mut ctl: Controls, b: Book, mut l: app.layout.Layout) needs { app.wire.IO, app.paint.Cairo, std.mem.Arena } fails { std.os.Errno, app.wire.Protocol, std.Malformed } {
     let buf = app.wire.buffer(w)?
     defer app.wire.release(buf)
-    let p = app.paint.draw(buf,w,b,mut l,ctl)?
+    let p = if b.work.enabled { app.paint.workspace(buf,w,b.work.frame,b,mut l,ctl)? }
+        else { app.paint.draw(buf,w,b,mut l,ctl)? }
     let x = std.num.clamp(p.x,0.0,w.width.to_f64()).to_u32()
     let y = std.num.clamp(p.y,0.0,w.height.to_f64()).to_u32()
     if b.mode == .Body { app.ime.update(c,w.input,mut ctl.ime,b.doc,x,y,l.font+6)? }
@@ -83,9 +85,27 @@ priv fn redraw(mut c: app.wire.Connection, mut w: app.wire.Window, mut ctl: Cont
 pub fn main() -> u8 fails { std.os.Errno, std.Malformed, std.NotFound } {
     provide { std.sys.Host, std.os.Libc, app.wire.Unix, app.wire.ClipboardIO, app.keys.Xkb, app.paint.Cairo, app.a11y.Native, std.Unsafe } {
         try {
-            run()?
+            let root = if std.os.args().is_empty() { store.default_root()? } else { "" }
+            let models = app.model.bus()
+            defer app.model.release(move models)
+            let disk = app.disk.bus()
+            defer app.disk.release(move disk)
+            provide { std.tasks.PoolTasks } {
+                scope {
+                    let engine = fork {
+                        provide { inference.Llama, std.mem.Arena } { app.model.run(models) }
+                    }
+                    let files = fork { app.disk.run(disk,root) }
+                    defer std.tasks.Task.join_ok(move engine)
+                    defer std.tasks.Task.join_ok(move files)
+                    defer app.model.shutdown(models)
+                    defer app.disk.shutdown(disk)
+                    run(models,disk)?
+                }
+            }
             0
         } catch {
+            store.Error { message } => { std.sys.Stdio.eprintln(message); 1 },
             app.wire.Protocol { reason } => {
                 std.sys.Stdio.eprintln(reason)
                 1
@@ -95,8 +115,8 @@ pub fn main() -> u8 fails { std.os.Errno, std.Malformed, std.NotFound } {
     }
 }
 
-priv fn run() needs {
-    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc,
+priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, std.sys.Clock, std.sys.Random,
     app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, app.paint.Cairo, app.a11y.Native
 } fails { std.os.Errno, app.wire.Protocol, std.Malformed, std.NotFound } {
     let name = std.os.env("WAYLAND_DISPLAY")?
@@ -112,17 +132,26 @@ priv fn run() needs {
     defer app.wire.close_clipboard(board)
     let a11y = app.a11y.init()
     defer app.a11y.close(move a11y)
-    let b = book(std.os.args())
+    let args = std.os.args()
+    let b = if args.is_empty() { Book { doc:app.editor.new(""), field:app.editor.new("") } } else { book(args) }
+    b.work.enabled = args.is_empty()
+    if b.work.enabled {
+        b.work.system_light = system_light()
+        send_disk(mut b.work,disk,.Start)
+        b.work.opening = true
+    }
     let l = app.layout.Layout {}
     loop {
         let changed = false
         b.focus_changed = false
         let focused = ctl.focus
         let range = selection(b)
-        match app.wire.clipboard_wait(c,mut board,app.a11y.fd(a11y),ctl.repeat.deadline)? {
+        let edits = b.doc.edits
+        let wait_until = deadline(b.work,ctl.repeat.deadline)
+        match app.wire.clipboard_wait(c,mut board,app.a11y.fd(a11y),wait_until)? {
             .Wayland => {
                 let e = app.wire.next(mut c)?
-                if !app.wire.configure(mut c,mut w,e)? { break }
+                if !app.wire.configure(mut c,mut w,e)? { b.work.quitting = true }
                 if e.id == w.seat && e.opcode == 0 {
                     if w.pointer == 0 { ctl.drag = false }
                     if w.keyboard == 0 {
@@ -135,13 +164,17 @@ priv fn run() needs {
                 }
                 app.wire.clipboard_event(mut c,w,mut board,e)?
                 if e.id == w.keyboard {
-                    if !keyboard(mut c,w,mut board,mut ctl,mut b,mut l,e)? { break }
+                    if !keyboard(mut c,w,mut board,mut ctl,mut b,mut l,e)? { b.work.quitting = true }
                     changed = e.opcode == 1 || e.opcode == 2 || (e.opcode == 3 && app.wire.arg(e,3) == 1)
                 } else if e.id == w.pointer {
-                    changed = pointer(c,w,mut ctl,mut b,mut l,e)?
+                    if pointer(c,w,mut ctl,mut b,mut l,e)? {
+                        w.dirty = true
+                        changed = e.opcode != 2 || ctl.drag
+                    }
                 } else if e.id == w.input {
-                    let edited = if b.mode == .Body { app.ime.event(c,mut ctl.ime,mut b.doc,e)? }
-                        else { app.ime.event(c,mut ctl.ime,mut b.field,e)? }
+                    let editable = text_target(b)
+                    let edited = if b.mode == .Body { app.ime.event(c,mut ctl.ime,mut b.doc,e,editable)? }
+                        else { app.ime.event(c,mut ctl.ime,mut b.field,e,editable)? }
                     if edited {
                         l.reveal = true
                         w.dirty = true
@@ -150,7 +183,7 @@ priv fn run() needs {
             },
             .Paste(text) => {
                 if text.contains("\0") { b.notice = "貼り付けできない文字が含まれています" }
-                else if !text.is_empty() {
+                else if !text.is_empty() && text_target(b) {
                     if b.mode == .Body { app.editor.insert(mut b.doc,text) }
                     else { app.editor.insert(mut b.field,text) }
                     l.reveal = true
@@ -161,20 +194,27 @@ priv fn run() needs {
                 b.notice = "UTF-8 のテキストを貼り付けてください"
                 w.dirty = true
             },
-            .Extra => app.a11y.process(mut a11y,ctl.focus && b.mode == .Body,b.doc.cursor,b.doc.body),
+            .Extra => accessible(mut a11y,ctl.focus,b),
             .Repeat => {
-                if !keypress(mut b,mut l,ctl.keyboard,ctl.repeat.code) { break }
-                ctl.repeat.deadline = std.perf.now_ns() + ctl.repeat.period
-                changed = true
+                if ctl.repeat.deadline != 0 && std.perf.now_ns() >= ctl.repeat.deadline {
+                    if !keypress(mut b,mut l,ctl.keyboard,ctl.repeat.code) { b.work.quitting = true }
+                    ctl.repeat.deadline = std.perf.now_ns() + ctl.repeat.period
+                    changed = true
+                }
             }
         }
+        if b.work.enabled {
+            if edits != b.doc.edits { edited_chapter(mut b) }
+            if tick(mut b,mut l,models,disk) { w.dirty = true }
+        }
+        if b.work.quitting && b.work.pending == 0 && b.work.generation.current.is_none() { break }
         // A pipe may deliver the paste several input events after Ctrl+V.
         if b.focus_changed || (focused && !ctl.focus) || selection(b) != range {
             app.wire.cancel_paste(mut board)
         }
         if b.focus_changed {
             app.keys.stop(mut ctl.repeat)
-            app.ime.refocus(c,w.input,mut ctl.ime)?
+            app.ime.refocus(c,w.input,mut ctl.ime,text_target(b))?
         }
         if changed {
             ctl.ime.notify = true
@@ -184,7 +224,8 @@ priv fn run() needs {
             w.dirty = true
         }
         if w.configured && w.dirty && w.frame == 0 {
-            app.a11y.process(mut a11y,ctl.focus && b.mode == .Body,b.doc.cursor,b.doc.body)
+            if b.work.enabled { arrange(mut b,w) }
+            accessible(mut a11y,ctl.focus,b)
             provide { std.mem.Arena } { redraw(mut c,mut w,mut ctl,b,mut l)? }
         }
     }

@@ -1,0 +1,51 @@
+namespace studio
+
+@derive(std.Json)
+pub struct Model {
+    pub path: str
+    pub name: str
+    pub backend: str = "vulkan"
+    pub architecture: str = ""
+    pub quantization: str = ""
+    pub context: u32 = 0
+    pub bytes: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Settings {
+    pub language: str = "日本語"
+    pub theme: str = "Dark"
+    pub autosave: bool = true
+    pub backup: bool = true
+    pub font: str = "Noto Serif CJK JP"
+    pub size: u32 = 19
+    pub line_height: u32 = 180
+    pub wrap: bool = true
+    pub projects: str = ""
+    pub models: str = ""
+    pub cache: str = ""
+    pub registered: Vec<Model> = []
+    pub default_model: str = ""
+}
+
+@derive(std.Json)
+pub struct Generation {
+    pub id: str
+    pub project_id: str
+    pub batch_id: str = ""
+    pub job_id: str = ""
+    pub chapter_id: str = ""
+    pub operation: str
+    pub model: str = ""
+    pub quantization: str = ""
+    pub prompt: str = ""
+    pub context: str = ""
+    pub parameters: str = ""
+    pub seed: u32 = 0
+    pub output: str = ""
+    pub tokens: u32 = 0
+    pub tokens_sec: f64 = 0.0
+    pub duration_us: i64 = 0
+    pub status: str
+    pub created: i64 = 0
+}

@@ -1,0 +1,273 @@
+namespace app
+
+priv fn send_disk(mut s: AppState, disk: app.disk.Bus, move task: app.disk.Request) {
+    if app.disk.submit(disk,move task) { s.pending += 1 }
+    else { notice(mut s,"保存処理が終了しています",true) }
+}
+
+priv fn deadline(s: AppState, repeat: u64) -> u64 {
+    let wake = if s.pending > 0 || app.model.busy(s.model) { std.perf.now_ns()+16_000_000 } else { 0u64 }
+    for d in [repeat,s.due] {
+        if d > 0 && (wake == 0 || d < wake) { wake = d }
+    }
+    wake
+}
+
+priv fn modified(mut s: AppState) needs { std.sys.Clock } {
+    s.dirty = true
+    s.project.updated = std.sys.Clock.wall().ns
+    s.due = std.perf.now_ns()+800_000_000
+    notice(mut s,"未保存の変更",false)
+}
+
+priv fn edited_chapter(mut b: Book) needs { std.sys.Clock } {
+    let n = b.work.nav.chapter
+    if n >= b.work.project.chapters.len() { return }
+    b.work.project.chapters[n].body = b.doc.body.clone()
+    b.work.project.chapters[n].status = "Draft"
+    b.work.project.chapters[n].updated = std.sys.Clock.wall().ns
+    modified(mut b.work)
+}
+
+priv fn save(mut s: AppState, disk: app.disk.Bus) {
+    write_work(mut s,disk,false)
+}
+
+priv fn write_work(mut s: AppState, disk: app.disk.Bus, backup: bool) {
+    if !has_project(s) { return }
+    s.due = 0
+    s.dirty = false
+    let copy = s.project.clone()
+    let existing = !s.directory.is_empty()
+    send_disk(mut s,disk,.Save { project:move copy, existing, backup })
+    notice(mut s,"保存中…",false)
+}
+
+priv fn editor_for(mut b: Book, mut l: app.layout.Layout, n: u64) {
+    b.work.nav.chapter = n
+    b.work.project.current = n
+    b.doc = if n < b.work.project.chapters.len() { app.editor.new(b.work.project.chapters[n].body) }
+        else { app.editor.new("") }
+    b.focus_changed = true
+    l.first = 0
+    l.horizontal = 0.0
+    l.reveal = true
+    b.work.frame.focus = std.u64.MAX
+}
+
+priv fn opened(mut b: Book, mut l: app.layout.Layout, move project: studio.Project) {
+    b.work.project = move project
+    b.work.generation = GenerationManager {}
+    b.work.published = ""
+    if !b.work.history.is_empty() { b.work.generation.history_index = b.work.history.len()-1 }
+    b.work.dirty = false
+    b.work.due = 0
+    b.work.nav = NavigationState {}
+    let n = if b.work.project.current < b.work.project.chapters.len() { b.work.project.current } else { 0u64 }
+    editor_for(mut b,mut l,n)
+    go(mut b,.Project)
+}
+
+priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bool {
+    let any = false
+    loop {
+        let .Some(value) = app.disk.next(disk) else { break }
+        any = true
+        b.work.pending -= 1
+        match move value {
+            .Started { root,prefs,works } => {
+                b.work.root = move root
+                b.work.settings = move prefs
+                b.work.library = move works
+                b.work.opening = false
+                notice(mut b.work,"ローカル  ·  準備完了",false)
+            },
+            .Opened { project,directory,history,recovery,works } => {
+                b.work.directory = move directory
+                b.work.history = move history
+                b.work.library = move works
+                b.work.recovery = move recovery
+                b.work.opening = false
+                opened(mut b,mut l,move project)
+                notice(mut b.work,"作品を開きました",false)
+                if b.work.recovery.is_some() { dialog(mut b,"recovery","未保存の下書きがあります","",0) }
+            },
+            .Saved { id,directory,works } => {
+                b.work.library = move works
+                if b.work.project.id == id {
+                    b.work.directory = move directory
+                    if !b.work.dirty { notice(mut b.work,"保存済み",false) }
+                }
+            },
+            .Removed { id,works } => {
+                b.work.opening = false
+                if b.work.project.id == id {
+                    b.work.project = studio.Project { id:"",title:"" }
+                    b.work.history.clear()
+                    b.work.directory.clear()
+                    editor_for(mut b,mut l,0)
+                }
+                go(mut b,.Library)
+                b.work.library = move works
+                notice(mut b.work,"本棚から削除しました",false)
+            },
+            .Preferences(prefs) => {
+                b.work.settings = move prefs
+                notice(mut b.work,"環境設定を保存しました",false)
+            },
+            .Recorded => {},
+            .Published(path) => {
+                b.work.published = move path
+                notice(mut b.work,"書き出しが完了しました",false)
+            },
+            .Drafted => {
+                if b.work.dirty { notice(mut b.work,"下書きを記録しました  ·  Ctrl S で保存",false) }
+            },
+            .Discarded => notice(mut b.work,"保存済みの作品を使用します",false),
+            .Archived(path) => {
+                b.work.backup_path = move path
+                dialog(mut b,"archive","保存したバックアップ","",0)
+                notice(mut b.work,"バックアップを作成しました",false)
+            },
+            .Snapshots(paths) => {
+                b.work.snapshots = move paths
+                dialog(mut b,"snapshots","作品を復元","",0)
+            },
+            .BackupSettings(prefs) => {
+                b.work.backup_prefs = .Some(move prefs)
+                dialog(mut b,"restore","別の作品として復元","",0)
+            },
+            .Failed { message,saving } => {
+                if b.work.opening { b.focus_changed = true }
+                b.work.opening = false
+                b.work.quitting = false
+                if saving { b.work.dirty = true }
+                notice(mut b.work,message,true)
+            }
+        }
+    }
+    any
+}
+
+priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk: app.disk.Bus, cmd: Action)
+    needs { std.sys.Clock, std.sys.Random, std.sys.Fs } fails { store.Error } {
+    if b.work.nav.dialog == "commands" { dismiss(mut b) }
+    if cmd.id == "search" && b.work.nav.page == .Library {
+        queue(mut b.work,"library_search",0)
+        return
+    }
+    if b.work.opening { return }
+    if b.work.enabled && b.work.root.is_empty() { fail store.Error { message:b.work.message.clone() } }
+    if cmd.id == "history" {
+        b.work.generation.history_index = cmd.index
+        app.ui.scroll(mut b.work.frame,.Right,-1.0e9)
+        if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true }
+        return
+    }
+    if recovery_action(mut b,mut l,disk,cmd) { return }
+    if models_action(mut b,models,disk,cmd)? { return }
+    if settings_action(mut b,disk,cmd)? { return }
+    if library_action(mut b,disk,cmd)? { return }
+    if chapter_action(mut b,mut l,cmd)? { return }
+    if planning_action(mut b,cmd)? { return }
+    if outline_action(mut b,mut l,cmd)? { return }
+    if generation_action(mut b,mut l,models,disk,cmd)? { return }
+    if cmd.id == "txt" || cmd.id == "markdown" {
+        if b.work.pending > 0 || b.work.dirty { fail store.Error { message:"保存が完了してから書き出してください" } }
+        let id = b.work.project.id.clone()
+        send_disk(mut b.work,disk,.Publish { id, markdown:cmd.id == "markdown" })
+        notice(mut b.work,"書き出し中…",false)
+        return
+    }
+    if cmd.id == "open_project" || cmd.id == "duplicate_project" || cmd.id == "delete_project" {
+        if cmd.index >= b.work.library.len() || !safe_switch(mut b.work) { return }
+        let id = b.work.library[cmd.index].id.clone()
+        b.work.opening = true
+        b.focus_changed = true
+        notice(mut b.work,"本棚を更新しています…",false)
+        if cmd.id == "delete_project" {
+            send_disk(mut b.work,disk,.Remove(move id))
+        } else {
+            if cmd.id == "open_project" { send_disk(mut b.work,disk,.Open(move id)) }
+            else { send_disk(mut b.work,disk,.Duplicate(move id)) }
+        }
+        return
+    }
+    if cmd.id == "page" {
+        let list = pages()
+        if cmd.index < list.len() {
+            let target = list[cmd.index]
+            if !has_project(b.work) && !(target is .Library | .Settings | .Models | .Jobs | .Batch) {
+                notice(mut b.work,"先に作品を開いてください",true)
+                return
+            }
+            go(mut b,target)
+        }
+    } else if cmd.id == "library" { go(mut b,.Library) }
+    else if cmd.id == "commands" { dialog(mut b,"commands","コマンド","",0) }
+    else if cmd.id == "dismiss" { dismiss(mut b) }
+    else if cmd.id == "models" { go(mut b,.Models) }
+    else if cmd.id == "settings" { go(mut b,.Settings) }
+    else if cmd.id == "save" {
+        let backup = b.work.settings.backup
+        write_work(mut b.work,disk,backup)
+    }
+    else if cmd.id == "inspector" {
+        b.work.frame.narrow_right = !b.work.frame.narrow_right
+        b.work.frame.narrow_left = false
+    } else if cmd.id == "navigation" {
+        b.work.frame.narrow_left = !b.work.frame.narrow_left
+        b.work.frame.narrow_right = false
+    } else if cmd.id == "stop" { app.model.stop(models,mut b.work.model) }
+    else if cmd.id == "new" {
+        if !safe_switch(mut b.work) { return }
+        input(mut b,"新しい作品のタイトル","new",0,"")
+    } else if cmd.id == "apply" {
+        let value = b.field.body.trim()
+        if b.work.nav.key == "new" {
+            if value.is_empty() { fail store.Error { message:"作品名を入力してください" } }
+            let now = std.sys.Clock.wall().ns
+            let p = studio.Project { id: store.new_id()?, title:value.clone(), created:now, updated:now, opened:now }
+            dismiss(mut b)
+            b.work.history.clear()
+            b.work.directory = ""
+            opened(mut b,mut l,move p)
+            save(mut b.work,disk)
+        }
+    }
+}
+
+priv fn tick(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk: app.disk.Bus) -> bool
+    needs { std.sys.Clock, std.sys.Random, std.sys.Fs } {
+    let changed = replies(mut b,mut l,disk)
+    if b.work.quitting { app.model.stop(models,mut b.work.model) }
+    if app.model.poll(models,mut b.work.model) {
+        changed = true
+        models_update(mut b.work,disk)
+        if b.work.generation.current.is_some() && !app.model.busy(b.work.model) {
+            completed_generation(mut b,disk)
+        }
+        if b.work.model.failure is .Some(error) {
+            let msg = error.message.clone()
+            notice(mut b.work,msg,true)
+        }
+    }
+    while !b.work.action.id.is_empty() {
+        let cmd = std.mem.replace(mut b.work.action,Action {})
+        try { action(mut b,mut l,models,disk,cmd)? } catch {
+            store.Error { message } => notice(mut b.work,message,true)
+        }
+        changed = true
+    }
+    if b.work.dirty && (b.work.quitting || (b.work.due != 0 && std.perf.now_ns() >= b.work.due)) {
+        if b.work.settings.autosave || b.work.directory.is_empty() { save(mut b.work,disk) }
+        else {
+            b.work.due = 0
+            let project = b.work.project.clone()
+            send_disk(mut b.work,disk,.Draft(move project))
+            if b.work.quitting { b.work.dirty = false }
+        }
+        changed = true
+    }
+    changed
+}

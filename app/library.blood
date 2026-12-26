@@ -1,0 +1,268 @@
+namespace app
+
+priv fn library_statuses() -> Vec<str> {
+    ["Idea","Planning","Writing","Review","Completed","Archived","Failed"]
+}
+
+priv fn library_status_name(status: str) -> str {
+    match status {
+        "Idea" => "構想", "Planning" => "企画中", "Writing" => "執筆中",
+        "Review" => "推敲中", "Completed" => "完成", "Archived" => "アーカイブ",
+        "Failed" => "失敗", _ => status.clone()
+    }
+}
+
+priv fn library_meta_keys() -> Vec<str> {
+    ["仮タイトル","説明","ジャンル","サブジャンル","タグ","想定読者",
+     "作者ロール","文体","視点","目標文字数","目標章数","使用モデル"]
+}
+
+priv fn library_fields_match(fields: [studio.Field], query: str) -> bool {
+    for f in fields {
+        if std.text.lower(f.value).contains(query) { return true }
+    }
+    false
+}
+
+priv fn library_matches(p: studio.Project, search: str, filter: str) -> bool {
+    if filter == "favorite" && !p.favorite { return false }
+    if filter.starts_with("status:") && p.status != filter[7..] { return false }
+    if filter.starts_with("genre:") {
+        let q = std.text.lower(filter[6..])
+        if !std.text.lower(studio.get(p.meta,"ジャンル")).contains(q) &&
+            !std.text.lower(studio.get(p.meta,"サブジャンル")).contains(q) { return false }
+    }
+    if filter.starts_with("tag:") &&
+        !std.text.lower(studio.get(p.meta,"タグ")).contains(std.text.lower(filter[4..])) { return false }
+    let query = std.text.lower(search)
+    if query.is_empty() || std.text.lower(p.title).contains(query) ||
+        library_fields_match(p.meta,query) || library_fields_match(p.idea,query) ||
+        library_fields_match(p.plot,query) { return true }
+    for e in p.entities {
+        if std.text.lower(e.name).contains(query) || library_fields_match(e.fields,query) { return true }
+    }
+    for c in p.chapters {
+        if std.text.lower(c.title).contains(query) || library_fields_match(c.outline,query) ||
+            library_fields_match(c.summary,query) || library_fields_match(c.state,query) { return true }
+    }
+    false
+}
+
+priv fn library_order(s: AppState) -> Vec<u64> {
+    let entries: Vec<u64> = []
+    for i in 0..s.library.len() {
+        if library_matches(s.library[i],s.search,s.filter) { entries.push(i) }
+    }
+    entries.sort_by(|a: u64,b: u64| -> std.Ordering {
+        if s.recent && s.library[a].opened != s.library[b].opened {
+            return s.library[b].opened.cmp(s.library[a].opened)
+        }
+        let order = s.library[a].title.cmp(s.library[b].title)
+        if order == .Equal { a.cmp(b) } else { order }
+    })
+    entries
+}
+
+priv fn library_date(ns: i64) -> str {
+    if ns == 0 { return "—" }
+    let value = std.time.format_datetime_utc(std.time.utc(std.time.Timestamp { ns }))
+    value[..10].clone()
+}
+
+priv fn library_chip(mut f: app.ui.Frame, area: app.ui.Region, mut y: f64,
+    name: str, action: str, index: u64, selected: bool) {
+    let item = card_item(.Button,name,"",action,index)
+    item.selected = selected
+    row(mut f,area,mut y,36.0,move item)
+}
+
+priv fn library_preview(mut f: app.ui.Frame, s: AppState, mut side: f64, index: u64) {
+    let p = s.library[index]
+    caption(mut f,.Right,mut side,"選択中の作品")
+    heading(mut f,.Right,mut side,p.title)
+    caption(mut f,.Right,mut side,"${library_status_name(p.status)}  ·  ${p.chapters.len()} 章")
+    paragraph(mut f,.Right,mut side,studio.get(p.meta,"説明"))
+    caption(mut f,.Right,mut side,"最終使用  ${library_date(p.opened)}")
+    caption(mut f,.Right,mut side,"作成  ${library_date(p.created)}  ·  更新  ${library_date(p.updated)}")
+    row(mut f,.Right,mut side,36.0,card_item(.Primary,"作品を開く","","open_project",index))
+    row(mut f,.Right,mut side,36.0,card_item(.Button,"複製する","","library_duplicate",index))
+    row(mut f,.Right,mut side,36.0,card_item(.Button,"作品を削除…","","library_delete",index))
+    if f.width < 900.0 { button(mut f,.Right,mut side,"本棚に戻る","inspector",false) }
+}
+
+priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
+    if s.nav.page == .Library {
+        if s.library.is_empty() {
+            heading(mut f,.Center,mut y,"物語の始まり")
+            paragraph(mut f,.Center,mut y,"新しい作品を作って、アイデアや原稿をここから育てましょう。")
+            button(mut f,.Center,mut y,"最初の作品を作る","new",true)
+            button(mut f,.Center,mut y,"バックアップから復元…","restore_menu",false)
+            caption(mut f,.Right,mut side,"保存先")
+            paragraph(mut f,.Right,mut side,s.root)
+            if f.width < 900.0 { button(mut f,.Right,mut side,"本棚に戻る","inspector",false) }
+            return
+        }
+        entry(mut f,.Center,mut y,"作品を検索",s.search,"library_search",0)
+        pair(mut f,.Center,mut y,(if s.grid { "● グリッド" } else { "グリッド" },"library_grid"),(if s.grid { "リスト" } else { "● リスト" },"library_list"))
+        pair(mut f,.Center,mut y,(if s.recent { "● 最近使用順" } else { "最近使用順" },"library_recent"),(if s.recent { "タイトル順" } else { "● タイトル順" },"library_title"))
+        pair(mut f,.Center,mut y,(if s.filter == "favorite" { "★ お気に入り中" } else { "☆ お気に入り" },"library_favorites"),("絞り込み解除","library_clear"))
+        let status = if s.filter.starts_with("status:") { library_status_name(s.filter[7..].clone()) } else { "すべて" }
+        button(mut f,.Center,mut y,"状態  ·  $status   （切替）","library_status_filter",false)
+        let genre = if s.filter.starts_with("genre:") { s.filter[6..].clone() } else { "" }
+        let tag = if s.filter.starts_with("tag:") { s.filter[4..].clone() } else { "" }
+        pair(mut f,.Center,mut y,(if genre.is_empty() { "ジャンル…" } else { "ジャンル  ·  $genre" },"library_genre"),(if tag.is_empty() { "タグ…" } else { "タグ  ·  $tag" },"library_tag"))
+        let entries = library_order(s)
+        caption(mut f,.Center,mut y,"${entries.len()} 件 / ${s.library.len()} 作品")
+        if entries.is_empty() {
+            paragraph(mut f,.Center,mut y,"条件に合う作品が見つかりません。")
+            button(mut f,.Center,mut y,"検索と絞り込みを解除","library_reset",false)
+        } else {
+            let selected = if entries.contains(s.nav.preview) { s.nav.preview } else { entries[0] }
+            let width = content_width(f,.Center)
+            let columns = if s.grid { std.num.max(1u64,(width/260.0).to_u64()) } else { 1u64 }
+            let card_width = (width-8.0*(columns-1).to_f64())/columns.to_f64()
+            let h = if s.grid { 124.0 } else { 62.0 }
+            for n in 0..entries.len() {
+                let i = entries[n]
+                let p = s.library[i]
+                let title = if p.favorite { "★ ${p.title}" } else { p.title.clone() }
+                let genre = studio.get(p.meta,"ジャンル")
+                let details = if genre.is_empty() { "${library_status_name(p.status)}  ·  ${p.chapters.len()} 章" }
+                    else { "${library_status_name(p.status)}  ·  $genre  ·  ${p.chapters.len()} 章" }
+                let note = if s.grid { "$details\n最終使用  ${library_date(p.opened)}" }
+                    else { "$details  ·  ${library_date(p.opened)}" }
+                let item = card_item(if s.grid { .Card } else { .Item }, title,note,"library_preview",i)
+                item.selected = i == selected
+                app.ui.put(mut f,.Center,app.ui.rect(20.0+(n%columns).to_f64()*(card_width+8.0),y,card_width,h),move item)
+                if n%columns == columns-1 || n+1 == entries.len() { y += h+8.0 }
+            }
+            library_preview(mut f,s,mut side,selected)
+        }
+        button(mut f,.Center,mut y,"バックアップから復元…","restore_menu",false)
+        return
+    }
+    if !has_project(s) { return }
+    let p = s.project
+    entry(mut f,.Center,mut y,"タイトル",p.title,"library_edit_title",0)
+    for i in 0..library_meta_keys().len() {
+        let key = library_meta_keys()[i]
+        entry(mut f,.Center,mut y,key,studio.get(p.meta,key),"library_edit_meta",i)
+    }
+    caption(mut f,.Right,mut side,"制作状態")
+    let statuses = library_statuses()
+    for i in 0..statuses.len() {
+        library_chip(mut f,.Right,mut side,library_status_name(statuses[i]),"library_status",i,p.status==statuses[i])
+    }
+    button(mut f,.Right,mut side,if p.favorite { "★ お気に入りを解除" } else { "☆ お気に入りに登録" },"library_favorite",false)
+    caption(mut f,.Right,mut side,"履歴と保存")
+    button(mut f,.Right,mut side,"スナップショット","snapshot",false)
+    pair(mut f,.Right,mut side,("バックアップ","backup"),("復元…","restore_menu"))
+    caption(mut f,.Center,mut y,"プロジェクト ID")
+    paragraph(mut f,.Center,mut y,p.id)
+    caption(mut f,.Center,mut y,"作成日時  ${library_full_date(p.created)}")
+    caption(mut f,.Center,mut y,"更新日時  ${library_full_date(p.updated)}")
+    caption(mut f,.Center,mut y,"最終使用  ${library_full_date(p.opened)}")
+}
+
+priv fn library_full_date(ns: i64) -> str {
+    if ns == 0 { return "—" }
+    std.time.format_datetime_utc(std.time.utc(std.time.Timestamp { ns }))
+}
+
+priv fn library_action(mut b: Book,disk: app.disk.Bus,cmd: Action) -> bool
+    needs { std.sys.Clock } fails { store.Error } {
+    if cmd.id == "library_grid" { b.work.grid = true }
+    else if cmd.id == "library_list" { b.work.grid = false }
+    else if cmd.id == "library_recent" { b.work.recent = true }
+    else if cmd.id == "library_title" { b.work.recent = false }
+    else if cmd.id == "library_clear" { b.work.filter = "" }
+    else if cmd.id == "library_reset" { b.work.filter = ""; b.work.search = "" }
+    else if cmd.id == "library_favorites" {
+        b.work.filter = if b.work.filter == "favorite" { "" } else { "favorite" }
+    } else if cmd.id == "library_status_filter" {
+        let next = ""
+        let states = library_statuses()
+        if !b.work.filter.starts_with("status:") { next = "status:${states[0]}" }
+        else {
+            for i in 0..states.len()-1 {
+                if b.work.filter[7..] == states[i] { next = "status:${states[i+1]}"; break }
+            }
+        }
+        b.work.filter = next
+    } else if cmd.id == "library_search" {
+        input(mut b,"作品を検索","library_search",0,b.work.search)
+    } else if cmd.id == "library_tag" {
+        let old = if b.work.filter.starts_with("tag:") { b.work.filter[4..].clone() } else { "" }
+        input(mut b,"タグで絞り込む","library_tag",0,old)
+    } else if cmd.id == "library_genre" {
+        let old = if b.work.filter.starts_with("genre:") { b.work.filter[6..].clone() } else { "" }
+        input(mut b,"ジャンルで絞り込む","library_genre",0,old)
+    } else if cmd.id == "library_preview" {
+        if cmd.index < b.work.library.len() {
+            b.work.nav.preview = cmd.index
+            if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true; b.work.frame.narrow_left = false }
+        }
+    } else if cmd.id == "library_duplicate" || cmd.id == "library_delete" {
+        if cmd.index < b.work.library.len() {
+            let p = b.work.library[cmd.index]
+            let deleting = cmd.id == "library_delete"
+            let title = if deleting { "作品を削除しますか？" } else { "作品を複製しますか？" }
+            let key = if deleting { "delete" } else { "duplicate" }
+            let detail = if deleting { "「${p.title}」を本棚から削除します。作品情報と生成履歴は削除され、復旧用に原稿ファイルは残ります。" }
+                else { "「${p.title}」の作品データと原稿を複製します。" }
+            let unsaved = if b.work.dirty && b.work.project.id == p.id { "\nこの作品に未保存の変更があります。" } else { "" }
+            b.work.confirm_text = "$detail$unsaved"
+            b.choices = [p.id.clone()]
+            dialog(mut b,"confirm",title,key,cmd.index)
+        }
+    } else if cmd.id == "confirm" && (b.work.nav.key == "delete" || b.work.nav.key == "duplicate") {
+        let deleting = b.work.nav.key == "delete"
+        let target = if !b.choices.is_empty() { b.choices[0].clone() } else { "" }
+        dismiss(mut b)
+        for i in 0..b.work.library.len() {
+            if b.work.library[i].id == target {
+                queue(mut b.work,if deleting { "delete_project" } else { "duplicate_project" },i)
+                return true
+            }
+        }
+        notice(mut b.work,"選択した作品が見つかりません",true)
+    } else if cmd.id == "library_edit_title" && has_project(b.work) {
+        input(mut b,"タイトル","library_title_edit",0,b.work.project.title)
+    } else if cmd.id == "library_edit_meta" && has_project(b.work) {
+        let keys = library_meta_keys()
+        if cmd.index < keys.len() {
+            let key = keys[cmd.index]
+            input(mut b,key,"library_meta_edit",cmd.index,studio.get(b.work.project.meta,key))
+        }
+    } else if cmd.id == "library_status" && has_project(b.work) {
+        let states = library_statuses()
+        if cmd.index < states.len() && b.work.project.status != states[cmd.index] {
+            b.work.project.status = states[cmd.index].clone()
+            modified(mut b.work)
+            if b.work.settings.autosave { save(mut b.work,disk) }
+        }
+    } else if cmd.id == "library_favorite" && has_project(b.work) {
+        b.work.project.favorite = !b.work.project.favorite
+        modified(mut b.work)
+        if b.work.settings.autosave { save(mut b.work,disk) }
+    } else if cmd.id == "apply" {
+        let value = b.field.body.trim()
+        let key = b.work.nav.key
+        if key == "library_search" { b.work.search = value.clone() }
+        else if key == "library_tag" { b.work.filter = if value.is_empty() { "" } else { "tag:$value" } }
+        else if key == "library_genre" { b.work.filter = if value.is_empty() { "" } else { "genre:$value" } }
+        else if key == "library_title_edit" && has_project(b.work) {
+            if value.is_empty() { fail store.Error { message:"作品名を入力してください" } }
+            b.work.project.title = value.clone()
+            modified(mut b.work)
+        } else if key == "library_meta_edit" && has_project(b.work) {
+            let keys = library_meta_keys()
+            if b.work.nav.index < keys.len() {
+                studio.set(mut b.work.project.meta,keys[b.work.nav.index],value)
+                modified(mut b.work)
+            }
+        } else { return false }
+        dismiss(mut b)
+    } else { return false }
+    true
+}

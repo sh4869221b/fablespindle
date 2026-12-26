@@ -1,0 +1,76 @@
+namespace inference
+
+fn quantization_name(kind: i32) -> str needs { Llama } fails { std.Malformed } {
+    Llama.ftype_name(kind).to_str()?
+}
+
+fn gguf_text(gguf: Gguf, key: std.ffi.CStr) -> str needs { Llama } fails { Error, std.Malformed } {
+    let index = Llama.gguf_find(gguf,key)
+    if index < 0 { return "" }
+    if Llama.gguf_type(gguf,index) != 8 {
+        fail Error { kind: .Corrupt, message: "GGUF メタデータの文字列型が不正です" }
+    }
+    Llama.gguf_str(gguf,index).to_str()?
+}
+
+fn gguf_number(gguf: Gguf, key: std.ffi.CStr) -> Option<u32> needs { Llama } fails { Error } {
+    let index = Llama.gguf_find(gguf,key)
+    if index < 0 { return .None }
+    if Llama.gguf_type(gguf,index) != 4 {
+        fail Error { kind: .Corrupt, message: "GGUF メタデータの整数型が不正です" }
+    }
+    .Some(Llama.gguf_u32(gguf,index))
+}
+
+// Metadata and tensor descriptors are read without allocating or reading model tensors.
+pub fn inspect(path: str) -> Capabilities needs { Native, std.sys.Fs } fails { Error } {
+    try {
+        let file = std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?
+        if file.kind != .File { fail Error { kind: .Model, message: "モデルファイルを選んでください" } }
+        if file.len < 8 { fail Error { kind: .Corrupt, message: "GGUF ヘッダーが途中で切れています" } }
+        let fd = std.sys.Fs.open(path,.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let header = std.sys.Fs.read_exact_at(fd,0,8)?
+        if header[..4] != [71u8,71u8,85u8,70u8] {
+            fail Error { kind: .Unsupported, message: "GGUF 形式のファイルではありません" }
+        }
+        let version = header[4].to_u32() | (header[5].to_u32()<<8) | (header[6].to_u32()<<16) | (header[7].to_u32()<<24)
+        if version == 0 { fail Error { kind: .Corrupt, message: "GGUF バージョンが不正です" } }
+        if version != 2 && version != 3 { fail Error { kind: .Unsupported, message: "未対応の GGUF バージョンです ($version)" } }
+        let .Some(gguf) = Llama.gguf_open(std.ffi.CStr.from_str(path)?,GgufParams {}) else {
+            fail Error { kind: .Corrupt, message: "GGUF のメタデータを読み取れません" }
+        }
+        defer Llama.gguf_free(gguf)
+        let data = Llama.gguf_data_offset(gguf)
+        if data > file.len { fail Error { kind: .Corrupt, message: "GGUF データ領域が不足しています" } }
+        let remaining = file.len-data
+        let count = Llama.gguf_tensor_count(gguf)
+        for index in 0..count.to_u64() {
+            let offset = Llama.gguf_tensor_offset(gguf,index.to_i64())
+            let size = Llama.gguf_tensor_size(gguf,index.to_i64())
+            if offset > remaining || size > remaining-offset {
+                fail Error { kind: .Corrupt, message: "GGUF テンソルデータが途中で切れています" }
+            }
+        }
+        let architecture = gguf_text(gguf,c"general.architecture")?
+        if architecture.is_empty() { fail Error { kind: .Unsupported, message: "GGUF にモデルアーキテクチャがありません" } }
+        let key = std.ffi.CStr.from_str("${architecture}.context_length")?
+        let context = gguf_number(gguf,key)? ?? 0u32
+        if context == 0 { fail Error { kind: .Unsupported, message: "GGUF に言語モデルのコンテキスト長がありません" } }
+        let kind = gguf_number(gguf,c"general.file_type")?
+        let quantization = if kind is .Some(value) {
+            if value > 2147483647u32 { fail Error { kind: .Unsupported, message: "未対応の GGUF 量子化形式です" } }
+            let name = quantization_name(value.to_i32())?
+            if name == "unknown, may not work" { fail Error { kind: .Unsupported, message: "未対応の GGUF 量子化形式です" } }
+            name
+        } else { "" }
+        Capabilities {
+            backend: "", device: "", model_name: gguf_text(gguf,c"general.name")?,
+            architecture, quantization, context
+        }
+    } catch {
+        Error { message, kind } => fail Error { message, kind },
+        std.sys.IoError { .. } => fail Error { kind: .Model, message: "モデルファイルを開けません" },
+        std.Malformed { .. } => fail Error { kind: .Corrupt, message: "GGUF メタデータの UTF-8 が不正です" }
+    }
+}

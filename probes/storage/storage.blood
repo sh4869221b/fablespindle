@@ -148,15 +148,19 @@ test "Japanese substring search uses a bigram index after unicode61 misses a wor
 }
 
 // The native executable provides two separate process modes for the SIGKILL test.
-pub fn main() fails { sql.Error, std.sys.IoError, std.os.Errno } {
+pub fn main() fails { sql.Error, std.sys.IoError, std.os.Errno, store.Error } {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() != 2 {
-            std.sys.Stdio.eprintln("usage: storage crash-write|recover PATH")
+            std.sys.Stdio.eprintln("usage: storage crash-write|recover|project-crash|project-recover PATH")
             fail sql.Error.Usage
         }
         let path = args[1]
-        if args[0] == "crash-write" {
+        if args[0] == "project-crash" {
+            crash_project(path)?
+        } else if args[0] == "project-recover" {
+            recover_project(path)?
+        } else if args[0] == "crash-write" {
             if std.sys.Fs.exists(path)? { fail sql.Error.Usage }
             provide { sql.sqlite.Open(path, .{}) } {
                 sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?

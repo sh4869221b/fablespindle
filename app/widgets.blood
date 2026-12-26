@@ -1,0 +1,190 @@
+namespace app.ui
+
+@derive(Copy,Eq)
+pub enum Region { Window, Left, Center, Right, Overlay }
+
+@derive(Copy,Eq)
+pub enum Role { Button, Primary, Entry, Item, Menu, File, Split, Paper, Heading, Caption, Note, Paragraph, Brand, Card, Warning, Divider }
+
+@derive(Copy)
+pub struct Rect {
+    pub x: f64 = 0.0, pub y: f64 = 0.0, pub w: f64 = 0.0, pub h: f64 = 0.0
+}
+
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    Rect { x, y, w: std.num.max(0.0,w), h: std.num.max(0.0,h) }
+}
+
+pub fn contains(r: Rect, p: app.layout.Point) -> bool {
+    p.x >= r.x && p.x < r.x+r.w && p.y >= r.y && p.y < r.y+r.h
+}
+
+pub struct Item {
+    pub role: Role
+    pub name: str
+    pub value: str = ""
+    pub action: str = ""
+    pub index: u64 = 0
+    pub selected: bool = false
+    pub area: Region = .Center
+    pub bounds: Rect = Rect {}
+}
+
+@derive(Copy)
+pub struct Pane {
+    pub clip: Rect = Rect {}
+    pub scroll: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+pub struct Frame {
+    pub items: Vec<Item> = []
+    pub panes: [Pane;5] = [Pane {};5]
+    pub focus: u64 = std.u64.MAX
+    pub hover: u64 = std.u64.MAX
+    pub modal: bool = false
+    pub resize: bool = false
+    pub inspector: f64 = 300.0
+    pub narrow_right: bool = false
+    pub narrow_left: bool = false
+    pub show_focus: bool = false
+    pub light: bool = false
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+priv fn slot(r: Region) -> u64 {
+    match r { .Window => 0, .Left => 1, .Center => 2, .Right => 3, .Overlay => 4 }
+}
+
+pub fn pane(f: Frame, r: Region) -> Pane { f.panes[slot(r)] }
+
+pub fn reset(mut f: Frame) {
+    f.focus = std.u64.MAX
+    f.hover = std.u64.MAX
+    f.show_focus = false
+    for p in mut f.panes { p.scroll = 0.0 }
+}
+
+@derive(Copy)
+pub struct Display { pub light: bool, pub modal: bool }
+
+pub fn begin(mut f: Frame, width: f64, height: f64, display: Display) {
+    f.items.clear()
+    f.width = width
+    f.height = height
+    f.light = display.light
+    f.modal = display.modal
+    let left = if width >= 1050.0 { 202.0 } else if width >= 720.0 { 164.0 }
+        else if f.narrow_left && !f.narrow_right { std.num.min(198.0,width) } else { 0.0 }
+    let right = if width >= 900.0 { std.num.clamp(f.inspector,230.0,width-left-380.0) }
+        else if f.narrow_right { std.num.min(320.0,width) } else { 0.0 }
+    let mid = if width < 900.0 && right > 0.0 { 0.0 } else { width-left-right }
+    let h = std.num.max(0.0,height-108.0)
+    f.panes[0].clip = rect(0.0,0.0,width,height)
+    f.panes[1].clip = rect(0.0,64.0,left,h)
+    f.panes[2].clip = rect(left,64.0,mid,h)
+    f.panes[3].clip = rect(width-right,64.0,right,h)
+    let dw = std.num.min(616.0,width-24.0)
+    let dh = std.num.min(540.0,height-48.0)
+    f.panes[4].clip = rect((width-dw)/2.0,(height-dh)/2.0,dw,dh)
+    for p in mut f.panes { p.height = 0.0 }
+}
+
+pub fn put(mut f: Frame, area: Region, bounds: Rect, move item: Item) {
+    let p = slot(area)
+    if f.panes[p].clip.w <= 0.0 { return }
+    f.panes[p].height = std.num.max(f.panes[p].height,bounds.y+bounds.h+14.0)
+    let entry = move item
+    entry.bounds = bounds
+    entry.area = area
+    f.items.push(move entry)
+}
+
+pub fn bounds(f: Frame, i: u64) -> Rect {
+    let item = f.items[i]
+    let p = pane(f,item.area)
+    let r = item.bounds
+    rect(p.clip.x+r.x,p.clip.y+r.y-p.scroll,r.w,r.h)
+}
+
+priv fn maximum(p: Pane) -> f64 { std.num.max(0.0,p.height-p.clip.h) }
+
+pub fn scroll(mut f: Frame, r: Region, dy: f64) {
+    if r == .Window { return }
+    let i = slot(r)
+    f.panes[i].scroll = std.num.clamp(f.panes[i].scroll+dy,0.0,maximum(f.panes[i]))
+}
+
+pub fn selectable(f: Frame, n: u64) -> bool {
+    if n >= f.items.len() { return false }
+    let item = f.items[n]
+    (item.area == .Overlay) == f.modal && !item.action.is_empty()
+}
+
+pub fn at(f: Frame, point: app.layout.Point) -> u64 {
+    let n = f.items.len()
+    while n > 0 {
+        n -= 1
+        if selectable(f,n) && contains(pane(f,f.items[n].area).clip,point) && contains(bounds(f,n),point) { return n }
+    }
+    std.u64.MAX
+}
+
+pub fn focus(mut f: Frame, n: u64) {
+    if !selectable(f,n) { return }
+    f.focus = n
+    f.show_focus = true
+    let area = f.items[n].area
+    let p = pane(f,area)
+    let r = f.items[n].bounds
+    if r.y < p.scroll { scroll(mut f,area,r.y-p.scroll-8.0) }
+    else if r.y+r.h > p.scroll+p.clip.h { scroll(mut f,area,r.y+r.h-p.scroll-p.clip.h+8.0) }
+}
+
+pub fn cycle(mut f: Frame, reverse: bool) {
+    let count = f.items.len()
+    let n = if f.focus < count { f.focus } else if reverse { 0 } else { count }
+    for _ in 0..count {
+        n = if reverse { (n+count-1)%count } else if n >= count { 0 } else { (n+1)%count }
+        if selectable(f,n) { focus(mut f,n); return }
+    }
+}
+
+pub fn finish(mut f: Frame) {
+    if f.modal {
+        let h = std.num.min(f.panes[4].clip.h,f.panes[4].height+8.0)
+        f.panes[4].clip.h = h
+        f.panes[4].clip.y = (f.height-h)/2.0
+    }
+    for area in [Region.Left, Region.Center, Region.Right, Region.Overlay] { scroll(mut f,area,0.0) }
+    if !selectable(f,f.focus) {
+        f.focus = std.u64.MAX
+        if f.modal {
+            for n in 0..f.items.len() {
+                if selectable(f,n) {
+                    let item = f.items[n]
+                    if item.bounds.y+item.bounds.h <= pane(f,.Overlay).clip.h { focus(mut f,n) }
+                    break
+                }
+            }
+        }
+    }
+}
+
+pub fn split(mut f: Frame, x: f64) {
+    if f.width >= 900.0 {
+        f.inspector = std.num.clamp(f.width-x,230.0,f.width-f.panes[1].clip.w-380.0)
+    }
+}
+
+pub fn files(dir: str, suffix: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let result = Vec.new<str>()
+    for file in std.sys.Fs.list(dir)? {
+        if !file.name.starts_with(".") && file.kind == .File && file.name.ends_with(suffix) {
+            result.push(std.path.join(dir,file.name))
+        }
+    }
+    result.sort()
+    result
+}

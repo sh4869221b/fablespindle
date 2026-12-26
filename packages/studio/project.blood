@@ -1,0 +1,60 @@
+namespace studio
+
+@derive(std.Json)
+pub struct Field { pub key: str, pub value: str }
+
+pub fn get(fields: [Field], key: str) -> str {
+    for field in fields { if field.key == key { return field.value.clone() } }
+    ""
+}
+
+pub fn set(mut fields: Vec<Field>, key: str, value: str) {
+    for field in mut fields {
+        if field.key == key { field.value = value.clone(); return }
+    }
+    fields.push(Field { key: key.clone(), value: value.clone() })
+}
+
+@derive(std.Json)
+pub struct Link { pub target: str, pub kind: str }
+
+@derive(std.Json)
+pub struct Entity {
+    pub id: str
+    pub kind: str = "Character"
+    pub name: str = ""
+    pub fields: Vec<Field> = []
+    pub links: Vec<Link> = []
+    pub created: i64 = 0
+    pub updated: i64 = 0
+}
+
+@derive(std.Json)
+pub struct Chapter {
+    pub id: str
+    pub title: str
+    pub status: str = "Not Started"
+    pub body: str = ""
+    pub outline: Vec<Field> = []
+    pub summary: Vec<Field> = []
+    pub state: Vec<Field> = []
+    pub created: i64 = 0
+    pub updated: i64 = 0
+}
+
+@derive(std.Json)
+pub struct Project {
+    pub id: str
+    pub title: str
+    pub status: str = "Idea"
+    pub favorite: bool = false
+    pub created: i64 = 0
+    pub updated: i64 = 0
+    pub opened: i64 = 0
+    pub meta: Vec<Field> = []
+    pub idea: Vec<Field> = []
+    pub entities: Vec<Entity> = []
+    pub plot: Vec<Field> = []
+    pub chapters: Vec<Chapter> = []
+    pub current: u64 = 0
+}

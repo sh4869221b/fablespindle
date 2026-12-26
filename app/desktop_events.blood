@@ -1,0 +1,147 @@
+namespace app
+
+priv fn move_focus(mut b: Book, reverse: bool) {
+    let previous = text_target(b)
+    app.ui.cycle(mut b.work.frame,reverse)
+    if previous != text_target(b) {
+        app.editor.cancel(mut b.doc)
+        app.editor.cancel(mut b.field)
+        b.focus_changed = true
+    }
+}
+
+priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ctrl: bool, shift: bool) -> bool {
+    if b.work.quitting || b.work.opening { return true }
+    let composing = if b.mode == .Body { !b.doc.preedit.is_empty() } else { !b.field.preedit.is_empty() }
+    if composing {
+        if key == 65307 {
+            if b.mode == .Body { app.editor.cancel(mut b.doc) } else { app.editor.cancel(mut b.field) }
+            b.focus_changed = true
+        }
+        return true
+    }
+    let enter = key == 65293 || key == 65421
+    if key == 65307 {
+        if b.work.nav.dialog == "recovery" { return true }
+        if !b.work.nav.dialog.is_empty() { dismiss(mut b) }
+        else if b.work.model.status == .Generating { queue(mut b.work,"stop",0) }
+        else {
+            b.work.frame.narrow_left = false
+            b.work.frame.narrow_right = false
+            b.work.frame.focus = std.u64.MAX
+            b.focus_changed = true
+        }
+        return true
+    }
+    if key == 65289 || key == 65056 {
+        move_focus(mut b,shift || key == 65056)
+        return true
+    }
+    let f = b.work.frame
+    let selected = app.ui.selectable(f,f.focus)
+    let editing = b.mode == .Form && (!selected || f.items[f.focus].action == "edit")
+    if editing {
+        if enter && !shift { queue(mut b.work,"apply",0) }
+        else { edit(mut b.field,key,ch,ctrl,shift) }
+        return true
+    }
+    if !b.work.nav.dialog.is_empty() {
+        if key == 65362 || key == 65364 { move_focus(mut b,key == 65362) }
+        else if enter || key == 32 { activate(mut b.work,f.focus) }
+        return true
+    }
+    if ctrl {
+        let action = match key {
+            110 => "new", 111 => "library", 115 => "save", 107 => "commands",
+            102 => "search", 104 => "replace", 103 => "generate", 46 => "stop",
+            109 => "models", 44 => "settings", 65365 => "previous", 65366 => "next",
+            _ => ""
+        }
+        if !action.is_empty() { queue(mut b.work,action,0); return true }
+        if key >= 49 && key <= 57 { queue(mut b.work,"page",(key-49).to_u64()); return true }
+    }
+    if text_target(b) {
+        l.reveal = true
+        if key == 65472 {
+            queue(mut b.work,"repeat_search",0)
+        } else if !ctrl && (key == 65362 || key == 65364) && !l.rows.is_empty() {
+            let pos = app.layout.vertical(l,b.doc,key == 65362)
+            app.editor.place(mut b.doc,pos,shift)
+        } else if !ctrl && (key == 65365 || key == 65366) {
+            let dy = l.visible.to_i64()
+            app.layout.scroll(mut l,if key == 65365 { -dy } else { dy })
+        } else { edit(mut b.doc,key,ch,ctrl,shift) }
+    } else if selected && f.items[f.focus].role == .Split && (key == 65361 || key == 65363) {
+        let x = b.work.frame.width-b.work.frame.inspector
+        app.ui.split(mut b.work.frame,if key == 65361 { x-16.0 } else { x+16.0 })
+    } else if key == 65362 || key == 65364 {
+        move_focus(mut b,key == 65362)
+    } else if enter || key == 32 {
+        activate(mut b.work,f.focus)
+    } else if key == 65365 || key == 65366 {
+        app.ui.scroll(mut b.work.frame,.Center,if key == 65365 { -360.0 } else { 360.0 })
+    }
+    true
+}
+
+priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event)
+    -> bool needs { app.wire.IO } fails { std.os.Errno, app.wire.Protocol } {
+    if b.work.quitting || b.work.opening { return false }
+    if e.opcode == 0 {
+        ctl.pointer = coords(e,2)
+        app.wire.request(c,w.cursor,1,[app.wire.arg(e,0),1])?
+    } else if e.opcode == 1 {
+        ctl.drag = false
+        b.work.frame.resize = false
+        b.work.frame.hover = std.u64.MAX
+        return true
+    } else if e.opcode == 2 {
+        ctl.pointer = coords(e,1)
+        if b.work.frame.resize {
+            app.ui.split(mut b.work.frame,ctl.pointer.x)
+            return true
+        }
+        if ctl.drag && manuscript(b) && !l.rows.is_empty() {
+            app.editor.place(mut b.doc,app.layout.hit(l,ctl.pointer.x,ctl.pointer.y),true)
+            return true
+        }
+        let hover = app.ui.at(b.work.frame,ctl.pointer)
+        if hover == b.work.frame.hover { return false }
+        b.work.frame.hover = hover
+        return true
+    } else if e.opcode == 3 && app.wire.arg(e,2) == 272 {
+        ctl.drag = false
+        b.work.frame.resize = false
+        if app.wire.arg(e,3) == 0 { return false }
+        let n = app.ui.at(b.work.frame,ctl.pointer)
+        if n == std.u64.MAX { return false }
+        let old = text_target(b)
+        b.work.frame.focus = n
+        b.work.frame.show_focus = false
+        let role = b.work.frame.items[n].role
+        if old != text_target(b) { b.focus_changed = true; app.editor.cancel(mut b.doc) }
+        if role == .Split { b.work.frame.resize = true }
+        else if role == .Paper && !l.rows.is_empty() {
+            let pos = app.layout.hit(l,ctl.pointer.x,ctl.pointer.y)
+            app.editor.place(mut b.doc,pos,false)
+            ctl.drag = true
+        } else { activate(mut b.work,n) }
+        return true
+    } else if e.opcode == 4 && app.wire.arg(e,1) == 0 {
+        let delta = app.wire.signed(app.wire.arg(e,2))
+        let n = app.ui.at(b.work.frame,ctl.pointer)
+        if n != std.u64.MAX && b.work.frame.items[n].role == .Paper {
+            app.layout.scroll(mut l,if delta < 0 { -3i64 } else { 3i64 })
+        } else {
+            for area in [app.ui.Region.Overlay,.Left,.Right,.Center] {
+                if (area == .Overlay) != b.work.frame.modal { continue }
+                if app.ui.contains(app.ui.pane(b.work.frame,area).clip,ctl.pointer) {
+                    app.ui.scroll(mut b.work.frame,area,if delta < 0 { -82.0 } else { 82.0 })
+                    break
+                }
+            }
+        }
+        return true
+    }
+    false
+}

@@ -1,0 +1,151 @@
+namespace store
+
+test "XDG data location follows configured path and falls back to home" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/writer")
+        assert default_root()? == "/home/writer/.local/share/fablespindle"
+        std.sys.Env.Test.set("XDG_DATA_HOME", "relative")
+        assert default_root()? == "/home/writer/.local/share/fablespindle"
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/data")
+        assert default_root()? == "/data/fablespindle"
+    }
+}
+
+test "project metadata and Markdown revisions reopen with chapter order preserved" {
+    try { provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-store")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = std.path.join(tmp.path(), "data")
+        let s = open(root)?
+        assert std.Uuid.parse(new_id()?)?.version() == 4u8
+        for name in ["models", "projects", "batches", "cache"] {
+            assert std.sys.Fs.exists(std.path.join(root, name))?
+        }
+        let id = new_id()?
+        let p = studio.Project {
+            id: id.clone(), title: "夜明け", status: "Draft", favorite: true, created: 3, updated: 8, opened: 9,
+            meta: [studio.Field { key: "author", value: "作者" }],
+            idea: [studio.Field { key: "theme", value: "冒険" }],
+            entities: [studio.Entity { id: "e1", kind: "Character", name: "旅人" }],
+            plot: [studio.Field { key: "act1", value: "出発" }],
+            chapters: [
+                studio.Chapter { id: "a", title: "第一章", body: "灯台と海。\n", created: 4 },
+                studio.Chapter { id: "b", title: "第二章", body: "夜明けの町。\n", status: "Completed",
+                    outline: [studio.Field { key: "purpose", value: "旅立ち" }],
+                    summary: [studio.Field { key: "summary", value: "朝になった" }],
+                    state: [studio.Field { key: "location", value: "町" }], updated: 8 }
+            ],
+            current: 1
+        }
+        save(s, p)?
+        let directory = project_dir(s, id)?
+        for name in ["manuscript", "assets", "images", "snapshots", "exports"] {
+            assert std.sys.Fs.exists(std.path.join(directory, name))?
+        }
+        let manuscripts = std.path.join(directory, "manuscript")
+        assert std.sys.Fs.list(manuscripts)?.len() == 2
+        let reopened = open(root)?
+        assert std.json.encode(load(reopened, id)?) == std.json.encode(p)
+        let summary = list(reopened)?
+        assert summary.len() == 1
+        assert summary[0].chapters[1].title == "第二章"
+        assert summary[0].chapters[1].body == ""
+        save(reopened, p)?
+        assert std.sys.Fs.list(manuscripts)?.len() == 2
+        p.chapters[1].body = "夜明けの町。旅人は歩き始めた。\n"
+        let first = p.chapters[0].clone()
+        p.chapters[0] = p.chapters[1].clone()
+        p.chapters[1] = first
+        save(reopened, p)?
+        assert std.sys.Fs.list(manuscripts)?.len() == 3
+        assert std.json.encode(load(reopened, id)?) == std.json.encode(p)
+        let prefs = settings(reopened)?
+        prefs.projects = std.path.join(root, "other_projects")
+        prefs.models = std.path.join(root, "other_models")
+        prefs.cache = std.path.join(root, "other_cache")
+        prefs.font = "Noto Sans CJK JP"
+        set_settings(reopened, prefs)?
+        let again = open(root)?
+        assert std.json.encode(settings(again)?) == std.json.encode(prefs)
+        assert std.sys.Fs.exists(prefs.models)?
+        assert std.sys.Fs.exists(prefs.cache)?
+        save(again, p)?
+        assert project_dir(again, id)? == directory
+        let other = studio.Project { id: new_id()?, title: "新しい作品" }
+        save(again, other)?
+        assert project_dir(again, other.id)? == std.path.join(prefs.projects, other.id)
+        let g = studio.Generation { id: new_id()?, project_id: id.clone(), operation: "chapter", status: "Succeeded",
+            created: 12, chapter_id: "b", prompt: "旅人を描写", output: "旅人は歩き始めた。" }
+        record(again, g)?
+        assert std.json.encode(history(again, id)?[0]) == std.json.encode(g)
+        verify(again)?
+        remove(again, id)?
+        assert (try load(again, id)).is_err()
+        assert list(again)?.len() == 1
+        assert std.sys.Fs.exists(manuscripts)?
+        assert history(again, id)?.len() == 0
+        verify(again)?
+    } } catch { Error { message } => std.test.fail_msg(message), _ => ? }
+}
+
+test "failed save keeps previously committed manuscript after restart" {
+    try { provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-store-failure")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let id = new_id()?
+        let p = studio.Project { id: id.clone(), title: "旅人", chapters: [
+            studio.Chapter { id: "a", title: "章", body: "保存済みの原稿。\n" }
+        ] }
+        save(s, p)?
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
+            assert sql.sqlite.Sqlite.pragma_i64("foreign_keys")? == 1i64
+            sql.exec_script("""
+                CREATE TRIGGER reject_save BEFORE INSERT ON chapters
+                BEGIN SELECT RAISE(ABORT, 'simulated publish failure'); END;
+            """)?
+        }
+        let old = p.clone()
+        p.title = "次の稿"
+        p.chapters[0].body = "まだ確定していない原稿。"
+        assert (try save(s, p)).is_err()
+        let reopened = open(tmp.path())?
+        assert std.json.encode(load(reopened, id)?) == std.json.encode(old)
+        let manuscript = std.path.join(project_dir(reopened, id)?, "manuscript")
+        assert std.sys.Fs.list(manuscript)?.len() == 2
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            sql.exec_script("DROP TRIGGER reject_save")?
+        }
+        save(reopened, p)?
+        assert std.json.encode(load(reopened, id)?) == std.json.encode(p)
+        verify(reopened)?
+        for entry in std.sys.Fs.list(manuscript)? {
+            std.sys.Fs.remove(std.path.join(manuscript, entry.name))?
+        }
+        assert (try load(reopened, id)).is_err()
+        assert (try verify(reopened)).is_err()
+    } } catch { Error { message } => std.test.fail_msg(message), _ => ? }
+}
+
+test "disk full during Markdown publication protects the original revision" {
+    try { provide { std.sim.SimDisk, std.sys.Clock.Live, std.sys.Random.Live } {
+        provide { std.sys.SimFs } {
+            let s = open("/data")?
+            let p = studio.Project { id: new_id()?, title: "海", chapters: [
+                studio.Chapter { id: "a", title: "灯台", body: "保存済みの章。" }
+            ] }
+            save(s, p)?
+            let old = p.clone()
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1_000_000 })
+            for _ in 0..60_000 {
+                p.chapters[0].body.push("灯台の光は波の彼方に広がっていった。\n")
+            }
+            assert (try save(s, p)).is_err()
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            let reopened = open("/data")?
+            assert std.json.encode(load(reopened, p.id)?) == std.json.encode(old)
+            verify(reopened)?
+        }
+    } } catch { Error { message } => std.test.fail_msg(message) }
+}

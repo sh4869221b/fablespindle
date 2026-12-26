@@ -1,0 +1,81 @@
+namespace app
+
+pub struct Run {
+    pub record: studio.Generation
+    pub kind: Option<studio.ai.Kind> = .None
+    pub multiple: bool = false
+    pub entity_id: str = ""
+    pub selected_key: str = ""
+}
+
+pub struct GenerationManager {
+    pub current: Option<Run> = .None
+    pub review: Option<Run> = .None
+    pub proposals: Vec<studio.ai.Candidate> = []
+    pub history_index: u64 = 0
+    pub candidate: u64 = 0
+}
+
+priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    if s.history.is_empty() {
+        paragraph(mut f,.Center,mut y,"この作品ではまだ生成を行っていません。")
+        return
+    }
+    let i = s.history.len()
+    while i > 0 {
+        i -= 1
+        let run = s.history[i]
+        let item = card_item(.Item,"${run.operation}    ·    ${run.status}",
+            "${library_full_date(run.created)}    ${run.model}    ${run.tokens} tokens","history",i)
+        item.selected = i == s.generation.history_index
+        row(mut f,.Center,mut y,58.0,move item)
+    }
+    let current = s.history[std.num.min(s.generation.history_index,s.history.len()-1)]
+    heading(mut f,.Right,mut side,current.operation)
+    caption(mut f,.Right,mut side,"${current.status}    ·    ${current.tokens} tokens")
+    paragraph(mut f,.Right,mut side,"${current.model}   ${current.quantization}")
+    paragraph(mut f,.Right,mut side,"${current.duration_us/1000} ms   ·   ${current.tokens_sec.to_u64()} tok/s   ·   seed ${current.seed}")
+    caption(mut f,.Right,mut side,"出力")
+    paragraph(mut f,.Right,mut side,current.output)
+    caption(mut f,.Right,mut side,"指示")
+    paragraph(mut f,.Right,mut side,current.prompt)
+    caption(mut f,.Right,mut side,"参照した内容")
+    paragraph(mut f,.Right,mut side,current.context)
+    caption(mut f,.Right,mut side,"生成条件")
+    paragraph(mut f,.Right,mut side,current.parameters)
+    caption(mut f,.Right,mut side,"生成 ID")
+    paragraph(mut f,.Right,mut side,current.id)
+}
+
+priv fn record_run(mut s:AppState,disk:app.disk.Bus,run:studio.Generation) {
+    send_disk(mut s,disk,.History(run.clone()))
+    for i in 0..s.history.len() {
+        if s.history[i].id == run.id {
+            s.history[i] = run.clone()
+            s.generation.history_index = i
+            return
+        }
+    }
+    s.generation.history_index = s.history.len()
+    s.history.push(run.clone())
+}
+
+priv fn failure_reason(kind:inference.ErrorKind) -> str {
+    match kind {
+        .Memory => "メモリ不足", .Context => "文脈超過", .Timeout => "タイムアウト",
+        .Settings => "生成条件エラー", .Busy => "処理中", _ => "モデルエラー"
+    }
+}
+
+priv fn finish_record(mut run:Run, model:app.model.Manager) {
+    let stats = model.stats
+    run.record.tokens = stats.generated_tokens
+    run.record.duration_us = stats.elapsed_us
+    if stats.elapsed_us > 0 { run.record.tokens_sec = stats.generated_tokens.to_f64()*1_000_000.0/stats.elapsed_us.to_f64() }
+    run.record.output = model.output.clone()
+    run.record.status = if model.failure is .Some(error) { failure_reason(error.kind) }
+        else if stats.cancelled { "停止" }
+        else if stats.limited { "トークン上限" }
+        else if model.output.trim().is_empty() { "空の出力" }
+        else { "生成完了" }
+}

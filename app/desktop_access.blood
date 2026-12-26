@@ -1,0 +1,29 @@
+namespace app
+
+priv fn accessible(mut conn: app.a11y.Connection, focus: bool, b: Book) needs { app.a11y.Native, std.sys.Stdio } {
+    if !b.work.enabled {
+        app.a11y.process(mut conn,focus && b.mode == .Body,b.doc.cursor,b.doc.body)
+        return
+    }
+    let f = b.work.frame
+    if app.ui.selectable(f,f.focus) {
+        let widget = f.items[f.focus]
+        let role = match widget.role {
+            .Split => app.a11y.ROLE_SPLIT_PANE,
+            .Menu => app.a11y.ROLE_MENU_ITEM,
+            .File | .Card | .Item => app.a11y.ROLE_LIST_ITEM,
+            .Entry => app.a11y.ROLE_ENTRY,
+            .Paper => app.a11y.ROLE_TEXT,
+            _ => app.a11y.ROLE_BUTTON
+        }
+        if widget.role == .Entry && widget.selected {
+            app.a11y.control(mut conn,focus,role,widget.name,b.field.cursor,b.field.body)
+        } else if widget.role == .Paper {
+            app.a11y.process(mut conn,focus,b.doc.cursor,b.doc.body)
+        } else { app.a11y.control(mut conn,focus,role,widget.name,0,widget.value) }
+    } else if manuscript(b) {
+        app.a11y.process(mut conn,focus,b.doc.cursor,b.doc.body)
+    } else {
+        app.a11y.control(mut conn,focus,app.a11y.ROLE_SPLIT_PANE,page_name(b.work.nav.page),0,"")
+    }
+}

@@ -1,0 +1,107 @@
+namespace app
+
+priv fn proposal_kind(n:u64) -> studio.ai.Kind fails { store.Error } {
+    match n {
+        0 => .Idea, 1 => .Character, 2 => .Setting, 3 => .Plot, 4 => .Outline,
+        5 => .Summary, 6 => .State,
+        _ => fail store.Error { message:"生成操作を選択してください" }
+    }
+}
+
+priv fn review_close(mut b:Book,disk:app.disk.Bus,status:str) {
+    if b.work.generation.review is .Some(run) {
+        let updated = run.record.clone()
+        updated.status = status.clone()
+        record_run(mut b.work,disk,updated)
+    }
+    b.work.generation.review = .None
+    b.work.generation.proposals.clear()
+    dismiss(mut b)
+}
+
+priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus,append:bool)
+    needs { std.sys.Clock, std.sys.Random } fails { store.Error } {
+    let .Some(pending) = b.work.generation.review else { return }
+    let run = pending.clone()
+    if run.record.project_id != b.work.project.id { fail store.Error { message:"生成した作品が開かれていません" } }
+    if run.kind is .Some(kind) {
+        let c = b.work.generation.candidate
+        if c >= b.work.generation.proposals.len() { fail store.Error { message:"有効な候補がありません" } }
+        let candidate = b.work.generation.proposals[c].clone()
+        if kind is .Plot | .Outline { apply_outline(mut b,mut l,run,candidate)? }
+        else if kind is .Summary | .State {
+            let n = outline_find(b.work.project,run.record.chapter_id)
+            if n >= b.work.project.chapters.len() { fail store.Error { message:"対象の章がありません" } }
+            if kind == .Summary { studio.ai.accept(mut b.work.project.chapters[n].summary,candidate) }
+            else { studio.ai.accept(mut b.work.project.chapters[n].state,candidate) }
+            modified(mut b.work)
+        } else { apply_planning(mut b.work,kind,run.record.operation,run.entity_id,candidate)? }
+        review_close(mut b,disk,if run.multiple { "第${c+1}案を採用" } else { "採用" })
+        if kind == .Summary {
+            let i = outline_find(b.work.project,run.record.chapter_id)
+            if i != b.work.nav.chapter { editor_for(mut b,mut l,i) }
+            start_run(mut b.work,models,disk,.Some(.State),"物語状態の更新")?
+        }
+    } else {
+        let i = outline_find(b.work.project,run.record.chapter_id)
+        if i >= b.work.project.chapters.len() { fail store.Error { message:"生成対象の章がありません" } }
+        if i != b.work.nav.chapter { editor_for(mut b,mut l,i) }
+        if append { app.editor.navigate(mut b.doc,.Finish,false) }
+        else { app.editor.select_all(mut b.doc) }
+        app.editor.insert(mut b.doc,run.record.output)
+        edited_chapter(mut b)
+        review_close(mut b,disk,if append { "章末に追加" } else { "採用" })
+        go(mut b,.Manuscript)
+        l.reveal = true
+        start_run(mut b.work,models,disk,.Some(.Summary),"章要約")?
+    }
+}
+
+priv fn generation_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus,cmd:Action) -> bool
+    needs { std.sys.Clock,std.sys.Random,std.sys.Fs } fails { store.Error } {
+    if cmd.id == "generate" {
+        if !has_project(b.work) { fail store.Error { message:"先に作品を開いてください" } }
+        if b.work.nav.page != .Manuscript { go(mut b,.Manuscript) }
+        start_run(mut b.work,models,disk,.None,"単章生成")?
+    } else if cmd.id == "suggest" {
+        let k = if cmd.name == "関係を生成" { studio.ai.Kind.Relationship } else { proposal_kind(cmd.index)? }
+        start_run(mut b.work,models,disk,.Some(k),cmd.name)?
+    } else if cmd.id == "review" {
+        dialog(mut b,"proposal","生成候補の確認","",0)
+    } else if cmd.id == "accept" || cmd.id == "append" {
+        accept_proposal(mut b,mut l,models,disk,cmd.id == "append")?
+    } else if cmd.id == "reject" {
+        review_close(mut b,disk,"却下")
+        notice(mut b.work,"候補を却下しました。原稿・設定は変更していません",false)
+    } else if cmd.id == "first_candidate" || cmd.id == "second_candidate" {
+        b.work.generation.candidate = if cmd.id == "first_candidate" { 0 } else { 1 }
+        app.ui.scroll(mut b.work.frame,.Overlay,-1.0e9)
+    } else if cmd.id == "generation_option" {
+        let value = generation_value(b.work,cmd.index)
+        input(mut b,cmd.name,"generation_option",cmd.index,value)
+    } else if cmd.id == "apply" && b.work.nav.key == "generation_option" {
+        let i = b.work.nav.index
+        let key = generation_keys()[i].clone()
+        let value = b.field.body.trim()
+        if i < 2 { let _ = probability(key,value)? }
+        if i == 2 { let _ = pref_number(value,0,std.u32.MAX,"Seed は 0〜4294967295 の整数です")? }
+        if i == 3 { let _ = pref_number(value,1,4096,"Max Tokens は 1〜4096 の整数です")? }
+        if i == 4 {
+            let _ = pref_number(value,1,std.u32.MAX,"目標文字数は正の整数です")?
+            let n = b.work.nav.chapter
+            studio.set(mut b.work.project.chapters[n].outline,key,value)
+        } else { studio.set(mut b.work.project.meta,key,value) }
+        modified(mut b.work)
+        dismiss(mut b)
+    } else if cmd.id == "default_load" {
+        for i in 0..b.work.settings.registered.len() {
+            if b.work.settings.registered[i].path == b.work.settings.default_model {
+                b.work.nav.model = i
+                let _ = models_action(mut b,models,disk,Action { id:"model-load" })?
+                return true
+            }
+        }
+        fail store.Error { message:"既定モデルを登録してください" }
+    } else { return false }
+    true
+}

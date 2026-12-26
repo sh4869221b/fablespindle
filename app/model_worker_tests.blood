@@ -1,0 +1,70 @@
+namespace app.model
+
+priv fn drain(b: Bus, mut m: Manager) needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+    let limit = std.perf.now_ns()+5_000_000_000
+    while busy(m) && std.perf.now_ns() < limit {
+        if !poll(b,mut m) { std.tasks.sleep(std.time.millis(1))? }
+    }
+    assert !busy(m)
+}
+
+test "the engine worker streams to the UI and rejects a concurrent request" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let b = bus()
+        defer release(move b)
+        scope {
+            let worker = fork {
+                provide { inference.Llama, std.Unsafe, std.mem.Arena } { run(b) }
+            }
+            defer std.tasks.Task.join_ok(move worker)
+            defer shutdown(b)
+            let m = Manager {}
+            assert submit(b,mut m,.Load { backend: "fake", path: "" })
+            drain(b,mut m)?
+            assert m.status == .Ready
+            let params = inference.Options { fake_text: ["海の","灯。"] }
+            assert submit(b,mut m,.Generate { prompt: "一章", options: move params })
+            assert !submit(b,mut m,.Unload)
+            drain(b,mut m)?
+            assert m.output == "海の灯。" && m.stats.generated_tokens == 2
+            assert submit(b,mut m,.Unload)
+            drain(b,mut m)?
+            assert m.loaded.is_none() && m.status == .Empty
+        }
+    }
+}
+
+
+test "inspection failure preserves the loaded session for subsequent generation" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-model-inspect")?
+        defer std.test.TempDir.close(move tmp)?
+        let path = std.path.join(tmp.path(),"unsupported.gguf")
+        std.sys.Fs.write(path,[71u8,71u8,85u8,70u8,1u8,0u8,0u8,0u8])?
+        let b = bus()
+        defer release(move b)
+        scope {
+            let worker = fork {
+                provide { inference.Llama, std.Unsafe, std.mem.Arena } { run(b) }
+            }
+            defer std.tasks.Task.join_ok(move worker)
+            defer shutdown(b)
+            let m = Manager {}
+            assert submit(b,mut m,.Load { backend:"fake", path:"" })
+            drain(b,mut m)?
+            assert submit(b,mut m,.Inspect(path.clone()))
+            assert m.status == .Inspecting && !submit(b,mut m,.Unload)
+            drain(b,mut m)?
+            assert m.status == .Failed && m.loaded.is_some()
+            let .Some(error) = m.failure else { assert false; return }
+            assert error.kind == .Unsupported
+            assert submit(b,mut m,.Generate { prompt:"短編", options:inference.Options { fake_text:["港"] } })
+            drain(b,mut m)?
+            assert m.status == .Ready && m.output == "港"
+            assert m.stats.generated_tokens == 1
+            assert submit(b,mut m,.Generate { prompt:"短編", options:inference.Options { max_tokens:0 } })
+            drain(b,mut m)?
+            assert m.status == .Failed && m.stats.generated_tokens == 0 && m.loaded.is_some()
+        }
+    }
+}

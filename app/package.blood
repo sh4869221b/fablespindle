@@ -1,11 +1,16 @@
 Package {
     name: "app"
     entry: "app.main"
+    deps: [
+        Dep { name: "inference" }
+        Dep { name: "studio" }
+        Dep { name: "store", caps: [.Clock, .Fs, .Stdio] }
+    ]
     ffi: Ffi {
         symbols: [
             "malloc", "free", "memcpy", "recvmsg", "sendmsg", "send", "close", "pipe2", "poll", "sd_bus_*", "strcmp",
             "memfd_create", "ftruncate", "mmap", "munmap", "cairo_*", "xkb_*"
         ]
-        linux: Link { libs: ["cairo", "xkbcommon", "systemd"] }
+        linux: Link { libs: ["cairo", "xkbcommon", "systemd", "llama", "ggml", "ggml-base"] }
     }
 }

@@ -1,0 +1,172 @@
+namespace app
+
+priv fn chapter_states() -> Vec<str> {
+    ["Not Started","Queued","Generating","Draft","Review","Completed","Failed"]
+}
+
+priv fn chapter_heading(index:u64,title:str) -> str {
+    let number = "第${index+1}章"
+    if title.starts_with(number) { title.clone() } else { "$number  $title" }
+}
+
+priv fn chapter_label(status: str) -> str {
+    match status {
+        "Not Started" => "未着手", "Queued" => "待機中", "Generating" => "生成中",
+        "Draft" => "下書き", "Review" => "推敲中", "Completed" => "完成",
+        "Failed" => "失敗", _ => status.clone()
+    }
+}
+
+priv fn chapter_progress(s:AppState,c:studio.Chapter) -> str {
+    if s.generation.current is .Some(run) && run.kind.is_none() && run.record.chapter_id == c.id {
+        if s.model.status == .Stopping { return "停止中" }
+        return chapter_label(if s.model.stats.generated_tokens == 0 { "Queued" } else { "Generating" })
+    }
+    chapter_label(c.status)
+}
+
+// A script change is an approximate Japanese word boundary, not a dictionary lookup.
+priv fn word_count(text:str) -> u64 {
+    let count = 0u64
+    let previous = 0u32
+    for ch in text.chars() {
+        let kind = if !std.text.is_alphanumeric(ch) { 0u32 }
+            else if ch >= 'ぁ' && ch <= 'ゟ' { 1u32 }
+            else if ch >= 'ァ' && ch <= 'ヿ' { 2u32 }
+            else if ch >= '㐀' && ch <= '鿿' { 3u32 }
+            else { 4u32 }
+        if kind != 0 && previous != kind { count += 1 }
+        previous = kind
+    }
+    count
+}
+
+priv fn chapter_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    let chapters = s.project.chapters
+    if chapters.is_empty() {
+        paragraph(mut f,.Center,mut y,"章を追加すると、ここで原稿を編集できます。")
+        button(mut f,.Center,mut y,"最初の章を追加","draft_chapter",true)
+        return
+    }
+    let n = s.nav.chapter
+    if n >= chapters.len() { return }
+    let c = chapters[n]
+    let wide = content_width(f,.Center)
+    let prev = if n > 0 { "previous" } else { "" }
+    let next = if n+1 < chapters.len() { "next" } else { "" }
+    app.ui.put(mut f,.Center,app.ui.rect(20.0,y,54.0,34.0),card_item(.Button,"前章","",prev,0))
+    app.ui.put(mut f,.Center,app.ui.rect(82.0,y,wide-124.0,34.0),card_item(.Menu,chapter_heading(n,c.title),chapter_progress(s,c),"chapters",0))
+    app.ui.put(mut f,.Center,app.ui.rect(20.0+wide-54.0,y,54.0,34.0),card_item(.Button,"次章","",next,0))
+    y += 42.0
+    let h = std.num.max(110.0,app.ui.pane(f,.Center).clip.h-y-58.0)
+    row(mut f,.Center,mut y,h,card_item(.Paper,c.title,"","paper",0))
+    let count = std.text.grapheme_count(c.body)
+    let words = word_count(c.body)
+    caption(mut f,.Center,mut y,"Markdown   ·   $count 文字   ·   約 $words 語")
+    heading(mut f,.Right,mut side,"章の操作")
+    pair(mut f,.Right,mut side,("検索","search"),("置換","replace"))
+    pair(mut f,.Right,mut side,("元に戻す","undo"),("やり直す","redo"))
+    button(mut f,.Right,mut side,"章を追加","draft_chapter",false)
+    generation_settings(mut f,s,mut side)
+    entry(mut f,.Right,mut side,"章タイトル",c.title,"chapter_title",0)
+    button(mut f,.Right,mut side,"状態   ·   ${chapter_progress(s,c)}","chapter_status",false)
+    caption(mut f,.Right,mut side,"目標  ${studio.get(c.outline,"目標文字数")} 文字")
+    caption(mut f,.Right,mut side,"更新  ${library_date(c.updated)}")
+    paragraph(mut f,.Right,mut side,studio.get(c.outline,"要約"))
+}
+
+priv fn chapter_menu(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    if s.nav.dialog == "chapters" {
+        for i in 0..s.project.chapters.len() {
+            let c = s.project.chapters[i]
+            let item = card_item(.Menu,chapter_heading(i,c.title),chapter_progress(s,c),"jump",i)
+            item.selected = i == s.nav.chapter
+            row(mut f,.Overlay,mut y,40.0,move item)
+        }
+    } else {
+        let choices = chapter_states()
+        for i in 0..choices.len() {
+            if choices[i] == "Generating" || choices[i] == "Queued" { continue }
+            row(mut f,.Overlay,mut y,40.0,card_item(.Menu,chapter_label(choices[i]),"","set_status",i))
+        }
+    }
+}
+
+priv fn find_text(mut b:Book,mut l: app.layout.Layout) -> bool {
+    let found = app.editor.find_next(mut b.doc,b.work.find)
+    if !found { notice(mut b.work,"一致する文字列がありません",true) }
+    else {
+        l.reveal = true
+        b.work.frame.focus = std.u64.MAX
+        notice(mut b.work,"選択中  ·  F3 で次の一致",false)
+    }
+    found
+}
+
+priv fn chapter_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
+    needs { std.sys.Clock,std.sys.Random } fails { store.Error } {
+    if b.work.nav.page != .Manuscript && !(b.work.nav.page == .Summary && (cmd.id == "chapters" || cmd.id == "jump")) { return false }
+    let n = b.work.nav.chapter
+    let count = b.work.project.chapters.len()
+    let key = b.work.nav.key.clone()
+    if cmd.id == "draft_chapter" { input(mut b,"章のタイトル","add_draft",0,"第${count+1}章") }
+    else if cmd.id == "apply" && (key == "add_draft" || key == "edit_draft") {
+        let title = b.field.body.trim()
+        if title.is_empty() { fail store.Error { message:"章タイトルを入力してください" } }
+        let now = std.sys.Clock.wall().ns
+        if key == "add_draft" {
+            let chapter = studio.Chapter { id:store.new_id()?, title:title.clone(), created:now, updated:now }
+            b.work.project.chapters.push(move chapter)
+            editor_for(mut b,mut l,count)
+        } else if n < count {
+            b.work.project.chapters[n].title = title.clone()
+            studio.set(mut b.work.project.chapters[n].outline,"タイトル",title)
+            b.work.project.chapters[n].updated = now
+        }
+        dismiss(mut b)
+        modified(mut b.work)
+    } else if n >= count { return false }
+    else if cmd.id == "chapter_title" {
+        input(mut b,"章のタイトル","edit_draft",n,b.work.project.chapters[n].title)
+    } else if cmd.id == "chapters" { dialog(mut b,"chapters","移動する章","",0) }
+    else if cmd.id == "chapter_status" { dialog(mut b,"chapter_status","章の状態","",0) }
+    else if cmd.id == "set_status" {
+        let states = chapter_states()
+        if cmd.index < states.len() {
+            b.work.project.chapters[n].status = states[cmd.index].clone()
+            b.work.project.chapters[n].updated = std.sys.Clock.wall().ns
+            modified(mut b.work)
+        }
+        dismiss(mut b)
+    } else if cmd.id == "previous" || cmd.id == "next" || cmd.id == "jump" {
+        let target = if cmd.id == "previous" { (n+count-1)%count }
+            else if cmd.id == "next" { (n+1)%count } else { cmd.index }
+        if target < count && target != n { editor_for(mut b,mut l,target) }
+        dismiss(mut b)
+    } else if cmd.id == "undo" || cmd.id == "redo" {
+        let prior = b.doc.edits
+        if cmd.id == "undo" { app.editor.undo(mut b.doc) } else { app.editor.redo(mut b.doc) }
+        if prior != b.doc.edits { edited_chapter(mut b) }
+        b.work.frame.focus = std.u64.MAX
+        b.focus_changed = true
+        l.reveal = true
+    } else if cmd.id == "search" || cmd.id == "replace" {
+        let selected = app.editor.selected(b.doc)
+        let query = if selected.is_empty() { b.work.find.clone() } else { selected.clone() }
+        input(mut b,"検索する文字列",if cmd.id == "replace" { "find_replace" } else { "find" },0,query)
+    } else if cmd.id == "apply" && (key == "find" || key == "find_replace") {
+        b.work.find = b.field.body.clone()
+        dismiss(mut b)
+        if find_text(mut b,mut l) && key == "find_replace" {
+            input(mut b,"選択した箇所の置換後の文字列","replacement",0,"")
+        }
+    } else if cmd.id == "apply" && key == "replacement" {
+        if app.editor.selected(b.doc) == b.work.find {
+            app.editor.insert(mut b.doc,b.field.body)
+            edited_chapter(mut b)
+        }
+        dismiss(mut b)
+    } else if cmd.id == "repeat_search" { let _ = find_text(mut b,mut l) }
+    else { return false }
+    true
+}

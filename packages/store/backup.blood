@@ -1,0 +1,195 @@
+namespace store
+
+// Metadata and generation history are portable; chapter bodies are stored beside them as Markdown.
+@derive(std.Json)
+struct Backup {
+    version: u32
+    project: studio.Project
+    settings: studio.Settings
+    history: Vec<studio.Generation>
+}
+
+priv fn numbered_chapter(directory: str, i: u64) -> str {
+    chapter_path(directory, "${i + 1}.md")
+}
+
+priv fn expect_kind(path: str, kind: std.sys.FileKind) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    if std.sys.Fs.lstat(path)?.kind != kind {
+        fail Error { message: "バックアップ内のファイル形式が不正です: ${path}" }
+    }
+}
+
+priv fn copy_assets(source: str, destination: str) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    expect_kind(source, .Dir)?
+    std.sys.Fs.create_dir(destination)?
+    let listing = std.sys.Fs.list_lossless(source)?
+    if listing.invalid.len() != 0 {
+        fail Error { message: "UTF-8として扱えない素材ファイル名があります: ${source}" }
+    }
+    for entry in listing.entries {
+        let src = std.path.join(source, entry.name)
+        let dest = std.path.join(destination, entry.name)
+        match std.sys.Fs.lstat(src)?.kind {
+            .Dir => copy_assets(src, dest)?,
+            .File => {
+                let bytes = std.sys.Fs.read(src)?
+                std.sys.Fs.write_durable(dest, bytes, .Stable)?
+            },
+            _ => fail Error { message: "素材には通常のファイルとディレクトリのみ使用できます: ${src}" }
+        }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(destination))?
+}
+
+priv fn materialize_archive(s: ProjectStore, p: studio.Project, source: str, destination: str) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let meta = Backup { version: 1, project: p.clone(), settings: settings(s)?, history: history(s, p.id)? }
+    try {
+        std.sys.Fs.create_dir(destination)?
+        std.sys.Fs.create_dir(std.path.join(destination, "manuscript"))?
+        for i in 0..p.chapters.len() {
+            std.sys.write_text(numbered_chapter(destination, i), p.chapters[i].body)?
+            meta.project.chapters[i].body = ""
+        }
+        for kind in ["assets", "images"] {
+            copy_assets(std.path.join(source, kind), std.path.join(destination, kind))?
+        }
+        std.sys.write_text(std.path.join(destination, "project.json"), std.json.encode(meta))?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(destination))?
+    } catch {
+        Error { message } => fail Error { message: message },
+        std.sys.IoError { kind, path } => fail Error { message: "バックアップを書き込めませんでした: ${path}: ${kind}" }
+    }
+}
+
+priv fn archive(s: ProjectStore, id: str, folder: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    let p = load(s, id)?
+    let source = project_dir(s, id)?
+    let base = std.path.join(source, folder)
+    let name = new_id()?
+    let destination = std.path.join(base, name)
+    let staged = std.path.join(base, ".${name}.tmp")
+    try {
+        if std.sys.Fs.exists(destination)? {
+            fail Error { message: "バックアップ先が既に存在します: ${destination}" }
+        }
+        materialize_archive(s, p, source, staged)?
+        std.sys.Fs.rename(staged, destination)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(base))?
+    } catch {
+        Error { message } => fail Error { message: message },
+        std.sys.IoError { path, kind } => fail Error { message: "バックアップを保存できませんでした: ${path}: ${kind}" }
+    }
+    destination
+}
+
+pub fn snapshot(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    archive(s, id, "snapshots")?
+}
+
+pub fn backup(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    archive(s, id, "exports")?
+}
+
+pub fn snapshots(s: ProjectStore, id: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let base = std.path.join(project_dir(s, id)?, "snapshots")
+    let out = Vec.new<str>()
+    try {
+        for entry in std.sys.Fs.list(base)? {
+            if entry.kind == .Dir && (try std.Uuid.parse(entry.name)).is_ok() {
+                let path = std.path.join(base, entry.name)
+                if std.sys.Fs.exists(std.path.join(path, "project.json"))? { out.push(path) }
+            }
+        }
+    } catch {
+        e => fail Error { message: "スナップショット一覧を取得できませんでした: ${e}" }
+    }
+    out
+}
+
+priv fn read_archive(path: str) -> Backup needs { std.sys.Fs } fails { Error } {
+    try {
+        expect_kind(path, .Dir)?
+        let metadata = std.path.join(path, "project.json")
+        expect_kind(metadata, .File)?
+        let meta = std.json.decode<Backup>(std.sys.Fs.read_text(metadata)?)?
+        if meta.version != 1 { fail Error { message: "対応していないバックアップのバージョンです: ${meta.version}" } }
+        let _ = std.Uuid.parse(meta.project.id)?
+        expect_kind(std.path.join(path, "manuscript"), .Dir)?
+        let ids = Set.new<str>()
+        for i in 0..meta.project.chapters.len() {
+            let chapter = meta.project.chapters[i].clone()
+            if chapter.id == "" || !ids.insert(chapter.id.clone()) {
+                fail Error { message: "バックアップ内の章IDが不正です: ${chapter.id}" }
+            }
+            let file = numbered_chapter(path, i)
+            expect_kind(file, .File)?
+            meta.project.chapters[i].body = std.sys.Fs.read_text(file)?
+        }
+        for g in meta.history {
+            if g.project_id != meta.project.id {
+                fail Error { message: "バックアップ内の生成履歴の作品IDが一致しません。" }
+            }
+        }
+        meta
+    } catch {
+        Error { message } => fail Error { message: message },
+        std.json.Bad { at, .. } => fail Error { message: "バックアップの構造化データが不正です: ${at}" },
+        std.Malformed { at } => fail Error { message: "バックアップの形式が不正です: ${at}" },
+        std.sys.IoError { path: failed_path, kind } => fail Error { message: "バックアップを読み込めませんでした: ${failed_path}: ${kind}" }
+    }
+}
+
+pub fn backup_settings(path: str) -> studio.Settings needs { std.sys.Fs } fails { Error } {
+    read_archive(path)?.settings.clone()
+}
+
+priv fn import_copy(s: ProjectStore, p: studio.Project, runs: [studio.Generation], source: str) -> studio.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    let project = p.clone()
+    project.id = new_id()?
+    let new_runs = Vec.new<studio.Generation>()
+    for run in runs {
+        let g = run.clone()
+        g.id = new_id()?
+        g.project_id = project.id.clone()
+        new_runs.push(g)
+    }
+    let projects_dir = settings(s)?.projects
+    let directory = std.path.join(projects_dir, project.id)
+    try {
+        let source_root = std.sys.Fs.resolve(source)?
+        let project_root = std.sys.Fs.resolve(projects_dir)?
+        if project_root == source_root || std.path.is_under_in(std.path.host_flavor(), project_root, source_root) {
+            fail Error { message: "復元先をバックアップまたは原作品の内側に設定できません。" }
+        }
+        // Copy into a new project directory prior to publishing any catalog row.
+        // All source file destinations derive from fixed names and directory entries.
+        std.sys.Fs.create_dir(directory)?
+        for kind in ["assets", "images"] {
+            copy_assets(std.path.join(source, kind), std.path.join(directory, kind))?
+        }
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(directory))?
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            if sql.scalar_opt<i64>("SELECT 1 FROM projects WHERE id=?", [sql.text(project.id)])? is .Some(_) {
+                fail Error { message: "復元先の作品IDが既に使用されています。" }
+            }
+            save_project(s, project, new_runs)?
+        }
+        project
+    } catch {
+        Error { message } => fail Error { message: message },
+        std.json.Bad { at, .. } => fail Error { message: "復元データが不正です: ${at}" },
+        std.Malformed { at } => fail Error { message: "復元データの形式が不正です: ${at}" },
+        std.sys.IoError { path, kind } => fail Error { message: "復元ファイルを書き込めませんでした: ${path}: ${kind}" },
+        e => fail Error { message: "作品を復元できませんでした: ${e}" }
+    }
+}
+
+pub fn restore(s: ProjectStore, path: str) -> studio.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    let meta = read_archive(path)?
+    import_copy(s, meta.project, meta.history, path)?
+}
+
+pub fn duplicate(s: ProjectStore, id: str) -> studio.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    import_copy(s, load(s, id)?, history(s, id)?, project_dir(s, id)?)?
+}

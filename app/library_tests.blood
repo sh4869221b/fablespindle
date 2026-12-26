@@ -1,0 +1,103 @@
+namespace app
+
+test "library search and filters preserve the original project indices" {
+    let s = AppState {}
+    s.library = [
+        studio.Project { id:"a", title:"B", favorite:true, opened:10, status:"Writing",
+            meta:[studio.Field { key:"タグ", value:"旅" },studio.Field { key:"ジャンル", value:"幻想" }],
+            entities:[studio.Entity { id:"e", name:"ミナ" }],
+            chapters:[studio.Chapter { id:"c", title:"夜の駅" }] },
+        studio.Project { id:"b", title:"A", opened:20, status:"Archived",
+            plot:[studio.Field { key:"幕",value:"海を渡る" }] },
+        studio.Project { id:"c", title:"C", opened:30 }
+    ]
+    assert library_order(s) == [2u64,1u64,0u64]
+    s.recent = false
+    assert library_order(s) == [1u64,0u64,2u64]
+    s.search = "ミナ"
+    assert library_order(s) == [0u64]
+    s.search = "夜の駅"
+    assert library_order(s) == [0u64]
+    s.search = "海を渡る"
+    assert library_order(s) == [1u64]
+    s.search = ""
+    for filter in ["favorite","tag:旅","genre:幻想","status:Writing"] {
+        s.filter = filter.clone()
+        assert library_order(s) == [0u64]
+    }
+}
+
+test "library grid and list retain selection and button target indices" {
+    let s = AppState {}
+    s.library = [
+        studio.Project { id:"a",title:"第一作品",opened:1 },
+        studio.Project { id:"b",title:"第二作品",opened:2 }
+    ]
+    s.nav.preview = 0
+    let f = app.ui.Frame {}
+    app.ui.begin(mut f,1300.0,800.0,.{ light:false, modal:false })
+    let y = 20.0
+    let side = 20.0
+    library_view(mut f,s,mut y,mut side)
+    let cards = 0u64
+    let top = -1.0
+    for item in f.items {
+        if item.action == "library_preview" {
+            assert item.role == .Card
+            if cards == 0 { top = item.bounds.y }
+            assert item.bounds.y == top
+            assert item.index <= 1
+            assert item.selected == (item.index == 0)
+            cards += 1
+        }
+        if item.action == "open_project" { assert item.index == 0 }
+    }
+    assert cards == 2
+    app.ui.begin(mut f,1300.0,800.0,.{ light:true, modal:false })
+    s.grid = false
+    y = 20.0
+    side = 20.0
+    library_view(mut f,s,mut y,mut side)
+    cards = 0
+    for item in f.items {
+        if item.action == "library_preview" {
+            assert item.role == .Item
+            if cards == 0 { top = item.bounds.y } else { assert item.bounds.y > top }
+            cards += 1
+        }
+    }
+    assert cards == 2
+}
+
+test "library confirms the selected project identity and edits metadata" {
+    provide { std.sys.Host } {
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        b.work.settings.autosave = false
+        b.work.library = [
+            studio.Project { id:"first",title:"最初" },
+            studio.Project { id:"second",title:"二番目" }
+        ]
+        assert library_action(mut b,disk,Action { id:"library_delete",index:1 })?
+        assert b.work.nav.dialog == "confirm" && b.work.action.id.is_empty()
+        let first = b.work.library[0].clone()
+        b.work.library[0] = b.work.library[1].clone()
+        b.work.library[1] = first
+        assert library_action(mut b,disk,Action { id:"confirm" })?
+        assert b.work.action.id == "delete_project" && b.work.action.index == 0
+        assert b.work.nav.dialog.is_empty()
+        b.work.action = Action {}
+        b.work.project = b.work.library[0].clone()
+        assert library_action(mut b,disk,Action { id:"library_edit_meta",index:4 })?
+        b.field = app.editor.new("海、旅")
+        assert library_action(mut b,disk,Action { id:"apply" })?
+        assert studio.get(b.work.project.meta,"タグ") == "海、旅"
+        assert b.work.dirty
+        assert library_action(mut b,disk,Action { id:"library_status",index:5 })?
+        assert b.work.project.status == "Archived"
+        assert library_action(mut b,disk,Action { id:"library_favorite" })?
+        assert b.work.project.favorite && b.work.dirty
+        assert b.work.pending == 0
+    }
+}

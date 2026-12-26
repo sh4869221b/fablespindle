@@ -1,0 +1,327 @@
+namespace app.paint
+
+priv struct Palette {
+    background: u32, header: u32, left: u32, right: u32, panel: u32,
+    card: u32, hover: u32, selection: u32, border: u32,
+    ink: u32, muted: u32, accent: u32, focus: u32, primary: u32, primary_ink: u32,
+    gold: u32, warning: u32, warning_bg: u32
+}
+
+priv fn palette(light: bool) -> Palette {
+    if light {
+        Palette { background: 0xf5f3ee, header: 0xfdfcf9, left: 0xecefe9, right: 0xf9f7f2,
+            panel: 0xfffdf9, card: 0xfffefb, hover: 0xe5eae4, selection: 0xd8e9e2, border: 0xd6dcd3,
+            ink: 0x202d2e, muted: 0x526564, accent: 0x176957, focus: 0x288572, primary: 0x226d5f, primary_ink: 0xffffff,
+            gold: 0x855a26, warning: 0x9e3b31, warning_bg: 0xf9e8df }
+    } else {
+        Palette { background: 0x151e28, header: 0x202c36, left: 0x1a2730, right: 0x1c2932,
+            panel: 0x25333d, card: 0x202f3a, hover: 0x2b3d47, selection: 0x294940, border: 0x354650,
+            ink: 0xeaece7, muted: 0xa3b5bb, accent: 0x8ed8bd, focus: 0x7cd6b7, primary: 0x8cceb6, primary_ink: 0x142f2a,
+            gold: 0xe8c28b, warning: 0xf3b59e, warning_bg: 0x422f30 }
+    }
+}
+
+priv fn rounded(cr: u64, r: app.ui.Rect, radius: f64, tint: u32) needs { Cairo } {
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let d = std.num.min(radius,std.num.min(r.w,r.h)/2.0)
+    Cairo.new_path(cr)
+    Cairo.arc(cr,r.x+r.w-d,r.y+d,d,-1.57079632679,0.0)
+    Cairo.arc(cr,r.x+r.w-d,r.y+r.h-d,d,0.0,1.57079632679)
+    Cairo.arc(cr,r.x+d,r.y+r.h-d,d,1.57079632679,3.14159265359)
+    Cairo.arc(cr,r.x+d,r.y+d,d,3.14159265359,4.71238898038)
+    Cairo.close_path(cr)
+    color(cr,tint)
+    Cairo.fill(cr)
+}
+
+priv fn inset(r: app.ui.Rect, d: f64) -> app.ui.Rect {
+    app.ui.rect(r.x+d,r.y+d,r.w-d*2.0,r.h-d*2.0)
+}
+
+priv fn outlined(cr: u64, r: app.ui.Rect, radius: f64, tint: u32, rule: u32) needs { Cairo } {
+    rounded(cr,r,radius,rule)
+    rounded(cr,inset(r,1.0),radius-1.0,tint)
+}
+
+priv fn font_ui(cr: u64, size: f64, bold: bool) needs { Cairo } {
+    Cairo.font(cr,c"Noto Sans CJK JP",0,if bold { 1 } else { 0 })
+    Cairo.size(cr,size)
+}
+
+priv fn clip_region(cr: u64, r: app.ui.Rect) needs { Cairo } {
+    Cairo.save(cr)
+    Cairo.rect(cr,r.x,r.y,r.w,r.h)
+    Cairo.clip(cr)
+}
+
+priv fn fitted(cr: u64, x: f64, y: f64, available: f64, text: str, tint: u32) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+    if available <= 0.0 || text.is_empty() { return }
+    if width(cr,text)? <= available {
+        label(cr,x,y,text,tint)?
+        return
+    }
+    let space = available-width(cr,"…")?
+    if space < 0.0 { return }
+    let at = 0u64
+    let used = 0.0
+    while at < text.len() {
+        let g = std.text.cluster_at(text,at)
+        used += width(cr,text[at..g.end])?
+        if used > space { break }
+        at = g.end
+    }
+    let shortened = text[..at].clone()
+    shortened.push("…")
+    label(cr,x,y,shortened,tint)?
+}
+
+priv fn center_label(cr: u64, r: app.ui.Rect, name: str, tint: u32) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+    let w = std.num.min(r.w-16.0,width(cr,name)?)
+    fitted(cr,r.x+(r.w-w)/2.0,r.y+r.h/2.0+5.0,w,name,tint)?
+}
+
+priv fn emblem(cr: u64, r: app.ui.Rect, p: Palette) needs { Cairo } {
+    let d = std.num.min(r.w,r.h)
+    rounded(cr,r,9.0,p.selection)
+    // The thread winds around a spindle inside the rounded mark.
+    for i in 0u64..7u64 {
+        let distance = if i < 4 { 3-i } else { i-3 }
+        let len = (0.28+distance.to_f64()*0.09)*d
+        rounded(cr,app.ui.rect(r.x+(r.w-len)/2.0,r.y+d*0.2+i.to_f64()*d*0.095,len,d*0.04),1.0,p.accent)
+    }
+    box(cr,r.x+r.w/2.0-0.75,r.y+d*0.14,1.5,d*0.72,p.gold)
+}
+
+priv fn entry(cr: u64, r: app.ui.Rect, item: app.ui.Item, book: app.Book, p: Palette, active: bool, hover: bool, focused: bool, ctl: app.Controls) -> app.layout.Point needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+    font_ui(cr,12.0,true)
+    fitted(cr,r.x+1.0,r.y+15.0,r.w-2.0,item.name,p.muted)?
+    let field = app.ui.rect(r.x,r.y+24.0,r.w,r.h-24.0)
+    outlined(cr,field,6.0,if hover && !active { p.hover } else { p.card },if active || focused { p.focus } else { p.border })
+    font_ui(cr,14.0,false)
+    if !active {
+        fitted(cr,field.x+10.0,field.y+field.h/2.0+5.0,field.w-20.0,item.value,p.ink)?
+        return app.layout.Point { x: field.x+10.0, y: field.y+8.0 }
+    }
+
+    let text = app.layout.display(book.field)
+    let pos = app.layout.caret(book.field)
+    let ahead = width(cr,text[..pos])?
+    let origin = std.num.min(field.x+10.0,field.x+field.w-10.0-ahead)
+    let baseline = field.y+field.h/2.0+5.0
+    let result = app.layout.Point { x: origin+ahead, y: field.y+7.0 }
+    let lo = app.editor.start(book.field)
+    let hi = if book.field.preedit.is_empty() { app.editor.end(book.field) } else { lo+book.field.preedit.len() }
+    clip_region(cr,app.ui.rect(field.x+8.0,field.y+2.0,field.w-16.0,field.h-4.0))
+    if lo < hi {
+        let sx = origin+width(cr,text[..lo])?
+        let sw = width(cr,text[lo..hi])?
+        rounded(cr,app.ui.rect(sx,field.y+6.0,sw,field.h-12.0),3.0,p.selection)
+        if !book.field.preedit.is_empty() { box(cr,sx,baseline+4.0,sw,1.5,p.gold) }
+    }
+    label(cr,origin,baseline,text,p.ink)?
+    if ctl.focus && !ctl.ime.hidden { box(cr,result.x,result.y,1.5,field.h-14.0,p.accent) }
+    Cairo.restore(cr)
+    result
+}
+
+priv fn item_paint(cr: u64, r: app.ui.Rect, item: app.ui.Item, p: Palette, hover: bool, focused: bool) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+    let enabled = !item.action.is_empty()
+    let foreground = if enabled { p.ink } else { p.muted }
+    let selected = item.selected
+    let active_bg = if selected { p.selection } else { p.hover }
+    let outline = if focused { p.focus } else { p.border }
+    match item.role {
+        .Brand => {
+            if focused { outlined(cr,r,8.0,p.hover,p.focus) }
+            else if hover { rounded(cr,r,8.0,p.hover) }
+            let d = std.num.min(32.0,r.h-8.0)
+            emblem(cr,app.ui.rect(r.x+2.0,r.y+(r.h-d)/2.0,d,d),p)
+            Cairo.font(cr,c"Noto Serif CJK JP",0,1)
+            Cairo.size(cr,19.0)
+            fitted(cr,r.x+d+10.0,r.y+r.h/2.0+6.0,r.w-d-10.0,item.name,p.ink)?
+        },
+        .Heading => {
+            font_ui(cr,22.0,true)
+            fitted(cr,r.x,r.y+29.0,r.w,item.name,p.ink)?
+        },
+        .Caption => {
+            if focused { outlined(cr,r,5.0,p.hover,p.focus) }
+            else if hover { rounded(cr,r,5.0,p.hover) }
+            font_ui(cr,12.0,true)
+            let margin = if enabled { 6.0 } else { 0.0 }
+            fitted(cr,r.x+margin,r.y+r.h/2.0+4.0,r.w-margin*2.0,item.name,if hover || focused { p.accent } else { p.muted })?
+        },
+        .Note => {
+            font_ui(cr,13.0,false)
+            fitted(cr,r.x,r.y+r.h/2.0+5.0,r.w,item.name,p.muted)?
+        },
+        .Warning => {
+            rounded(cr,r,6.0,p.warning_bg)
+            font_ui(cr,12.0,true)
+            fitted(cr,r.x+10.0,r.y+r.h/2.0+4.0,r.w-20.0,item.name,p.warning)?
+        },
+        .Divider => {
+            box(cr,r.x,r.y+r.h/2.0,r.w,1.0,p.border)
+        },
+        .Split => {
+            box(cr,r.x+r.w/2.0-0.5,r.y,if hover || focused { 2.0 } else { 1.0 },r.h,if hover || focused { p.focus } else { p.border })
+            if hover || focused {
+                for k in 0u64..3u64 {
+                    rounded(cr,app.ui.rect(r.x+r.w/2.0-2.0,r.y+r.h/2.0-8.0+k.to_f64()*7.0,4.0,4.0),2.0,p.accent)
+                }
+            }
+        },
+        .Button | .Primary => {
+            let primary = item.role == .Primary
+            let tint = if !enabled { p.panel } else if primary { p.primary }
+                else if selected || hover { active_bg } else { p.card }
+            let ink = if primary && enabled { p.primary_ink } else if selected { p.accent } else { foreground }
+            let boundary = if focused || hover && primary && enabled { p.focus } else if primary && enabled { tint } else { outline }
+            outlined(cr,r,7.0,tint,boundary)
+            font_ui(cr,13.0,primary || selected)
+            center_label(cr,r,item.name,ink)?
+        },
+        .Menu => {
+            if selected || hover || focused {
+                if focused { outlined(cr,r,6.0,active_bg,p.focus) } else { rounded(cr,r,6.0,active_bg) }
+                if selected { rounded(cr,app.ui.rect(r.x+2.0,r.y+7.0,3.0,r.h-14.0),1.5,p.accent) }
+            }
+            let baseline = r.y+r.h/2.0+5.0
+            font_ui(cr,12.0,false)
+            let value_w = if item.value.is_empty() { 0.0 } else { std.num.min(r.w*0.36,width(cr,item.value)?)+8.0 }
+            fitted(cr,r.x+r.w-value_w-2.0,baseline,value_w,item.value,p.muted)?
+            font_ui(cr,14.0,selected)
+            fitted(cr,r.x+12.0,baseline,r.w-24.0-value_w,item.name,if selected { p.accent } else { foreground })?
+        },
+        .Item | .File => {
+            let tint = if selected || hover { active_bg } else { p.card }
+            outlined(cr,r,6.0,tint,outline)
+            if selected { rounded(cr,app.ui.rect(r.x+3.0,r.y+9.0,3.0,r.h-18.0),1.5,p.accent) }
+            let two_lines = !item.value.is_empty() && r.h > 42.0
+            let baseline = if two_lines { r.y+21.0 } else { r.y+r.h/2.0+5.0 }
+            font_ui(cr,13.0,selected)
+            fitted(cr,r.x+12.0,baseline,r.w-24.0,item.name,if selected { p.accent } else { foreground })?
+            if two_lines {
+                font_ui(cr,12.0,false)
+                fitted(cr,r.x+12.0,r.y+42.0,r.w-24.0,item.value,p.muted)?
+            }
+        },
+        .Card => {
+            outlined(cr,r,10.0,if hover || selected { active_bg } else { p.card },outline)
+            let cover = app.ui.rect(r.x+12.0,r.y+12.0,std.num.min(76.0,r.w*0.28),std.num.min(100.0,r.h-24.0))
+            rounded(cr,cover,5.0,p.selection)
+            rounded(cr,app.ui.rect(cover.x,cover.y,5.0,cover.h),2.5,p.primary)
+            let margin = 8.0
+            box(cr,cover.x+margin,cover.y+10.0,cover.w-margin*2.0,1.0,p.gold)
+            box(cr,cover.x+margin,cover.y+cover.h-11.0,cover.w-margin*2.0,1.0,p.gold)
+            let medallion = std.num.min(32.0,cover.w-18.0)
+            emblem(cr,app.ui.rect(cover.x+(cover.w-medallion)/2.0,cover.y+(cover.h-medallion)/2.0,medallion,medallion),p)
+            Cairo.font(cr,c"Noto Serif CJK JP",0,1)
+            Cairo.size(cr,17.0)
+            let x = cover.x+cover.w+15.0
+            let space = r.x+r.w-x-14.0
+            fitted(cr,x,r.y+33.0,space,item.name,p.ink)?
+            font_ui(cr,12.0,false)
+            let rows = app.layout.wrap(item.value,std.num.max(1u64,(std.num.max(0.0,space)/6.0).to_u64()))
+            for k in 0..std.num.min(rows.len(),2u64) {
+                let row = rows[k]
+                fitted(cr,x,r.y+59.0+k.to_f64()*20.0,space,item.value[row.start..row.end],p.muted)?
+            }
+        },
+        .Paragraph => {
+            font_ui(cr,14.0,false)
+            let rows = app.layout.wrap(item.name,std.num.max(1u64,(std.num.max(0.0,r.w-8.0)/7.0).to_u64()))
+            for k in 0..rows.len() {
+                let row = rows[k]
+                let baseline = r.y+17.0+k.to_f64()*24.0
+                if baseline > r.y+r.h { break }
+                let line = item.name[row.start..row.end]
+                let advance = width(cr,line)?
+                let factor = std.num.clamp((r.w-8.0)/std.num.max(1.0,advance),0.1,1.0)
+                Cairo.save(cr)
+                Cairo.scale(cr,factor,1.0)
+                label(cr,(r.x+4.0)/factor,baseline,line,p.ink)?
+                Cairo.restore(cr)
+            }
+        },
+        .Entry | .Paper => {}
+    }
+}
+
+priv fn chrome_workspace(cr: u64, f: app.ui.Frame, p: Palette) needs { Cairo } {
+    let left = app.ui.pane(f,.Left).clip
+    let right = app.ui.pane(f,.Right).clip
+    box(cr,0.0,0.0,f.width,f.height,p.background)
+    if left.w > 0.0 {
+        box(cr,left.x,left.y,left.w,left.h,p.left)
+        box(cr,left.x+left.w-1.0,left.y,1.0,left.h,p.border)
+    }
+    if right.w > 0.0 {
+        box(cr,right.x,right.y,right.w,right.h,p.right)
+        box(cr,right.x,right.y,1.0,right.h,p.border)
+    }
+    box(cr,0.0,0.0,f.width,64.0,p.header)
+    box(cr,0.0,63.0,f.width,1.0,p.border)
+    box(cr,0.0,f.height-44.0,f.width,44.0,p.header)
+    box(cr,0.0,f.height-44.0,f.width,1.0,p.border)
+}
+
+priv fn draw_region(cr: u64, f: app.ui.Frame, area: app.ui.Region, book: app.Book, mut l: app.layout.Layout, ctl: app.Controls, p: Palette, mut point: app.layout.Point) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+    let pane = app.ui.pane(f,area)
+    let c = pane.clip
+    if c.w <= 0.0 || c.h <= 0.0 { return }
+    clip_region(cr,c)
+    for i in 0..f.items.len() {
+        let item = f.items[i]
+        if item.area != area { continue }
+        let r = app.ui.bounds(f,i)
+        if r.w <= 0.0 || r.h <= 0.0 || r.x+r.w <= c.x || r.x >= c.x+c.w || r.y+r.h <= c.y || r.y >= c.y+c.h { continue }
+        clip_region(cr,r)
+        let hover = f.hover == i && !item.action.is_empty() && (area == .Overlay) == f.modal
+        let focused = f.show_focus && f.focus == i && (area == .Overlay) == f.modal
+        if item.role == .Entry {
+            let active = item.selected && (area == .Overlay) == f.modal
+            let cursor = entry(cr,r,item,book,p,active,hover,focused,ctl)?
+            if active { point = cursor }
+        } else if item.role == .Paper {
+            let cursor = paper(cr,r,book,mut l,ctl,f.light)?
+            if !f.modal { point = cursor }
+        } else {
+            item_paint(cr,r,item,p,hover,focused)?
+        }
+        Cairo.restore(cr)
+    }
+    if area != .Window && pane.height > c.h {
+        let track = c.h-12.0
+        let thumb = std.num.min(track,std.num.max(22.0,track*c.h/pane.height))
+        let position = (track-thumb)*pane.scroll/(pane.height-c.h)
+        rounded(cr,app.ui.rect(c.x+c.w-5.0,c.y+6.0+position,3.0,thumb),1.5,p.muted)
+    }
+    Cairo.restore(cr)
+}
+
+pub fn workspace(b: app.wire.Buffer, w: app.wire.Window, f: app.ui.Frame, book: app.Book, mut l: app.layout.Layout, ctl: app.Controls) -> app.layout.Point needs { Cairo, std.mem.Arena } fails { app.wire.Protocol, std.Malformed } {
+    let surface = Cairo.surface(b.pixels,1,b.width.to_i32(),b.height.to_i32(),(b.width*4).to_i32())
+    defer Cairo.drop_surface(surface)
+    let cr = Cairo.create(surface)
+    defer Cairo.destroy(cr)
+    Cairo.scale(cr,b.width.to_f64()/w.width.to_f64(),b.height.to_f64()/w.height.to_f64())
+    let p = palette(f.light)
+    chrome_workspace(cr,f,p)
+    let point = app.layout.Point { x: 0.0, y: 0.0 }
+    for area in [app.ui.Region.Left,app.ui.Region.Center,app.ui.Region.Right,app.ui.Region.Window] {
+        draw_region(cr,f,area,book,mut l,ctl,p,mut point)?
+    }
+    if f.modal {
+        Cairo.alpha(cr,0.025,0.045,0.065,if f.light { 0.42 } else { 0.65 })
+        Cairo.rect(cr,0.0,0.0,f.width,f.height)
+        Cairo.fill(cr)
+        let r = app.ui.pane(f,.Overlay).clip
+        rounded(cr,app.ui.rect(r.x-3.0,r.y+4.0,r.w+6.0,r.h+7.0),13.0,0x1b2530)
+        outlined(cr,r,11.0,p.panel,p.border)
+        draw_region(cr,f,.Overlay,book,mut l,ctl,p,mut point)?
+    }
+    Cairo.flush(surface)
+    if Cairo.status(cr) != 0 { fail app.wire.Protocol { reason: "Cairo drawing failed" } }
+    point
+}

@@ -1,0 +1,344 @@
+namespace studio.context
+
+@derive(Show)
+pub struct TooLong { pub message: str }
+
+// All limits are UTF-8 byte counts. The caller reserves the instruction and the
+// output separately, and native tokenization checks the resulting full prompt.
+fn section_end(text: str, budget: u64, share: u64) -> u64 {
+    std.num.min(budget,text.len()+budget*share/100)
+}
+
+fn line(mut text: str, limit: u64, label: str, value: str, value_limit: u64) {
+    if value.trim().is_empty() || text.len()+label.len()+2 >= limit { return }
+    let available = std.num.min(value_limit,limit-text.len()-label.len()-2)
+    if available < 4 && value.len() > available { return }
+    text.push(label)
+    text.push(" ")
+    if value.len() <= available { text.push(value) }
+    else {
+        text.push(value[..value.floor_char_boundary(available-3)])
+        text.push("…")
+    }
+    text.push("\n")
+}
+
+fn fields(mut text: str, limit: u64, values: [studio.Field], max_value: u64) {
+    for field in values {
+        line(mut text,limit,"・${field.key}:",field.value,max_value)
+    }
+}
+
+fn label_chapter(chapter: studio.Chapter, kind: str) -> str {
+    "[$kind / ID=${chapter.id}]"
+}
+
+fn ceil_boundary(value: str, from: u64) -> u64 {
+    let at = from
+    while at < value.len() && !value.is_char_boundary(at) { at += 1 }
+    at
+}
+
+// Retain both ends for a chapter being analyzed; for continuity the previous
+// chapter's last paragraph is the useful part.
+fn excerpt(mut text: str, limit: u64, chapter: studio.Chapter, recent: bool) {
+    if chapter.body.is_empty() { return }
+    let label = label_chapter(chapter,if recent { "直近本文" } else { "対象本文" })
+    let before = text.len()
+    line(mut text,limit,label,if chapter.title.is_empty() { chapter.id.clone() } else { chapter.title.clone() },128)
+    if text.len() == before || text.len()+1 >= limit { return }
+    let available = limit-text.len()-1
+    let body = chapter.body
+    if body.len() <= available { text.push(body) }
+    else if available >= 12 {
+        if recent {
+            text.push("…")
+            text.push(body[ceil_boundary(body,body.len()-(available-3))..])
+        } else {
+            let half = (available-3)/2
+            text.push(body[..body.floor_char_boundary(half)])
+            text.push("…")
+            text.push(body[ceil_boundary(body,body.len()-half)..])
+        }
+    }
+    text.push("\n")
+}
+
+fn mentions(text: str, entity: studio.Entity) -> bool {
+    (!entity.name.is_empty() && text.contains(entity.name)) ||
+        (entity.id.len() >= 2 && text.contains(entity.id))
+}
+
+fn field_mentions(values: [studio.Field], entity: studio.Entity) -> bool {
+    for f in values { if mentions(f.value,entity) { return true } }
+    false
+}
+
+fn tag_match(entity: studio.Entity, focus: str) -> bool {
+    for key in ["タグ","キーワード","tags"] {
+        let value = studio.get(entity.fields,key).replace("、",",").replace("，",",").replace(" ",",")
+        for part in value.split(",") {
+            let tag = part.trim()
+            if tag.len() >= 2 && focus.contains(tag) { return true }
+        }
+    }
+    false
+}
+
+fn related(a: studio.Entity, b: studio.Entity) -> bool {
+    for link in a.links { if link.target == b.id { return true } }
+    for link in b.links { if link.target == a.id { return true } }
+    false
+}
+
+fn recent_index(p: studio.Project, chapter: u64) -> Option<u64> {
+    let i = std.num.min(chapter,p.chapters.len())
+    while i > 0 {
+        i -= 1
+        if !p.chapters[i].body.is_empty() { return .Some(i) }
+    }
+    .None
+}
+
+fn recent_focus(body: str, tail: bool) -> str {
+    let size = 1536u64
+    if body.len() <= size { return body.clone() }
+    if !tail { return body[..body.floor_char_boundary(size)].clone() }
+    let from = body.floor_char_boundary(body.len()-size)
+    body[from..].clone()
+}
+
+fn entity_scores(p: studio.Project, chapter: u64, instruction: str, analysis: bool, operation: str) -> Vec<u32> {
+    let scores = Vec.filled<u32>(p.entities.len(),0)
+    let focus = instruction.clone()
+    focus.push(" ")
+    focus.push(studio.get(p.meta,"タグ"))
+    focus.push(" ")
+    focus.push(studio.get(p.idea,"キーワード"))
+    if chapter < p.chapters.len() {
+        let current = p.chapters[chapter]
+        focus.push(" ")
+        focus.push(current.title)
+        fields(mut focus,focus.len()+2048,current.outline,256)
+        if analysis {
+            focus.push(" ")
+            focus.push(recent_focus(current.body,false))
+            focus.push(" ")
+            focus.push(recent_focus(current.body,true))
+        }
+    }
+    let recent = if recent_index(p,chapter) is .Some(index) { recent_focus(p.chapters[index].body,true) } else { "" }
+    for i in 0..p.entities.len() {
+        let entity = p.entities[i]
+        let score = 0u32
+        if mentions(instruction,entity) { score += 100 }
+        if mentions(focus,entity) { score += 60 }
+        if chapter < p.chapters.len() {
+            let c = p.chapters[chapter]
+            if field_mentions(c.outline,entity) || (analysis && mentions(c.body,entity)) { score += 45 }
+        }
+        if mentions(recent,entity) { score += 35 }
+        if field_mentions(p.plot,entity) { score += 25 }
+        if tag_match(entity,focus) || tag_match(entity,recent) { score += 15 }
+        if operation == "人物を生成" && entity.kind == "Character" { score += 6 }
+        scores[i] = score
+    }
+    // Include only direct relationships to the entities selected by references.
+    let direct = Vec.new<u64>()
+    for j in 0..p.entities.len() { if scores[j] >= 15 { direct.push(j) } }
+    for i in 0..p.entities.len() {
+        for j in direct {
+            if i != j && related(p.entities[i],p.entities[j]) {
+                scores[i] += 40
+                break
+            }
+        }
+    }
+    scores
+}
+
+fn entity_title(kind: str) -> str {
+    match kind {
+        "Character" => "人物",
+        "Location" => "場所",
+        "Organization" => "組織",
+        "Item" => "アイテム",
+        "Rule" => "世界のルール",
+        _ => "設定"
+    }
+}
+
+fn entities(mut text: str, limit: u64, p: studio.Project, scores: [u32]) {
+    let added = Vec.filled<bool>(p.entities.len(),false)
+    let count = 0u64
+    while count < 8 && text.len()+24 < limit {
+        let best = p.entities.len()
+        for i in 0..p.entities.len() {
+            if added[i] { continue }
+            if best == p.entities.len() || scores[i] > scores[best] ||
+                (scores[i] == scores[best] && p.entities[i].updated > p.entities[best].updated) {
+                best = i
+            }
+        }
+        if best == p.entities.len() { break }
+        // When there is no explicit reference, keep only a few recent entries.
+        if scores[best] <= 6 && count >= 2 { break }
+        added[best] = true
+        count += 1
+        let entity = p.entities[best]
+        let cap = std.num.min(limit,text.len()+std.num.min(320,(limit-text.len())/2+64))
+        let name = if entity.name.is_empty() { entity.id.clone() } else { entity.name.clone() }
+        let before = text.len()
+        line(mut text,cap,"[${entity_title(entity.kind)} / ID=${entity.id}]",name,120)
+        if text.len() == before { continue }
+        for link in entity.links {
+            for target in p.entities {
+                if target.id == link.target {
+                    line(mut text,cap,"・関係 ${link.kind} / ID=${target.id}:",if target.name.is_empty() { target.id.clone() } else { target.name.clone() },80)
+                    break
+                }
+            }
+        }
+        fields(mut text,cap,entity.fields,112)
+    }
+}
+
+fn metadata(mut text: str, limit: u64, p: studio.Project) {
+    line(mut text,limit,"[作品]",p.title,120)
+    for key in ["作者ロール","文体","視点","想定読者","NG要素","制約","ジャンル","サブジャンル","タグ","説明","仮タイトル","目標文字数","目標章数"] {
+        let value = studio.get(p.meta,key)
+        line(mut text,limit,"・$key:",value,140)
+        let idea = studio.get(p.idea,key)
+        if idea != value { line(mut text,limit,"・企画の$key:",idea,100) }
+    }
+    for field in p.meta {
+        if field.key is "作者ロール" | "文体" | "視点" | "想定読者" | "NG要素" | "制約" | "ジャンル" | "サブジャンル" | "タグ" | "説明" | "仮タイトル" | "目標文字数" | "目標章数" { continue }
+        line(mut text,limit,"・${field.key}:",field.value,100)
+    }
+}
+
+fn current_outline(mut text: str, limit: u64, p: studio.Project, chapter: u64) {
+    if chapter >= p.chapters.len() { return }
+    let c = p.chapters[chapter]
+    let before = text.len()
+    line(mut text,limit,label_chapter(c,"現在の章構成"),if c.title.is_empty() { c.id.clone() } else { c.title.clone() },128)
+    if text.len() != before { fields(mut text,limit,c.outline,160) }
+}
+
+fn state(mut text: str, limit: u64, p: studio.Project, chapter: u64) {
+    let index = std.num.min(chapter,p.chapters.len())
+    while index > 0 {
+        index -= 1
+        let c = p.chapters[index]
+        if c.state.is_empty() { continue }
+        let before = text.len()
+        line(mut text,limit,label_chapter(c,"確定 Story State"),if c.title.is_empty() { c.id.clone() } else { c.title.clone() },100)
+        if text.len() != before { fields(mut text,limit,c.state,140) }
+        break
+    }
+}
+
+fn add_summary(mut text: str, limit: u64, chapter: studio.Chapter) {
+    let before = text.len()
+    line(mut text,limit,label_chapter(chapter,"確定章要約"),
+        if chapter.title.is_empty() { chapter.id.clone() } else { chapter.title.clone() },80)
+    if text.len() != before { fields(mut text,limit,chapter.summary,120) }
+}
+
+fn chapter_mentioned(chapter: studio.Chapter, value: str) -> bool {
+    (!chapter.title.is_empty() && value.contains(chapter.title)) ||
+        (chapter.id.len() >= 2 && value.contains(chapter.id))
+}
+
+fn summaries(mut text: str, limit: u64, p: studio.Project, chapter: u64, instruction: str, scores: [u32]) {
+    let end = std.num.min(chapter,p.chapters.len())
+    let recent = end
+    while recent > 0 {
+        recent -= 1
+        if !p.chapters[recent].summary.is_empty() { break }
+    }
+    if end == 0 || p.chapters[recent].summary.is_empty() { return }
+    // Keep the latest confirmed summary, then prioritize one older chapter
+    // whose title, ID or entities occur in the current task.
+    let candidate = end
+    let best = 0u32
+    let relevant = Vec.new<u64>()
+    for j in 0..p.entities.len() { if scores[j] >= 35 { relevant.push(j) } }
+    for i in 0..end {
+        if i == recent || p.chapters[i].summary.is_empty() { continue }
+        let previous = p.chapters[i]
+        let score = if chapter_mentioned(previous,instruction) { 100u32 } else { 0u32 }
+        if chapter < p.chapters.len() {
+            for field in p.chapters[chapter].outline {
+                if chapter_mentioned(previous,field.value) { score += 60; break }
+            }
+        }
+        for j in relevant {
+            if field_mentions(previous.summary,p.entities[j]) {
+                score += 25
+                break
+            }
+        }
+        if score > 0 && (score >= best) { candidate = i; best = score }
+    }
+    if candidate != end {
+        let half = text.len()+(limit-text.len())/2
+        add_summary(mut text,half,p.chapters[recent])
+        add_summary(mut text,limit,p.chapters[candidate])
+        return
+    }
+    let count = 0u64
+    let index = recent+1
+    while index > 0 && count < 2 && text.len()+25 < limit {
+        index -= 1
+        let c = p.chapters[index]
+        if c.summary.is_empty() { continue }
+        count += 1
+        let cap = std.num.min(limit,text.len()+std.num.max(120,(limit-text.len())/2))
+        add_summary(mut text,cap,c)
+    }
+}
+
+pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, context: u32, max_tokens: u32) -> str fails { TooLong } {
+    // Gemma 4 turn markers, caller-supplied separators and BOS/EOG are reserved
+    // even when their exact token count is smaller.
+    let required = max_tokens.to_u64()+instruction.len()+operation.len()+128
+    if max_tokens == 0 || required >= context.to_u64() {
+        fail TooLong { message: "必須指示と出力枠がモデルのコンテキストに収まりません" }
+    }
+    let budget = context.to_u64()-required
+    let analysis = operation == "章要約" || operation == "物語状態の更新"
+    let writing = operation == "単章生成" || operation == "連続生成"
+    let entity_edit = operation == "人物を生成" || operation == "設定を生成" || operation == "世界設定を生成" || operation == "場所を生成" || operation == "組織を生成"
+    let idea = operation == "アイデアを展開"
+    let plot = operation == "プロットを生成"
+    let text = ""
+    let scores = entity_scores(p,chapter,instruction,analysis,operation)
+    if analysis && chapter < p.chapters.len() {
+        excerpt(mut text,section_end(text,budget,45),p.chapters[chapter],false)
+    }
+    if entity_edit { entities(mut text,section_end(text,budget,36),p,scores) }
+    metadata(mut text,section_end(text,budget,if idea { 25 } else if writing || analysis { 10 } else { 12 }),p)
+    if !analysis && !writing && !p.idea.is_empty() {
+        let cap = section_end(text,budget,if idea { 32 } else { 12 })
+        line(mut text,cap,"[アイデア]","既存の企画",40)
+        fields(mut text,cap,p.idea,160)
+    }
+    current_outline(mut text,section_end(text,budget,if writing { 15 } else if analysis { 9 } else if entity_edit { 8 } else { 18 }),p,chapter)
+    state(mut text,section_end(text,budget,if writing { 15 } else if analysis { 8 } else { 6 }),p,chapter)
+    if !entity_edit {
+        entities(mut text,section_end(text,budget,if analysis { 12 } else if writing { 20 } else { 22 }),p,scores)
+    }
+    if writing {
+        if recent_index(p,chapter) is .Some(index) {
+            excerpt(mut text,section_end(text,budget,24),p.chapters[index],true)
+        }
+    }
+    let plot_limit = section_end(text,budget,if plot { 25 } else if writing || analysis { 8 } else { 12 })
+    if !p.plot.is_empty() {
+        line(mut text,plot_limit,"[プロット]","既存の構成",40)
+        fields(mut text,plot_limit,p.plot,140)
+    }
+    summaries(mut text,section_end(text,budget,if analysis || writing { 8 } else { 10 }),p,chapter,instruction,scores)
+    text
+}

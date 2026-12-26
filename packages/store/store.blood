@@ -1,0 +1,373 @@
+namespace store
+
+@derive(Show)
+pub struct Error { pub message: str }
+
+pub struct ProjectStore {
+    priv root: str
+}
+
+@derive(sql.Row)
+struct ProjectRow { id: str, directory: str, data: str }
+
+@derive(sql.Row)
+struct ChapterRow { id: str, file: str, data: str }
+
+@derive(sql.Row)
+struct DataRow { data: str }
+
+@derive(sql.Row)
+struct ForeignKeyRow { parent: str }
+
+pub fn default_root() -> str needs { std.sys.Env } fails { Error } {
+    if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(path) {
+        if std.path.is_abs(path) { return std.path.join(path, "fablespindle") }
+    }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        return std.path.join(home, ".local/share/fablespindle")
+    }
+    fail Error { message: "ホームディレクトリが設定されていません。" }
+}
+
+pub fn new_id() -> str needs { std.sys.Random } fails { Error } {
+    try { std.Uuid.v4()?.text() } catch {
+        e => fail Error { message: "IDを生成できませんでした: ${e}" }
+    }
+}
+
+priv fn ensure_dir(path: str) needs { std.sys.Fs } fails { Error } {
+    if !std.path.is_abs(path) {
+        fail Error { message: "保存先には絶対パスを指定してください: ${path}" }
+    }
+    try { std.sys.Fs.make_dir_all(path)? } catch {
+        e => fail Error { message: "保存先を作成できませんでした: ${path}: ${e}" }
+    }
+}
+
+priv fn configured_dirs(s: ProjectStore, prefs: studio.Settings) -> studio.Settings {
+    let result = prefs.clone()
+    if result.projects == "" { result.projects = std.path.join(s.root, "projects") }
+    if result.models == "" { result.models = std.path.join(s.root, "models") }
+    if result.cache == "" { result.cache = std.path.join(s.root, "cache") }
+    result
+}
+
+priv fn create_dirs(s: ProjectStore, prefs: studio.Settings) needs { std.sys.Fs } fails { Error } {
+    let paths = configured_dirs(s, prefs)
+    for path in [paths.projects, paths.models, paths.cache] { ensure_dir(path)? }
+}
+
+priv fn db_path(s: ProjectStore) -> str { std.path.join(s.root, "app.db") }
+
+priv fn migrate() needs { sql.Db } fails { sql.Error, Error } {
+    let version = sql.scalar<i64>("PRAGMA user_version", [])?
+    if version == 0 {
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            let _ = tx.exec(sql.frag("CREATE TABLE projects(id TEXT PRIMARY KEY NOT NULL, directory TEXT NOT NULL, data TEXT NOT NULL)"))?
+            let _ = tx.exec(sql.frag("""
+                CREATE TABLE chapters(project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    id TEXT NOT NULL, position INTEGER NOT NULL, file TEXT NOT NULL,
+                    data TEXT NOT NULL, PRIMARY KEY(project_id, id), UNIQUE(project_id, position))
+            """))?
+            let _ = tx.exec(sql.frag("CREATE TABLE settings(id INTEGER PRIMARY KEY, data TEXT NOT NULL)"))?
+            let _ = tx.exec(sql.frag("""
+                CREATE TABLE generations(id TEXT PRIMARY KEY NOT NULL,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    created INTEGER NOT NULL, data TEXT NOT NULL)
+            """))?
+            let _ = tx.exec(sql.frag("CREATE INDEX generations_by_project ON generations(project_id, created, id)"))?
+            let _ = tx.exec(sql.frag("PRAGMA user_version = 1"))?
+        })?
+    } else if version != 1 && version != 2 {
+        fail Error { message: "対応していないDBのバージョンです: ${version}" }
+    }
+    if version <= 1 {
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            let _ = tx.exec(sql.frag("CREATE TABLE drafts(project_id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL)"))?
+            let _ = tx.exec(sql.frag("PRAGMA user_version = 2"))?
+        })?
+    }
+}
+
+pub fn open(root: str) -> ProjectStore needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    ensure_dir(root)?
+    let s = ProjectStore { root: std.path.normalize(root) }
+    for name in ["projects", "models", "batches", "cache"] {
+        ensure_dir(std.path.join(s.root, name))?
+    }
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            migrate()?
+            create_dirs(s, read_settings()?)?
+        }
+    } catch {
+        Error { message } => fail Error { message: message },
+        std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
+        e => fail Error { message: "データベースを開けませんでした: ${e}" }
+    }
+    s
+}
+
+priv fn read_settings() -> studio.Settings needs { sql.Db } fails { sql.Error, std.json.Bad } {
+    let row = sql.scalar_opt<str>("SELECT data FROM settings WHERE id=1", [])?
+    match row {
+        .Some(data) => std.json.decode<studio.Settings>(data)?,
+        .None => studio.Settings {}
+    }
+}
+
+pub fn settings(s: ProjectStore) -> studio.Settings needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            configured_dirs(s, read_settings()?)
+        }
+    } catch {
+        std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
+        e => fail Error { message: "設定を読み込めませんでした: ${e}" }
+    }
+}
+
+pub fn set_settings(s: ProjectStore, prefs: studio.Settings) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let paths = configured_dirs(s, prefs)
+    create_dirs(s, paths)?
+    let data = std.json.encode(paths)
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            let _ = sql.exec("INSERT INTO settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", [sql.text(data)])?
+        }
+    } catch {
+        e => fail Error { message: "設定を保存できませんでした: ${e}" }
+    }
+}
+
+priv fn chapter_path(directory: str, file: str) -> str {
+    std.path.join(std.path.join(directory, "manuscript"), file)
+}
+
+priv fn load_project(row: ProjectRow, with_body: bool) -> studio.Project needs { sql.Db, std.sys.Fs } fails { sql.Error, std.json.Bad, std.sys.IoError, std.Malformed, Error } {
+    let project = std.json.decode<studio.Project>(row.data)?
+    if project.id != row.id { fail Error { message: "作品のIDが一致しません: ${row.id}" } }
+    let chapters = sql.query_as<ChapterRow>("SELECT id,file,data FROM chapters WHERE project_id=? ORDER BY position", [sql.text(row.id)])?
+    project.chapters = []
+    for entry in chapters {
+        let chapter = std.json.decode<studio.Chapter>(entry.data)?
+        if chapter.id != entry.id { fail Error { message: "章のIDが一致しません: ${entry.id}" } }
+        if with_body { chapter.body = std.sys.Fs.read_text(chapter_path(row.directory, entry.file))? }
+        project.chapters.push(chapter)
+    }
+    project
+}
+
+pub fn load(s: ProjectStore, id: str) -> studio.Project needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            let row = sql.query_one<ProjectRow>("SELECT id,directory,data FROM projects WHERE id=?", [sql.text(id)])?
+            load_project(row, true)?
+        }
+    } catch {
+        Error { message } => fail Error { message: message },
+        std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
+        std.sys.IoError { path, kind } => fail Error { message: "ファイルの読み書きに失敗しました: ${path}: ${kind}" },
+        std.Malformed { at } => fail Error { message: "データの形式が不正です: ${at}" },
+        e => fail Error { message: "作品を読み込めませんでした: ${id}: ${e}" }
+    }
+}
+
+// Opening a project must not publish its recovery draft or rewrite chapters.
+pub fn visit(s: ProjectStore, id: str) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let now = std.sys.Clock.wall().ns
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            sql.tx_write(|mut tx: sql.Tx| -> () {
+                let raw = tx.scalar<str>(sql"SELECT data FROM projects WHERE id=$id")?
+                let project = std.json.decode<studio.Project>(raw)?
+                project.opened = now
+                let data = std.json.encode(project)
+                let _ = tx.exec(sql"UPDATE projects SET data=$data WHERE id=$id")?
+            })?
+        }
+    } catch {
+        std.json.Bad { .. } => fail Error { message: "作品情報の形式が不正です" },
+        e => fail Error { message: "最近の作品を更新できませんでした ${e}" }
+    }
+    now
+}
+
+pub fn list(s: ProjectStore) -> Vec<studio.Project> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            let result: Vec<studio.Project> = []
+            for row in sql.query_as<ProjectRow>("SELECT id,directory,data FROM projects ORDER BY id", [])? {
+                result.push(load_project(row, false)?)
+            }
+            result
+        }
+    } catch {
+        Error { message } => fail Error { message: message },
+        std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
+        std.sys.IoError { path, kind } => fail Error { message: "ファイルの読み書きに失敗しました: ${path}: ${kind}" },
+        std.Malformed { at } => fail Error { message: "データの形式が不正です: ${at}" },
+        e => fail Error { message: "作品一覧を読み込めませんでした: ${e}" }
+    }
+}
+
+pub fn project_dir(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            sql.scalar<str>("SELECT directory FROM projects WHERE id=?", [sql.text(id)])?
+        }
+    } catch {
+        e => fail Error { message: "作品の保存先を取得できませんでした: ${id}: ${e}" }
+    }
+}
+
+priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generation]) needs { sql.Db, std.sys.Fs, std.sys.Random } fails { sql.Error, std.json.Bad, std.sys.IoError, std.Malformed, Error } {
+    let _ = std.Uuid.parse(p.id)?
+    let directory = match sql.scalar_opt<str>("SELECT directory FROM projects WHERE id=?", [sql.text(p.id)])? {
+        .Some(path) => path,
+        .None => std.path.join(configured_dirs(s, read_settings()?).projects, p.id)
+    }
+    for name in ["manuscript", "assets", "images", "snapshots", "exports"] {
+        ensure_dir(std.path.join(directory, name))?
+    }
+    let saved_chapters = sql.query_as<ChapterRow>("SELECT id,file,data FROM chapters WHERE project_id=?", [sql.text(p.id)])?
+    let filenames = Vec.new<str>()
+    let chapter_ids = Set.new<str>()
+    for chapter in p.chapters {
+        if chapter.id == "" || !chapter_ids.insert(chapter.id.clone()) {
+            fail Error { message: "空または重複した章IDです: ${chapter.id}" }
+        }
+        let file = ""
+        for old in saved_chapters {
+            if old.id == chapter.id {
+                if std.sys.Fs.read_text(chapter_path(directory, old.file))? == chapter.body { file = old.file.clone() }
+                break
+            }
+        }
+        if file == "" {
+            // A new immutable revision is written before publishing any database reference.
+            file = "${new_id()?}.md"
+            let path = chapter_path(directory, file)
+            if std.sys.Fs.exists(path)? { fail Error { message: "原稿ファイルが既に存在します: ${path}" } }
+            std.sys.write_text(path, chapter.body)?
+        }
+        filenames.push(file)
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(directory))?
+    if std.path.parent_view(directory) is .Some(parent) {
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(parent.clone()))?
+    }
+    let metadata = p.clone()
+    metadata.chapters = []
+    let data = std.json.encode(metadata)
+    let id = p.id.clone()
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        let _ = tx.exec(sql"INSERT INTO projects VALUES($id,$directory,$data) ON CONFLICT(id) DO UPDATE SET data=excluded.data")?
+        let _ = tx.exec(sql"DELETE FROM chapters WHERE project_id=$id")?
+        for i in 0..p.chapters.len() {
+            let chapter = p.chapters[i].clone()
+            chapter.body = ""
+            let chapter_data = std.json.encode(chapter)
+            let file = filenames[i].clone()
+            let chapter_id = chapter.id.clone()
+            let pos = i.to_i64()
+            let _ = tx.exec(sql"INSERT INTO chapters VALUES($id,$chapter_id,$pos,$file,$chapter_data)")?
+        }
+        for g in runs {
+            let run_data = std.json.encode(g)
+            let _ = tx.exec(sql"INSERT INTO generations VALUES(${g.id},$id,${g.created},$run_data)")?
+        }
+        let _ = tx.exec(sql"DELETE FROM drafts WHERE project_id=$id")?
+    })?
+}
+
+pub fn save(s: ProjectStore, p: studio.Project) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            save_project(s, p, [])?
+        }
+    } catch {
+        Error { message } => fail Error { message: message },
+        std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
+        std.sys.IoError { path, kind } => fail Error { message: "ファイルの読み書きに失敗しました: ${path}: ${kind}" },
+        std.Malformed { at } => fail Error { message: "データの形式が不正です: ${at}" },
+        e => fail Error { message: "作品を保存できませんでした: ${p.id}: ${e}" }
+    }
+}
+
+pub fn remove(s: ProjectStore, id: str) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            // Retain the project's files for recovery after removal from the catalog.
+            sql.tx_write(|mut tx: sql.Tx| -> () {
+                if tx.scalar<i64>(sql"SELECT count(*) FROM drafts WHERE project_id=$id")? > 0 {
+                    fail Error { message:"未保存の下書きがあります。作品を開き、復旧または破棄を選んでください。" }
+                }
+                let _ = tx.exec(sql"DELETE FROM projects WHERE id=$id")?
+            })?
+        }
+    } catch {
+        Error { message } => fail Error { message },
+        e => fail Error { message: "作品を削除できませんでした: ${id}: ${e}" }
+    }
+}
+
+pub fn record(s: ProjectStore, g: studio.Generation) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let data = std.json.encode(g)
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            let _ = sql.exec("INSERT INTO generations VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,created=excluded.created,data=excluded.data",
+                [sql.text(g.id), sql.text(g.project_id), sql.int(g.created), sql.text(data)])?
+        }
+    } catch {
+        e => fail Error { message: "生成履歴を保存できませんでした: ${e}" }
+    }
+}
+
+pub fn history(s: ProjectStore, id: str) -> Vec<studio.Generation> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            let result: Vec<studio.Generation> = []
+            for row in sql.query_as<DataRow>("SELECT data FROM generations WHERE project_id=? ORDER BY created,id", [sql.text(id)])? {
+                result.push(std.json.decode<studio.Generation>(row.data)?)
+            }
+            result
+        }
+    } catch {
+        std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
+        e => fail Error { message: "生成履歴を読み込めませんでした: ${e}" }
+    }
+}
+
+pub fn verify(s: ProjectStore) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    try {
+        provide { sql.sqlite.Open(db_path(s), .{}) } {
+            if sql.scalar<str>("PRAGMA integrity_check", [])? != "ok" {
+                fail Error { message: "データベースの整合性検証に失敗しました。" }
+            }
+            if sql.query_as<ForeignKeyRow>("PRAGMA foreign_key_check", [])?.len() != 0 {
+                fail Error { message: "データベースの外部キーの整合性検証に失敗しました。" }
+            }
+            for row in sql.query_as<ProjectRow>("SELECT id,directory,data FROM projects", [])? {
+                let _ = load_project(row, true)?
+            }
+            for row in sql.query_as<DataRow>("SELECT data FROM drafts", [])? {
+                let _ = std.json.decode<studio.Project>(row.data)?
+            }
+            for row in sql.query_as<DataRow>("SELECT data FROM generations", [])? {
+                let _ = std.json.decode<studio.Generation>(row.data)?
+            }
+        }
+    } catch {
+        Error { message } => fail Error { message: message },
+        std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
+        std.sys.IoError { path, kind } => fail Error { message: "ファイルの読み書きに失敗しました: ${path}: ${kind}" },
+        std.Malformed { at } => fail Error { message: "データの形式が不正です: ${at}" },
+        e => fail Error { message: "保存データの整合性検証に失敗しました: ${e}" }
+    }
+}

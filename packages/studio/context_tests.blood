@@ -1,0 +1,93 @@
+namespace studio.context
+
+fn sample_field(key: str, value: str) -> studio.Field { studio.Field { key:key.clone(), value:value.clone() } }
+
+fn long_text(head: str, tail: str) -> str {
+    let text = head.clone()
+    for _ in 0..900 { text.push("静かな海辺を歩いた。") }
+    text.push(tail)
+    text
+}
+
+test "first chapter uses selected entities, relationships, tags and writing profile" {
+    let p = studio.Project {
+        id:"work", title:"冬の港",
+        meta:[sample_field("視点","一人称"),sample_field("文体","簡潔"),sample_field("タグ","灯台")],
+        idea:[sample_field("NG要素","残酷描写なし")],
+        entities:[
+            studio.Entity { id:"hero-01", kind:"Character", name:"澪", links:[studio.Link { target:"group-02", kind:"所属" }],
+                fields:[sample_field("性格","慎重")] },
+            studio.Entity { id:"group-02", kind:"Organization", name:"灯台の会", fields:[sample_field("使命","灯火の保全")] },
+            studio.Entity { id:"place-03", kind:"Location", name:"北港", fields:[sample_field("タグ","灯台"),sample_field("地形","入り江")] },
+            studio.Entity { id:"unrelated-99", name:"無関係な遠国の王", updated:100 }
+        ],
+        chapters:[studio.Chapter { id:"chapter-01", title:"始まり", outline:[sample_field("目的","澪の出発")] }]
+    }
+    let instruction = "澪に関する候補を作成。独自追加指示XYZ"
+    let text = build(p,0,"人物を生成",instruction,4096,768)?
+    assert text.contains("冬の港") && text.contains("一人称") && text.contains("残酷描写なし")
+    assert text.contains("hero-01") && text.contains("group-02") && text.contains("place-03")
+    assert text.contains("chapter-01") && text.contains("所属")
+    assert !text.contains("unrelated-99") && !text.contains("独自追加指示XYZ")
+    assert !text.contains("直近本文") && !text.contains("確定 Story State")
+}
+
+test "long novel includes previous ending and confirmed history within the token budget" {
+    let p = studio.Project { id:"series",title:"長編" }
+    let body = long_text("遠い過去本文の目印","遠い過去本文末の目印")
+    for i in 0..100 {
+        p.chapters.push(studio.Chapter { id:"chapter-$i",title:"第$i章",body:body.clone() })
+    }
+    p.chapters[2].title = "失われた海図"
+    p.chapters[2].summary = [sample_field("要約","古い関連章の要約")]
+    p.chapters[70].summary = [sample_field("要約","無関係な過去の要約")]
+    p.chapters[94].body = long_text("直前章の冒頭の目印","直前章の結末の目印")
+    p.chapters[94].summary = [sample_field("要約","直前章の確定要約")]
+    p.chapters[94].state = [sample_field("人物状態","澪は灯台にいる")]
+    p.chapters[95].title = "現在章"
+    p.chapters[95].body = long_text("現在章本文の冒頭の目印","現在章本文の末尾の目印")
+    p.chapters[95].outline = [sample_field("目的","海図の謎"),sample_field("人物","澪")]
+    p.chapters[96].body = "未来章本文の目印"
+    p.plot = [sample_field("前提","灯台の謎"),sample_field("伏線","失われた海図")]
+    p.entities = [studio.Entity { id:"hero-01",name:"澪" }]
+    let instruction = "失われた海図を参照し、次の章を日本語で執筆する。"
+    let text = build(p,95,"単章生成",instruction,8192,768)?
+    assert text.contains("chapter-95") && text.contains("海図の謎")
+    assert text.contains("直前章の結末の目印")
+    assert text.contains("澪は灯台にいる") && text.contains("直前章の確定要約")
+    assert text.contains("古い関連章の要約") && text.contains("chapter-2")
+    assert !text.contains("遠い過去本文の目印") && !text.contains("直前章の冒頭の目印")
+    assert !text.contains("現在章本文の冒頭の目印") && !text.contains("未来章本文の目印")
+    assert !text.contains("無関係な過去の要約")
+    let short = build(p,95,"単章生成",instruction,4096,768)?
+    assert short.len()+instruction.len()+"単章生成".len()+128+768 <= 4096
+    assert short.contains("直前章の結末の目印")
+    std.bytes.validate_utf8(short)?
+}
+
+test "analysis reads the current chapter rather than previous or future manuscript" {
+    let p = studio.Project { id:"work",title:"作品",chapters:[
+        studio.Chapter { id:"old",title:"過去章",body:"以前の本文だけの目印",
+            state:[sample_field("現在地","旧灯台")],summary:[sample_field("要約","既存の要約")] },
+        studio.Chapter { id:"current",title:"現在章",body:long_text("今回本文の冒頭の目印","今回本文末尾の目印"),
+            outline:[sample_field("目的","新しい事件")],state:[sample_field("現在地","今回章の既存状態")] },
+        studio.Chapter { id:"future",title:"未来章",body:"未来の本文だけの目印" }
+    ] }
+    for operation in ["章要約","物語状態の更新"] {
+        let text = build(p,1,operation,"この章を分析する",4096,768)?
+        assert text.contains("今回本文の冒頭の目印") && text.contains("今回本文末尾の目印")
+        assert text.contains("旧灯台") && text.contains("既存の要約") && text.contains("ID=current")
+        assert !text.contains("以前の本文だけの目印") && !text.contains("未来の本文だけの目印")
+        assert !text.contains("今回章の既存状態")
+        assert text.len()+"この章を分析する".len()+operation.len()+128+768 <= 4096
+    }
+}
+
+test "oversized mandatory instruction fails before generating a context" {
+    let p = studio.Project { id:"work",title:"作品" }
+    let instruction = long_text("必須","命令")
+    assert (try build(p,0,"アイデアを展開",instruction,4096,768)).is_err()
+    assert (try build(p,0,"アイデアを展開","案",768,768)).is_err()
+    let text = build(p,0,"アイデアを展開","案",4096,768)?
+    assert text.contains("作品")
+}

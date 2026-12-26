@@ -49,3 +49,8 @@ jobs:
           "$RUNNER_TEMP/storage-probe" crash-write "$db" || status=$?
           test "$status" -eq 137
           "$RUNNER_TEMP/storage-probe" recover "$db"
+          project=$(mktemp -d)/library
+          status=0
+          "$RUNNER_TEMP/storage-probe" project-crash "$project" || status=$?
+          test "$status" -eq 137
+          "$RUNNER_TEMP/storage-probe" project-recover "$project"
