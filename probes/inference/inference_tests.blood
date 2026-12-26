@@ -1,0 +1,25 @@
+namespace inference
+
+test "llama.h b13368 by-value structs on Linux x86-64" {
+    assert std.mem.size_of<ModelParams>() == 80
+    assert std.mem.align_of<ModelParams>() == 8
+    assert std.mem.size_of<ContextParams>() == 176
+    assert std.mem.align_of<ContextParams>() == 8
+}
+
+test "emit preserves Japanese characters split across tokens" {
+    provide { std.sys.Stdio.Capture } {
+        let pending = std.bytes.Bytes.new()
+        let text: [u8] = "澪"
+        emit(mut pending, text[..2])?
+        assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
+        emit(mut pending, text[2..])?
+        assert std.sys.Stdio.Capture.stdout_text()? == "澪"
+    }
+}
+
+test "VRAM check leaves room for the context before loading" {
+    let gguf: u64 = 3106738272
+    assert (try check_vram(gguf, gguf)).is_err()
+    check_vram(16 * 1024 * 1024 * 1024, gguf)?
+}

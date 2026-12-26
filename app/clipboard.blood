@@ -1,0 +1,202 @@
+namespace app.wire
+
+pub extern service ClipboardIO {
+    fn pipe(@ptr mut fds: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2"
+    fn wait(@ptr mut fds: [std.os.PollFd], count: u64, timeout: i32) -> i32 fails { std.os.Errno } = "poll"
+}
+
+priv const UTF8: str = "text/plain;charset=utf-8"
+
+priv struct Offer {
+    id: u32 = 0
+    mime: str = ""
+}
+
+priv struct Transfer {
+    fd: i32
+    data: str
+    pos: u64 = 0
+}
+
+pub struct Clipboard {
+    priv pending: Offer
+    priv selection: Offer
+    priv drag: u32 = 0
+    priv sources: Map<u32, str>
+    priv sending: Vec<Transfer> = []
+    priv reader: i32 = -1
+    priv incoming: std.bytes.Bytes
+}
+
+pub fn clipboard() -> Clipboard {
+    Clipboard { pending: Offer {}, selection: Offer {}, sources: Map.new<u32, str>(), incoming: std.bytes.Bytes.new() }
+}
+
+pub fn close_clipboard(board: Clipboard) needs { Unix } {
+    if board.reader >= 0 { close_fd(board.reader) }
+    for job in board.sending { close_fd(job.fd) }
+}
+
+pub fn cancel_paste(mut board: Clipboard) needs { Unix } {
+    if board.reader < 0 { return }
+    close_fd(board.reader)
+    board.reader = -1
+    board.incoming.clear()
+}
+
+pub fn copy(mut c: Connection, w: Window, mut board: Clipboard, serial: u32, value: str) needs { IO } fails { Protocol, std.os.Errno } {
+    if value.is_empty() { return }
+    let id = allocate(mut c)
+    request(c, w.manager, 0, [id])?
+    label(c, id, 0, UTF8)?
+    label(c, id, 0, "text/plain")?
+    label(c, id, 0, "UTF8_STRING")?
+    request(c, w.data, 1, [id, serial])?
+    // A send for the previous source can still precede its cancelled event.
+    board.sources.insert(id, value.clone())
+}
+
+// Request data only on paste. Even an offer from this window follows the
+// compositor's selection so a later external copy cannot use stale local text.
+pub fn paste(c: Connection, mut board: Clipboard) needs { IO, ClipboardIO, std.os.Libc } fails { Protocol, std.os.Errno } {
+    if board.reader >= 0 || board.selection.mime.is_empty() { return }
+    let ends = [0i32; 2]
+    let _ = ClipboardIO.pipe(mut ends, std.os.O_CLOEXEC)?
+    defer close_fd(ends[1])
+    errdefer close_fd(ends[0])
+    // Only our end may be nonblocking. The external writer may use blocking I/O.
+    std.os.fcntl_nonblocking(ends[0], true)?
+    let body = std.bytes.Bytes.new()
+    string(mut body, board.selection.mime)
+    send_fd(c, board.selection.id, 1, move body, ends[1])?
+    board.reader = ends[0]
+}
+
+priv fn priority(mime: str) -> u8 {
+    if mime.eq_fold(UTF8) || mime.eq_fold("text/plain; charset=utf-8") { 3 }
+    else if mime == "UTF8_STRING" { 2 }
+    else if mime == "text/plain" { 1 }
+    else { 0 }
+}
+
+priv fn drop_selection(c: Connection, mut board: Clipboard) needs { IO } fails { Protocol, std.os.Errno } {
+    if board.selection.id != 0 {
+        request(c, board.selection.id, 2, [])?
+        board.selection = Offer {}
+    }
+}
+
+pub fn clipboard_event(mut c: Connection, w: Window, mut board: Clipboard, e: Event) needs { IO, std.os.Libc } fails { Protocol, std.os.Errno, std.Malformed } {
+    if e.id == w.data {
+        if e.opcode == 0 {
+            board.pending = Offer { id: arg(e, 0) }
+        } else if e.opcode == 5 {
+            drop_selection(c, mut board)?
+            if arg(e, 0) != 0 {
+                board.selection = std.mem.replace(mut board.pending, Offer {})
+            }
+        } else if e.opcode == 1 {
+            board.drag = arg(e, 4)
+            board.pending = Offer {}
+        } else if (e.opcode == 2 || e.opcode == 4) && board.drag != 0 {
+            request(c, board.drag, 2, [])?
+            board.drag = 0
+        }
+    } else if e.id == w.keyboard && e.opcode == 2 {
+        drop_selection(c, mut board)?
+    } else if e.id == board.pending.id && e.opcode == 0 {
+        let mime = text(e, 0)?
+        if priority(mime) > priority(board.pending.mime) { board.pending.mime = move mime }
+    } else if board.sources.get_view(e.id) is .Some(content) {
+        if e.opcode == 1 {
+            let fd = take_fd(mut c)?
+            errdefer close_fd(fd)
+            if priority(text(e, 0)?) == 0 {
+                close_fd(fd)
+                return
+            }
+            std.os.fcntl_nonblocking(fd, true)?
+            board.sending.push(Transfer { fd, data: content.to_owned() })
+        } else if e.opcode == 2 {
+            request(c, e.id, 1, [])?
+            let _ = board.sources.remove(e.id)
+        }
+    }
+}
+
+pub enum Ready { Wayland, Paste(str), InvalidPaste, Extra, Repeat }
+
+priv fn read_paste(mut board: Clipboard) -> Option<Ready> needs { Unix, std.os.Libc } {
+    let chunk = [0u8; 16384]
+    let n = try { std.sys.read_raw(board.reader, mut chunk)? } catch {
+        std.os.Errno { code } => {
+            if code == std.os.EAGAIN { return .None }
+            cancel_paste(mut board)
+            return .Some(.InvalidPaste)
+        },
+    }
+    if n > 0 {
+        board.incoming.push_bytes(chunk[..n])
+        return .None
+    }
+    close_fd(board.reader)
+    board.reader = -1
+    let bytes = std.mem.take(mut board.incoming)
+    let value = std.bytes.Bytes.into_str(move bytes) ?? return .Some(.InvalidPaste)
+    .Some(.Paste(move value))
+}
+
+priv fn send_chunk(mut job: Transfer) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let bytes: [u8] = job.data
+    let n = try { std.os.Libc.write(job.fd, bytes[job.pos..])? } catch {
+        std.os.Errno { code } => {
+            if code == std.os.EAGAIN || code == std.os.EINTR { return false }
+            if code == std.os.EPIPE || code == std.os.ECONNRESET { return true }
+            fail std.os.Errno { code }
+        },
+    }
+    job.pos += n.to_u64()
+    n == 0 || job.pos == bytes.len()
+}
+
+priv fn watch(fd: i32, events: i16) -> std.os.PollFd {
+    std.os.PollFd { fd, events, revents: 0 }
+}
+
+// A self-paste has both ends of the pipe in this process. Wait for the pipe
+// and Wayland together so neither the send callback nor input events starve.
+pub fn clipboard_wait(c: Connection, mut board: Clipboard, extra_fd: i32, deadline: u64) -> Ready needs { Unix, ClipboardIO, std.os.Libc, std.sys.Process } fails { std.os.Errno } {
+    let queued = c.queued.len() - c.pos
+    let buffered = queued >= 8 && queued >= (std.bytes.load_u32_le(c.queued.view_of(), c.pos + 4) >> 16).to_u64()
+    loop {
+        if board.reader < 0 && board.sending.is_empty() && extra_fd < 0 && deadline == 0 { return .Wayland }
+        let fds = Vec.with_capacity<std.os.PollFd>(board.sending.len() + 3)
+        fds.push(watch(c.socket, std.os.POLLIN))
+        fds.push(watch(extra_fd, std.os.POLLIN))
+        fds.push(watch(board.reader, std.os.POLLIN))
+        for job in board.sending { fds.push(watch(job.fd, std.os.POLLOUT)) }
+        let count = fds.len()
+        let now = std.perf.now_ns()
+        let timeout = if buffered { 0i32 } else if deadline == 0 { -1i32 }
+            else if now >= deadline { 0i32 } else { ((deadline-now+999_999)/1_000_000).to_i32() }
+        let ready = ClipboardIO.wait(mut fds, count, timeout)?
+        if ready == 0 && !buffered { return .Repeat }
+        if !board.sending.is_empty() {
+            let guard = std.sys.ignore_sigpipe_scoped()?
+            defer std.sys.SigpipeGuard.restore(move guard)
+            let i = board.sending.len()
+            while i > 0 {
+                i -= 1
+                if fds[3+i].revents != 0 && send_chunk(mut board.sending[i])? {
+                    close_fd(board.sending[i].fd)
+                    let _ = board.sending.try_remove(i)
+                }
+            }
+        }
+        if fds[2].revents != 0 {
+            if read_paste(mut board) is .Some(result) { return result }
+        }
+        if fds[1].revents != 0 { return .Extra }
+        if buffered || fds[0].revents != 0 { return .Wayland }
+    }
+}

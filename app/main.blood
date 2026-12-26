@@ -1,0 +1,192 @@
+namespace app
+
+priv fn cleanup(ctl: Controls) needs { app.keys.Xkb } {
+    if ctl.keyboard != 0 { app.keys.Xkb.drop_state(ctl.keyboard) }
+}
+
+priv fn selection(b: Book) -> (u64,u64) {
+    if b.mode == .Body { (b.doc.cursor,b.doc.anchor) }
+    else { (b.field.cursor,b.field.anchor) }
+}
+
+priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.wire.Clipboard, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event) -> bool needs { app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, std.sys.Fs, std.os.Libc } fails { app.wire.Protocol, std.os.Errno } {
+    let state = ctl.keyboard
+    if e.opcode == 0 {
+        app.keys.stop(mut ctl.repeat)
+        let fd = app.wire.take_fd(mut c)?
+        if app.wire.arg(e,0) == 0 {
+            app.wire.close_fd(fd)
+            cleanup(ctl)
+            ctl.keyboard = 0
+            return true
+        }
+        let next = app.keys.load(fd, app.wire.arg(e,1).to_u64())?
+        if state != 0 { app.keys.Xkb.drop_state(state) }
+        ctl.keyboard = next
+    } else if e.opcode == 1 || e.opcode == 2 {
+        app.keys.stop(mut ctl.repeat)
+        ctl.focus = e.opcode == 1
+    } else if e.opcode == 5 {
+        app.keys.configure(mut ctl.repeat,app.wire.arg(e,0),app.wire.arg(e,1))
+    } else if e.opcode == 3 && state != 0 {
+        let code = app.wire.arg(e,2)+8
+        if app.wire.arg(e,3) == 0 {
+            if ctl.repeat.code == code { app.keys.stop(mut ctl.repeat) }
+            return true
+        }
+        let key = app.keys.Xkb.lower(app.keys.Xkb.symbol(state,code))
+        app.keys.stop(mut ctl.repeat)
+        if key == 65480 {
+            ctl.fullscreen = !ctl.fullscreen
+            if ctl.fullscreen { app.wire.request(c,w.top,11,[0])? }
+            else { app.wire.request(c,w.top,12,[])? }
+            return true
+        }
+        let ctrl = app.keys.Xkb.active(state,c"Control",8) > 0
+        if ctrl {
+            if key == 99 || key == 120 {
+                let value = if b.mode == .Body { app.editor.selected(b.doc) } else { app.editor.selected(b.field) }
+                app.wire.copy(mut c,w,mut board,app.wire.arg(e,0),value)?
+                if key == 120 && !value.is_empty() {
+                    if b.mode == .Body { app.editor.erase(mut b.doc,true) }
+                    else { app.editor.erase(mut b.field,true) }
+                }
+                return true
+            }
+            if key == 118 {
+                app.wire.paste(c,mut board)?
+                return true
+            }
+        }
+        if ctl.focus && (!ctrl || (key >= 65360 && key <= 65367)) &&
+            app.keys.Xkb.repeats(app.keys.Xkb.state_keymap(state),code) != 0 {
+            app.keys.start(mut ctl.repeat,code,std.perf.now_ns())
+        }
+        return keypress(mut b,mut l,state,code)
+    } else if e.opcode == 4 && state != 0 {
+        let _ = app.keys.Xkb.modifiers(state,app.wire.arg(e,1),app.wire.arg(e,2),app.wire.arg(e,3),0,0,app.wire.arg(e,4))
+    }
+    true
+}
+
+priv fn redraw(mut c: app.wire.Connection, mut w: app.wire.Window, mut ctl: Controls, b: Book, mut l: app.layout.Layout) needs { app.wire.IO, app.paint.Cairo, std.mem.Arena } fails { std.os.Errno, app.wire.Protocol, std.Malformed } {
+    let buf = app.wire.buffer(w)?
+    defer app.wire.release(buf)
+    let p = app.paint.draw(buf,w,b,mut l,ctl)?
+    let x = std.num.clamp(p.x,0.0,w.width.to_f64()).to_u32()
+    let y = std.num.clamp(p.y,0.0,w.height.to_f64()).to_u32()
+    if b.mode == .Body { app.ime.update(c,w.input,mut ctl.ime,b.doc,x,y,l.font+6)? }
+    else { app.ime.update(c,w.input,mut ctl.ime,b.field,x,y,22)? }
+    app.wire.present(mut c,mut w,buf)?
+}
+
+pub fn main() -> u8 fails { std.os.Errno, std.Malformed, std.NotFound } {
+    provide { std.sys.Host, std.os.Libc, app.wire.Unix, app.wire.ClipboardIO, app.keys.Xkb, app.paint.Cairo, app.a11y.Native, std.Unsafe } {
+        try {
+            run()?
+            0
+        } catch {
+            app.wire.Protocol { reason } => {
+                std.sys.Stdio.eprintln(reason)
+                1
+            },
+            _ => ?
+        }
+    }
+}
+
+priv fn run() needs {
+    std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc,
+    app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, app.paint.Cairo, app.a11y.Native
+} fails { std.os.Errno, app.wire.Protocol, std.Malformed, std.NotFound } {
+    let name = std.os.env("WAYLAND_DISPLAY")?
+    let path = if name.starts_with("/") { name.clone() } else { std.path.join(std.os.env("XDG_RUNTIME_DIR")?, name) }
+    let socket = std.os.unix_connect(path)?
+    defer std.os.close(move socket)?
+    let c = app.wire.open(socket.borrow().raw_fd())?
+    defer app.wire.close(c)
+    let w = app.wire.window(mut c)?
+    let ctl = Controls {}
+    defer cleanup(ctl)
+    let board = app.wire.clipboard()
+    defer app.wire.close_clipboard(board)
+    let a11y = app.a11y.init()
+    defer app.a11y.close(move a11y)
+    let b = book(std.os.args())
+    let l = app.layout.Layout {}
+    loop {
+        let changed = false
+        b.focus_changed = false
+        let focused = ctl.focus
+        let range = selection(b)
+        match app.wire.clipboard_wait(c,mut board,app.a11y.fd(a11y),ctl.repeat.deadline)? {
+            .Wayland => {
+                let e = app.wire.next(mut c)?
+                if !app.wire.configure(mut c,mut w,e)? { break }
+                if e.id == w.seat && e.opcode == 0 {
+                    if w.pointer == 0 { ctl.drag = false }
+                    if w.keyboard == 0 {
+                        app.keys.stop(mut ctl.repeat)
+                        cleanup(ctl)
+                        ctl.keyboard = 0
+                        ctl.focus = false
+                        w.dirty = true
+                    }
+                }
+                app.wire.clipboard_event(mut c,w,mut board,e)?
+                if e.id == w.keyboard {
+                    if !keyboard(mut c,w,mut board,mut ctl,mut b,mut l,e)? { break }
+                    changed = e.opcode == 1 || e.opcode == 2 || (e.opcode == 3 && app.wire.arg(e,3) == 1)
+                } else if e.id == w.pointer {
+                    changed = pointer(c,w,mut ctl,mut b,mut l,e)?
+                } else if e.id == w.input {
+                    let edited = if b.mode == .Body { app.ime.event(c,mut ctl.ime,mut b.doc,e)? }
+                        else { app.ime.event(c,mut ctl.ime,mut b.field,e)? }
+                    if edited {
+                        l.reveal = true
+                        w.dirty = true
+                    }
+                }
+            },
+            .Paste(text) => {
+                if text.contains("\0") { b.notice = "貼り付けできない文字が含まれています" }
+                else if !text.is_empty() {
+                    if b.mode == .Body { app.editor.insert(mut b.doc,text) }
+                    else { app.editor.insert(mut b.field,text) }
+                    l.reveal = true
+                }
+                changed = true
+            },
+            .InvalidPaste => {
+                b.notice = "UTF-8 のテキストを貼り付けてください"
+                w.dirty = true
+            },
+            .Extra => app.a11y.process(mut a11y,ctl.focus && b.mode == .Body,b.doc.cursor,b.doc.body),
+            .Repeat => {
+                if !keypress(mut b,mut l,ctl.keyboard,ctl.repeat.code) { break }
+                ctl.repeat.deadline = std.perf.now_ns() + ctl.repeat.period
+                changed = true
+            }
+        }
+        // A pipe may deliver the paste several input events after Ctrl+V.
+        if b.focus_changed || (focused && !ctl.focus) || selection(b) != range {
+            app.wire.cancel_paste(mut board)
+        }
+        if b.focus_changed {
+            app.keys.stop(mut ctl.repeat)
+            app.ime.refocus(c,w.input,mut ctl.ime)?
+        }
+        if changed {
+            ctl.ime.notify = true
+            ctl.ime.external = true
+            ctl.ime.just_deleted = false
+            ctl.ime.hidden = false
+            w.dirty = true
+        }
+        if w.configured && w.dirty && w.frame == 0 {
+            app.a11y.process(mut a11y,ctl.focus && b.mode == .Body,b.doc.cursor,b.doc.body)
+            provide { std.mem.Arena } { redraw(mut c,mut w,mut ctl,b,mut l)? }
+        }
+    }
+    app.wire.destroy(c,w)?
+}

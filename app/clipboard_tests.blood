@@ -1,0 +1,97 @@
+namespace app.wire
+
+priv fn test_window() -> Window {
+    Window { base: 1, shm: 2, surface: 3, shell: 4, top: 5, seat: 6, cursor_manager: 7,
+             input: 8, data: 9, manager: 10, viewport: 11, fractional: 12 }
+}
+
+priv fn offer_text(server: Connection, mut c: Connection, w: Window, mut board: Clipboard) needs { IO, std.os.Libc } fails { Protocol, std.os.Errno, std.Malformed } {
+    let id = 0xff000000u32
+    request(server, w.data, 0, [id])?
+    label(server, id, 0, "text/plain")?
+    label(server, id, 0, "text/plain;charset=UTF-8")?
+    request(server, w.data, 5, [id])?
+    for _ in 0..4 {
+        let event = next(mut c)?
+        clipboard_event(mut c, w, mut board, event)?
+    }
+}
+
+test "self-paste handles a full pipe and dispatches cancellation during transfer" {
+    provide { std.sys.Host, std.os.Libc, std.Unsafe, Unix, ClipboardIO } {
+        let (a, b) = std.os.unix_pair()?
+        defer std.os.close(move a)?
+        defer std.os.close(move b)?
+        let c = open(a.borrow().raw_fd())?
+        defer close(c)
+        let server = open(b.borrow().raw_fd())?
+        defer close(server)
+        let w = test_window()
+        let board = clipboard()
+        defer close_clipboard(board)
+        let body = "日本語の原稿です。\n".repeat(32768)
+        copy(mut c, w, mut board, 123, body)?
+        let source = arg(next(mut server)?, 0)
+        for _ in 0..3 { let _ = next(mut server)? }
+        let selection = next(mut server)?
+        assert arg(selection, 0) == source
+        assert arg(selection, 1) == 123
+        offer_text(server, mut c, w, mut board)?
+        paste(c, mut board)?
+        let get = next(mut server)?
+        assert text(get, 0)? == "text/plain;charset=UTF-8"
+        let fd = take_fd(mut server)?
+        send_fd(server, source, 1, std.bytes.Bytes.from_vec(move get.data), fd)?
+        close_fd(fd)
+        request(server, source, 2, [])?
+        let send = next(mut c)?
+        clipboard_event(mut c, w, mut board, send)?
+        assert clipboard_wait(c, mut board, -1, 0)? is .Wayland
+        let cancelled = next(mut c)?
+        clipboard_event(mut c, w, mut board, cancelled)?
+        let destroyed = next(mut server)?
+        assert destroyed.id == source && destroyed.opcode == 1
+        let .Paste(value) = clipboard_wait(c, mut board, -1, 0)? else { assert false; return }
+        assert value == body
+    }
+}
+
+test "external selection is read only on request and released on replacement" {
+    provide { std.sys.Host, std.os.Libc, std.Unsafe, Unix, ClipboardIO } {
+        let (a, b) = std.os.unix_pair()?
+        defer std.os.close(move a)?
+        defer std.os.close(move b)?
+        let c = open(a.borrow().raw_fd())?
+        defer close(c)
+        let server = open(b.borrow().raw_fd())?
+        defer close(server)
+        let w = test_window()
+        let board = clipboard()
+        defer close_clipboard(board)
+        offer_text(server, mut c, w, mut board)?
+        assert board.reader < 0
+        paste(c, mut board)?
+        let get = next(mut server)?
+        assert get.id == 0xff000000 && get.opcode == 1
+        // Switching editors after just part of an offer must discard that part.
+        let first = take_fd(mut server)?
+        let _ = std.os.Libc.write(first, "前の章")?
+        assert read_paste(mut board).is_none()
+        cancel_paste(mut board)
+        close_fd(first)
+        paste(c, mut board)?
+        let _ = next(mut server)?
+        let fd = take_fd(mut server)?
+        let _ = std.os.Libc.write(fd, "外部からの貼り付け")?
+        close_fd(fd)
+        let .Paste(value) = clipboard_wait(c, mut board, -1, 0)? else { assert false; return }
+        assert value == "外部からの貼り付け"
+        request(server, w.data, 5, [0])?
+        let cleared = next(mut c)?
+        clipboard_event(mut c, w, mut board, cleared)?
+        let destroy = next(mut server)?
+        assert destroy.id == get.id && destroy.opcode == 2
+        paste(c, mut board)?
+        assert board.reader < 0
+    }
+}

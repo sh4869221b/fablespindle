@@ -1,0 +1,140 @@
+namespace app
+
+@derive(Copy, Eq)
+pub enum Mode { Body, Search, Open }
+
+pub struct Chapter {
+    pub name: str, pub path: str = "", pub draft: app.editor.Editor, pub loaded: bool
+}
+
+pub struct Book {
+    pub chapters: Vec<Chapter> = []
+    pub current: u64 = 0
+    pub doc: app.editor.Editor
+    pub field: app.editor.Editor
+    pub mode: Mode = .Body
+    pub focus_changed: bool = false
+    pub notice: str = ""
+    pub choices: Vec<str> = []
+    pub choice: u64 = 0
+}
+
+priv fn sample(mut b: Book, name: str, body: str) {
+    b.chapters.push(Chapter { name: name.clone(), draft: app.editor.new(body), loaded: true })
+}
+
+pub fn book(paths: Vec<str>) -> Book needs { std.sys.Fs } {
+    let b = Book { doc: app.editor.new(""), field: app.editor.new("") }
+    if paths.is_empty() {
+        sample(mut b, "夜明けの港", """
+            # 第一章　夜明けの港
+
+            　七年ぶりの始発船は、まだ暗い港に着いた。
+
+            　桟橋の先に、古い郵便受けが立っている。青いペンキが潮風ではがれ、投入口の下に、小さな白い貝が一つ貼りついていた。弟と二人で目印にした貝だ。
+
+            「それ、もう誰も使ってないよ」
+
+            　背中から声をかけられ、振り返る。船をつないでいた老人が、太い綱を腕に巻き取りながら笑った。
+
+            　私はコートの内側から一通の封筒を取り出した。切手も消印もない。宛名のところに、私の名前だけが弟の字で書いてある。
+
+            　沖の灯台が、一度、二度、白くまたたいた。
+            """)
+        sample(mut b, "白い封筒", "# 第二章　白い封筒\n\n　封筒の中には、丁寧に折りたたまれた海図があった。\n")
+        sample(mut b, "潮の満ちる前に", "# 第三章　潮の満ちる前に\n\n　潮が満ちるまで、あと二時間。\n")
+    } else {
+        for path in paths { add_path(mut b, path) }
+    }
+    b.current = b.chapters.len()
+    switch(mut b, 0)
+    if b.current == b.chapters.len() { b.current = 0 }
+    b
+}
+
+priv fn add_path(mut b: Book, path: str) {
+    let name = std.path.file_name_in(std.path.host_flavor(), path) ?? path.clone()
+    b.chapters.push(Chapter { name, path: path.clone(), draft: app.editor.new(""), loaded: false })
+}
+
+pub fn switch(mut b: Book, index: u64) needs { std.sys.Fs } {
+    if index >= b.chapters.len() { return }
+    let loading = !b.chapters[index].loaded
+    if loading {
+        let path = b.chapters[index].path.clone()
+        let body = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { .. } => {
+                b.notice = "ファイルを開けません"
+                return
+            },
+            std.Malformed { .. } => {
+                b.notice = "UTF-8 の原稿を選んでください"
+                return
+            }
+        }
+        if body.contains("\0") {
+            b.notice = "本文に NUL が含まれています"
+            return
+        }
+        b.chapters[index].draft = app.editor.new(body)
+        b.chapters[index].loaded = true
+    }
+    let from = b.current
+    app.editor.cancel(mut b.doc)
+    if from < b.chapters.len() && from != index { std.mem.swap(mut b.doc, mut b.chapters[from].draft) }
+    if from != index || loading {
+        std.mem.swap(mut b.doc, mut b.chapters[index].draft)
+    }
+    b.focus_changed = from != index || loading || b.mode != .Body
+    b.current = index
+    b.mode = .Body
+    b.notice = ""
+}
+
+pub fn field(mut b: Book, mode: Mode) needs { std.sys.Fs } {
+    if mode == .Open {
+        b.choices.clear()
+        b.choice = 0
+        let parent = std.path.parent_in(std.path.host_flavor(), b.chapters[b.current].path) ?? "."
+        let dir = if parent.is_empty() { "." } else { parent.clone() }
+        let list = try std.sys.Fs.list(dir)
+        if list is .Ok(files) {
+            for f in files {
+                if f.kind == .File && (f.name.ends_with(".md") || f.name.ends_with(".txt")) && !f.name.starts_with(".") {
+                    b.choices.push(std.path.join(dir,f.name))
+                }
+            }
+            b.choices.sort()
+        }
+    }
+    app.editor.cancel(mut b.doc)
+    app.editor.cancel(mut b.field)
+    if mode != .Body {
+        let initial = if mode == .Search { app.editor.selected(b.doc) } else { "" }
+        b.field = app.editor.new(initial)
+        app.editor.select_all(mut b.field)
+    }
+    b.focus_changed = mode != .Body || mode != b.mode
+    b.mode = mode
+    b.notice = ""
+}
+
+pub fn submit(mut b: Book) needs { std.sys.Fs } {
+    if b.mode == .Search {
+        b.notice = if app.editor.find_next(mut b.doc, b.field.body) { "" } else { "見つかりません" }
+    } else if b.mode == .Open {
+        let path = if !b.field.body.is_empty() { b.field.body.clone() }
+            else if b.choice < b.choices.len() { b.choices[b.choice].clone() }
+            else { return }
+        for i in 0..b.chapters.len() {
+            if b.chapters[i].path == path {
+                switch(mut b, i)
+                return
+            }
+        }
+        let n = b.chapters.len()
+        add_path(mut b, path)
+        switch(mut b, n)
+        if b.mode == .Open { let _ = b.chapters.try_pop() }
+    }
+}

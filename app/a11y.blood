@@ -1,0 +1,292 @@
+namespace app.a11y
+
+@repr(transparent) @derive(Copy)
+priv struct Bus { priv raw: u64 }
+@repr(transparent) @derive(Copy)
+priv struct Message { priv raw: u64 }
+
+pub extern service Native {
+    fn open_user(@ptr mut bus: [u64]) -> i32 = "sd_bus_open_user"
+    fn new_bus(@ptr mut bus: [u64]) -> i32 = "sd_bus_new"
+    fn set_address(bus: Bus, raw: u64) -> i32 = "sd_bus_set_address"
+    fn set_bus_client(bus: Bus, enabled: i32) -> i32 = "sd_bus_set_bus_client"
+    fn start(bus: Bus) -> i32 = "sd_bus_start"
+    fn bus_id(bus: Bus, @ptr mut bytes: [u8]) -> i32 = "sd_bus_get_bus_id"
+    fn signal(bus: Bus, @ptr mut msg: [u64], path: std.ffi.CStr, interface: std.ffi.CStr, member: std.ffi.CStr) -> i32 = "sd_bus_message_new_signal"
+    fn unref(bus: Bus) -> Option<Bus> = "sd_bus_unref"
+    fn new_call(bus: Bus, @ptr mut msg: [u64], destination: std.ffi.CStr, path: std.ffi.CStr, iface: std.ffi.CStr, member: std.ffi.CStr) -> i32 = "sd_bus_message_new_method_call"
+    fn call(bus: Bus, msg: Message, timeout_us: u64, no_error: u64, @ptr mut reply: [u64]) -> i32 = "sd_bus_call"
+    fn fd(bus: Bus) -> i32 = "sd_bus_get_fd"
+    fn unique_name(bus: Bus, @ptr mut name: [u64]) -> i32 = "sd_bus_get_unique_name"
+    fn process(bus: Bus, @ptr mut msg: [u64]) -> i32 = "sd_bus_process"
+    fn msg_unref(msg: Message) -> Option<Message> = "sd_bus_message_unref"
+    fn msg_type(msg: Message, @ptr mut kind: [u8]) -> i32 = "sd_bus_message_get_type"
+    fn method(msg: Message, iface: std.ffi.CStr, name: std.ffi.CStr) -> i32 = "sd_bus_message_is_method_call"
+    fn path(msg: Message) -> Option<std.ffi.CStr> = "sd_bus_message_get_path"
+    fn reply(msg: Message, @ptr mut answer: [u64]) -> i32 = "sd_bus_message_new_method_return"
+    fn reply_error(msg: Message, @ptr mut answer: [u64], error: i32, no_detail: u64) -> i32 = "sd_bus_message_new_method_errno"
+    fn send(bus: Bus, msg: Message, no_cookie: u64) -> i32 = "sd_bus_send"
+    fn read_str(m: Message, kind: u8, @ptr mut x: [u64]) -> i32 = "sd_bus_message_read_basic"
+    fn read_i(m: Message, kind: u8, @ptr mut x: [i32]) -> i32 = "sd_bus_message_read_basic"
+    fn append_str(m: Message, kind: u8, text: std.ffi.CStr) -> i32 = "sd_bus_message_append_basic"
+    fn append_raw(m: Message, kind: u8, text: u64) -> i32 = "sd_bus_message_append_basic"
+    fn append_i(m: Message, kind: u8, @ptr n: [i32]) -> i32 = "sd_bus_message_append_basic"
+    fn append_array(m: Message, kind: u8, @ptr values: [u32], bytes: u64) -> i32 = "sd_bus_message_append_array"
+    fn open_container(m: Message, kind: u8, contents: std.ffi.CStr) -> i32 = "sd_bus_message_open_container"
+    fn close_container(m: Message) -> i32 = "sd_bus_message_close_container"
+    fn strcmp(raw: u64, text: std.ffi.CStr) -> i32 = "strcmp"
+}
+
+@derive(Copy)
+pub enum BusError { Failure(i32), Invalid }
+priv fn checked(result: i32) fails { BusError } {
+    if result < 0 { fail .Failure(result) }
+}
+
+pub linear struct Connection {
+    priv bus: Option<Bus>,
+    priv focused: bool,
+    priv caret: i32,
+}
+
+// AT-SPI text offsets count Unicode code points, not UTF-8 bytes.
+priv fn byte_at(body: str, index: i32) -> u64 {
+    let offset = 0u64
+    let count = 0i32
+    while offset < body.len() && count < index {
+        offset += std.text.decode_char(body, offset).len
+        count += 1
+    }
+    offset
+}
+
+priv fn character_count(body: str) -> i32 {
+    let n = 0i32
+    for _ in body.chars() { n += 1 }
+    n
+}
+
+priv fn app_ref(bus: Bus, ans: Message, root: bool) needs { Native } fails { BusError } {
+    let name = [0u64]
+    checked(Native.unique_name(bus, mut name))?
+    checked(Native.open_container(ans, 114u8, c"so"))?
+    checked(Native.append_raw(ans, 115u8, name[0]))?
+    checked(Native.append_str(ans, 111u8, if root { c"/org/a11y/atspi/accessible/root" } else { c"/org/a11y/atspi/accessible/editor" }))?
+    checked(Native.close_container(ans))?
+}
+
+priv fn embed(bus: Bus) needs { Native } fails { BusError } {
+    let raw = [0u64]
+    checked(Native.new_call(bus, mut raw, c"org.a11y.atspi.Registry", c"/org/a11y/atspi/accessible/root", c"org.a11y.atspi.Socket", c"Embed"))?
+    let request = Message { raw: raw[0] }
+    defer { let _ = Native.msg_unref(request) }
+    app_ref(bus, request, true)?
+    let reply = [0u64]
+    checked(Native.call(bus, request, 3_000_000u64, 0u64, mut reply))?
+    let _ = Native.msg_unref(Message { raw: reply[0] })
+}
+
+priv fn handle(bus: Bus, msg: Message, focused: bool, caret: i32, body: str) needs { Native } fails { BusError, std.Malformed } {
+    let p = Native.path(msg)
+    let .Some(path) = p else { fail .Invalid }
+    let path_text = path.to_str()?
+    let root = path_text == "/org/a11y/atspi/accessible/root"
+    let cache = path_text == "/org/a11y/atspi/cache"
+    if !root && !cache && path_text != "/org/a11y/atspi/accessible/editor" { fail .Invalid }
+    let raw = [0u64]
+    checked(Native.reply(msg, mut raw))?
+    let ans = Message { raw: raw[0] }
+    defer { let _ = Native.msg_unref(ans) }
+    if cache {
+        if Native.method(msg, c"org.a11y.atspi.Cache", c"GetItems") <= 0 { fail .Invalid }
+        // The editor's data is queried directly; no second accessible-state cache.
+        checked(Native.open_container(ans, 97u8, c"((so)(so)(so)iiassusau)"))?
+        checked(Native.close_container(ans))?
+    } else if Native.method(msg, c"org.a11y.atspi.Accessible", c"GetRole") > 0 {
+        checked(Native.append_i(ans, 117u8, [if root { 75i32 } else { 61i32 }]))? // APPLICATION / TEXT, D-Bus uint32
+    } else if Native.method(msg, c"org.a11y.atspi.Accessible", c"GetRoleName") > 0 {
+        checked(Native.append_str(ans, 115u8, if root { c"application" } else { c"text" }))?
+    } else if Native.method(msg, c"org.a11y.atspi.Accessible", c"GetState") > 0 {
+        // EDITABLE, ENABLED, FOCUSABLE, MULTI_LINE, SENSITIVE, SHOWING, VISIBLE.
+        let state = (1u32 << 7) | (1u32 << 8) | (1u32 << 11) | (1u32 << 17) | (1u32 << 24) | (1u32 << 25) | (1u32 << 30)
+        if root { state = 1u32 << 30 }
+        else if focused { state |= 1u32 << 12 }
+        checked(Native.append_array(ans, 117u8, [state, 0u32], 8u64))?
+    } else if Native.method(msg, c"org.a11y.atspi.Accessible", c"GetInterfaces") > 0 {
+        checked(Native.open_container(ans, 97u8, c"s"))?
+        checked(Native.append_str(ans, 115u8, c"org.a11y.atspi.Accessible"))?
+        checked(Native.append_str(ans, 115u8, if root { c"org.a11y.atspi.Application" } else { c"org.a11y.atspi.Text" }))?
+        checked(Native.close_container(ans))?
+    } else if Native.method(msg, c"org.a11y.atspi.Accessible", c"GetChildren") > 0 {
+        checked(Native.open_container(ans, 97u8, c"(so)"))?
+        if root { app_ref(bus, ans, false)? }
+        checked(Native.close_container(ans))?
+    } else if Native.method(msg, c"org.a11y.atspi.Accessible", c"GetChildAtIndex") > 0 && root {
+        let index = [0i32]
+        if Native.read_i(msg, 105u8, mut index) != 1 || index[0] != 0 { fail .Invalid }
+        app_ref(bus, ans, false)?
+    } else if Native.method(msg, c"org.a11y.atspi.Accessible", c"GetApplication") > 0 {
+        app_ref(bus, ans, true)?
+    } else if Native.method(msg, c"org.a11y.atspi.Accessible", c"GetIndexInParent") > 0 {
+        checked(Native.append_i(ans, 105u8, [0i32]))?
+    } else if Native.method(msg, c"org.a11y.atspi.Application", c"GetApplicationBusAddress") > 0 && root {
+        checked(Native.append_str(ans, 115u8, c""))?
+    } else if Native.method(msg, c"org.a11y.atspi.Text", c"GetText") > 0 && !root {
+        let begin = [0i32]
+        let end = [0i32]
+        if Native.read_i(msg, 105u8, mut begin) != 1 || Native.read_i(msg, 105u8, mut end) != 1 { fail .Invalid }
+        let count = character_count(body)
+        let stop = if end[0] == -1 { count } else { end[0] }
+        if begin[0] < 0 || stop < begin[0] || stop > count { fail .Invalid }
+        let text = body[byte_at(body, begin[0])..byte_at(body, stop)]
+        provide { std.mem.Arena } {
+            checked(Native.append_str(ans, 115u8, std.ffi.CStr.from_str(text)?))?
+        }
+    } else if Native.method(msg, c"org.freedesktop.DBus.Properties", c"Get") > 0 {
+        let iface = [0u64]
+        let prop = [0u64]
+        if Native.read_str(msg, 115u8, mut iface) != 1 || Native.read_str(msg, 115u8, mut prop) != 1 { fail .Invalid }
+        if Native.strcmp(iface[0], c"org.a11y.atspi.Accessible") == 0 && Native.strcmp(prop[0], c"Name") == 0 {
+            checked(Native.open_container(ans, 118u8, c"s"))?
+            provide { std.mem.Arena } { checked(Native.append_str(ans, 115u8, std.ffi.CStr.from_str(if root { "FableSpindle" } else { "章エディター" })?))? }
+        } else if Native.strcmp(iface[0], c"org.a11y.atspi.Accessible") == 0 && Native.strcmp(prop[0], c"ChildCount") == 0 {
+            checked(Native.open_container(ans, 118u8, c"i"))?
+            checked(Native.append_i(ans, 105u8, [if root { 1i32 } else { 0i32 }]))?
+        } else if Native.strcmp(iface[0], c"org.a11y.atspi.Accessible") == 0 && Native.strcmp(prop[0], c"Parent") == 0 && !root {
+            checked(Native.open_container(ans, 118u8, c"(so)"))?
+            app_ref(bus, ans, true)?
+        } else if Native.strcmp(iface[0], c"org.a11y.atspi.Text") == 0 && Native.strcmp(prop[0], c"CharacterCount") == 0 {
+            checked(Native.open_container(ans, 118u8, c"i"))?
+            checked(Native.append_i(ans, 105u8, [character_count(body)]))?
+        } else if Native.strcmp(iface[0], c"org.a11y.atspi.Text") == 0 && Native.strcmp(prop[0], c"CaretOffset") == 0 {
+            checked(Native.open_container(ans, 118u8, c"i"))?
+            checked(Native.append_i(ans, 105u8, [caret]))?
+        } else { fail .Invalid }
+        checked(Native.close_container(ans))?
+    } else { fail .Invalid }
+    checked(Native.send(bus, ans, 0u64))?
+}
+
+// Run after the D-Bus fd is ready inside the application's event loop.
+priv fn dispatch(bus: Bus, focused: bool, caret: i32, body: str) needs { Native } fails { BusError } {
+    loop {
+        let msg_raw = [0u64]
+        let n = Native.process(bus, mut msg_raw)
+        checked(n)?
+        if n == 0 { return }
+        if msg_raw[0] != 0 {
+            let msg = Message { raw: msg_raw[0] }
+            defer { let _ = Native.msg_unref(msg) }
+            let kind = [0u8]
+            checked(Native.msg_type(msg, mut kind))?
+            if kind[0] != 1 { continue } // Only method calls need a reply.
+            let result: Option<()> = try handle(bus, msg, focused, caret, body)
+            if result.is_none() {
+                let raw = [0u64]
+                checked(Native.reply_error(msg, mut raw, 22, 0u64))?
+                let reply = Message { raw: raw[0] }
+                defer { let _ = Native.msg_unref(reply) }
+                checked(Native.send(bus, reply, 0u64))?
+            }
+        }
+    }
+}
+
+// Discover the accessibility bus over the session bus, then close it.
+// Only the separate AT-SPI bus receives the editor's data.
+priv fn connect() -> Connection needs { Native } fails { BusError } {
+    let session_raw = [0u64]
+    checked(Native.open_user(mut session_raw))?
+    let session = Bus { raw: session_raw[0] }
+    defer { let _ = Native.unref(session) }
+    let session_id = Vec.filled<u8>(16, 0)
+    checked(Native.bus_id(session, mut session_id))?
+    let request_raw = [0u64]
+    checked(Native.new_call(session, mut request_raw, c"org.a11y.Bus", c"/org/a11y/bus", c"org.a11y.Bus", c"GetAddress"))?
+    let request = Message { raw: request_raw[0] }
+    defer { let _ = Native.msg_unref(request) }
+    let reply_raw = [0u64]
+    checked(Native.call(session, request, 1_000_000u64, 0u64, mut reply_raw))?
+    let reply = Message { raw: reply_raw[0] }
+    defer { let _ = Native.msg_unref(reply) }
+    let address = [0u64]
+    if Native.read_str(reply, 115u8, mut address) != 1 { fail .Invalid }
+
+    let bus_raw = [0u64]
+    checked(Native.new_bus(mut bus_raw))?
+    let bus = Bus { raw: bus_raw[0] }
+    let connected = false
+    defer { if !connected { let _ = Native.unref(bus) } }
+    checked(Native.set_address(bus, address[0]))?
+    checked(Native.set_bus_client(bus, 1))?
+    checked(Native.start(bus))?
+    // Complete Hello before querying the server ID.
+    let a11y_id = Vec.filled<u8>(16, 0)
+    checked(Native.bus_id(bus, mut a11y_id))?
+    if a11y_id.view_of().eq(session_id.view_of()) { fail .Invalid }
+    embed(bus)?
+    connected = true
+    Connection { bus: .Some(bus), focused: false, caret: -1 }
+}
+
+pub fn init() -> Connection needs { Native, std.sys.Stdio } {
+    try { connect()? } catch {
+        BusError.Failure(_) | BusError.Invalid => {
+            std.sys.Stdio.eprintln("AT-SPI バスに接続できません。読み上げ連携は無効です。")
+            Connection { bus: .None, focused: false, caret: -1 }
+        }
+    }
+}
+
+pub fn close(move connection: Connection) needs { Native } {
+    let Connection { bus, focused: _, caret: _ } = move connection
+    if bus is .Some(handle) { let _ = Native.unref(handle) }
+}
+
+pub fn fd(connection: Connection) -> i32 needs { Native } {
+    if connection.bus is .Some(bus) { Native.fd(bus) } else { -1 }
+}
+
+priv fn event(bus: Bus, member: std.ffi.CStr, detail: std.ffi.CStr, value: i32) needs { Native } fails { BusError } {
+    let raw = [0u64]
+    checked(Native.signal(bus, mut raw, c"/org/a11y/atspi/accessible/editor", c"org.a11y.atspi.Event.Object", member))?
+    let signal = Message { raw: raw[0] }
+    defer { let _ = Native.msg_unref(signal) }
+    checked(Native.append_str(signal, 115u8, detail))?
+    checked(Native.append_i(signal, 105u8, [value]))?
+    checked(Native.append_i(signal, 105u8, [0i32]))?
+    checked(Native.open_container(signal, 118u8, c"i"))?
+    checked(Native.append_i(signal, 105u8, [0i32]))?
+    checked(Native.close_container(signal))?
+    checked(Native.open_container(signal, 97u8, c"{sv}"))?
+    checked(Native.close_container(signal))?
+    checked(Native.send(bus, signal, 0u64))?
+}
+
+pub fn process(mut connection: Connection, focused: bool, caret_byte: u64, body: str) needs { Native, std.sys.Stdio } {
+    let .Some(bus) = connection.bus else { return }
+    try {
+        update(bus, mut connection, focused, caret_byte, body)?
+    } catch {
+        BusError.Failure(_) | BusError.Invalid => {
+            connection.bus = .None
+            let _ = Native.unref(bus)
+            std.sys.Stdio.eprintln("AT-SPI 接続が切れました。読み上げ連携を停止し、編集を続けます。")
+        },
+    }
+}
+
+priv fn update(bus: Bus, mut connection: Connection, focused: bool, caret_byte: u64, body: str) needs { Native } fails { BusError } {
+    // Convert the editor's UTF-8 byte offset to the AT-SPI Unicode code-point offset.
+    let cut = body.floor_char_boundary(std.num.min(caret_byte, body.len()))
+    let caret = character_count(body[0..cut])
+    if connection.focused != focused {
+        event(bus, c"StateChanged", c"focused", if focused { 1i32 } else { 0i32 })?
+        connection.focused = focused
+    }
+    if connection.caret != caret {
+        event(bus, c"TextCaretMoved", c"", caret)?
+        connection.caret = caret
+    }
+    dispatch(bus, focused, caret, body)?
+}

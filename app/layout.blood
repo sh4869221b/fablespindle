@@ -1,0 +1,219 @@
+namespace app.layout
+
+@derive(Copy)
+pub struct Row {
+    pub start: u64, pub end: u64, pub paragraph: u64
+}
+
+@derive(Copy)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@derive(Copy)
+pub struct Prompt { pub left: f64, pub right: f64, pub top: f64 = 64.0, pub bottom: f64 = 122.0 }
+
+pub fn prompt(w: f64) -> Prompt {
+    Prompt { left: std.num.max(14.0,w-540.0), right: w-14.0 }
+}
+
+pub struct Layout {
+    pub text: str = ""
+    // The visible frame can outlive cancellation until the next redraw.
+    pub preedit_start: u64 = 0
+    pub preedit_end: u64 = 0
+    pub replaced_end: u64 = 0
+    pub rows: Vec<Row> = []
+    pub first: u64 = 0
+    pub visible: u64 = 1
+    pub left: f64 = 0.0
+    pub top: f64 = 94.0
+    pub step: f64 = 36.0
+    pub side: f64 = 0.0
+    pub col: f64 = 10.0
+    pub width: f64 = 0.0
+    pub font: u32 = 20
+    pub cursor: Point = Point { x: 0.0, y: 0.0 }
+    pub caret: u64 = 0
+    pub reveal: bool = true
+}
+
+pub fn display(e: app.editor.Editor) -> str {
+    if e.preedit.is_empty() { return e.body.clone() }
+    let text = e.body[..app.editor.start(e)].clone()
+    text.push(e.preedit)
+    text.push(e.body[app.editor.end(e)..])
+    text
+}
+
+pub fn caret(e: app.editor.Editor) -> u64 {
+    if e.preedit.is_empty() { e.cursor }
+    else { app.editor.start(e) + e.preedit_cursor }
+}
+
+priv fn cells(text: str, at: u64) -> (u64, u64) {
+    if text.byte(at) == 9 { return (at+1, 4) }
+    let cluster = std.text.cluster_at(text,at)
+    (cluster.end, cluster.width)
+}
+
+pub fn wrap(text: str, columns: u64) -> Vec<Row> {
+    let rows = Vec.new<Row>()
+    let at = 0u64
+    let start = 0u64
+    let line = 1u64
+    let count = 0u64
+    while at < text.len() {
+        let (next, size) = cells(text, at)
+        if text.byte(at) == 10 || text.byte(at) == 13 {
+            rows.push(Row { start, end: at, paragraph: line })
+            line = line + 1
+            start = next
+            count = 0
+        } else {
+            if count + size > columns && start != at {
+                rows.push(Row { start, end: at, paragraph: line })
+                count = 0
+                start = at
+            }
+            count = count + size
+        }
+        at = next
+    }
+    rows.push(Row { start, end: at, paragraph: line })
+    rows
+}
+
+pub fn row_at(rows: Vec<Row>, pos: u64) -> u64 {
+    let lo = 0u64
+    let hi = rows.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if rows[mid].start <= pos { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+pub fn offset(l: Layout, row: Row, at: u64) -> f64 {
+    let pos = row.start
+    let n = 0u64
+    while pos < std.num.min(at, row.end) {
+        let (next, size) = cells(l.text,pos)
+        n = n + size
+        pos = next
+    }
+    l.left + n.to_f64() * l.col
+}
+
+pub fn column_at(l: Layout, idx: u64, x: f64) -> u64 {
+    let row = l.rows[idx]
+    let pos = row.start
+    let px = l.left
+    while pos < row.end {
+        let (next, size) = cells(l.text,pos)
+        let advance = size.to_f64() * l.col
+        if x < px + advance / 2.0 { return pos }
+        px = px + advance
+        pos = next
+    }
+    row.end
+}
+
+priv fn remap(at: u64, start: u64, from_end: u64, to_end: u64) -> u64 {
+    if at <= start { return at }
+    if at < from_end { return start }
+    to_end + (at-from_end)
+}
+
+priv fn body_position(l: Layout, at: u64) -> u64 {
+    remap(at,l.preedit_start,l.preedit_end,l.replaced_end)
+}
+
+pub fn hit(l: Layout, x: f64, y: f64) -> u64 {
+    let dy = std.num.max(0.0, y - l.top)
+    let row = std.num.min(l.rows.len()-1,l.first+(dy/l.step).to_u64())
+    body_position(l,column_at(l,row,x))
+}
+
+pub fn vertical(l: Layout, doc: app.editor.Editor, up: bool) -> u64 {
+    let cursor = if doc.preedit.is_empty() {
+        remap(doc.cursor,l.preedit_start,l.replaced_end,l.preedit_end)
+    } else { l.caret }
+    let i = row_at(l.rows, cursor)
+    if up && i == 0 { return 0 }
+    if !up && i+1 == l.rows.len() { return doc.body.len() }
+    let x = offset(l,l.rows[i],cursor)
+    body_position(l,column_at(l, if up { i-1 } else { i+1 }, x))
+}
+
+pub fn scroll(mut l: Layout, amount: i64) {
+    let max_first = std.num.max(0i64,l.rows.len().to_i64()-l.visible.to_i64())
+    l.first = std.num.clamp(l.first.to_i64() + amount, 0i64, max_first).to_u64()
+    l.reveal = false
+}
+
+pub fn update(mut l: Layout, doc: app.editor.Editor, w: f64, h: f64) {
+    l.side = if w > 810.0 { 232.0 } else { 0.0 }
+    let margin = if l.side > 0.0 { 76.0 } else { 46.0 }
+    l.width = std.num.max(10.0, std.num.min(850.0, w-l.side-2.0*margin))
+    l.left = l.side + (w-l.side-l.width)/2.0
+    l.step = l.font.to_f64()*1.8
+    l.col = l.font.to_f64()/2.0
+    l.visible = std.num.max(1u64,(std.num.max(0.0,h-l.top-54.0)/l.step).to_u64())
+    l.caret = caret(doc)
+    l.text = display(doc)
+    l.preedit_start = app.editor.start(doc)
+    l.preedit_end = l.preedit_start + doc.preedit.len()
+    l.replaced_end = if doc.preedit.is_empty() { l.preedit_start } else { app.editor.end(doc) }
+    l.rows = wrap(l.text,(l.width/l.col).to_u64())
+    let idx = row_at(l.rows,l.caret)
+    if l.reveal {
+        if idx < l.first { l.first = idx }
+        if idx >= l.first+l.visible { l.first = idx+1-l.visible }
+    }
+    scroll(mut l, 0)
+    l.cursor = Point { x: offset(l,l.rows[idx],l.caret), y: l.top+(idx.to_f64()-l.first.to_f64())*l.step }
+}
+
+test "caret and pointer agree across wrapped Japanese text, tabs, zoom and scroll" {
+    let doc = app.editor.new("侍が花\n海\t猫。\n雨\n風\n月\n星\n鳥\n朝")
+    let rows = wrap(doc.body,4)
+    assert rows[0].end == "侍が".len()
+    assert rows[1].start == rows[0].end
+    let l = Layout {}
+    for font in [16u32,24u32] {
+        l.font = font
+        app.editor.place(mut doc,"侍が花\n海\t".len(),false)
+        l.reveal = true
+        update(mut l,doc,500.0,240.0)
+        assert hit(l,l.cursor.x,l.cursor.y+1.0) == doc.cursor
+        app.editor.place(mut doc,doc.body.len(),false)
+        l.reveal = true
+        update(mut l,doc,500.0,240.0)
+        assert l.first > 0
+        assert hit(l,l.cursor.x,l.cursor.y+1.0) == doc.cursor
+    }
+}
+
+test "click and drag use the displayed preedit until the next frame" {
+    let doc = app.editor.new("あいうえお")
+    app.editor.compose(mut doc,"かき",6)
+    let l = Layout {}
+    update(mut l,doc,600.0,400.0)
+    let pos = hit(l,l.left + 8.0*l.col,l.top)
+    app.editor.place(mut doc,pos,false)
+    assert doc.cursor == "あい".len()
+    app.editor.place(mut doc,hit(l,l.left + 12.0*l.col,l.top),true)
+    assert app.editor.selected(doc) == "うえ"
+}
+
+test "vertical movement maps the preedit caret and a replaced selection across rows" {
+    let doc = app.editor.new("あいうえお\n月火水木金")
+    app.editor.place(mut doc,"あ".len(),false)
+    app.editor.place(mut doc,"あいう".len(),true)
+    app.editor.compose(mut doc,"き",3)
+    let l = Layout {}
+    update(mut l,doc,600.0,400.0)
+    let below = vertical(l,doc,false)
+    assert below == "あいうえお\n月火".len()
+    app.editor.place(mut doc,below,false)
+    assert vertical(l,doc,true) == "あいう".len()
+}

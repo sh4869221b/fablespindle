@@ -1,0 +1,75 @@
+namespace app.keys
+
+pub extern service Xkb {
+    fn context(flags: u32) -> u64 = "xkb_context_new"
+    fn drop_context(ctx: u64) = "xkb_context_unref"
+    fn keymap(ctx: u64, data: u64, len: u64, format: u32, flags: u32) -> u64 = "xkb_keymap_new_from_buffer"
+    fn drop_map(keymap: u64) = "xkb_keymap_unref"
+    fn state(keymap: u64) -> u64 = "xkb_state_new"
+    fn drop_state(state: u64) = "xkb_state_unref"
+    fn state_keymap(state: u64) -> u64 = "xkb_state_get_keymap"
+    fn repeats(keymap: u64, code: u32) -> i32 = "xkb_keymap_key_repeats"
+    fn lower(keysym: u32) -> u32 = "xkb_keysym_to_lower"
+    fn modifiers(state: u64, down: u32, held: u32, locked: u32, group_down: u32, group_held: u32, group: u32) -> u32 = "xkb_state_update_mask"
+    fn symbol(state: u64, key: u32) -> u32 = "xkb_state_key_get_one_sym"
+    fn unicode(state: u64, key: u32) -> u32 = "xkb_state_key_get_utf32"
+    fn active(state: u64, name: std.ffi.CStr, components: u32) -> i32 = "xkb_state_mod_name_is_active"
+}
+
+@derive(Copy)
+pub struct Repeat {
+    pub delay: u64 = 0
+    pub period: u64 = 0
+    pub code: u32 = 0
+    pub deadline: u64 = 0
+}
+
+pub fn stop(mut r: Repeat) {
+    r.code = 0
+    r.deadline = 0
+}
+
+pub fn configure(mut r: Repeat, rate: u32, delay_ms: u32) {
+    stop(mut r)
+    r.delay = delay_ms.to_u64() * 1_000_000
+    r.period = if rate == 0 { 0 } else { 1_000_000_000u64 / rate.to_u64() }
+}
+
+pub fn start(mut r: Repeat, code: u32, now: u64) {
+    if r.period == 0 { return }
+    r.code = code
+    r.deadline = now + r.delay
+}
+
+test "repeat respects the initial delay, key release and a disabled rate" {
+    let r = Repeat {}
+    configure(mut r,25,400)
+    start(mut r,22,100)
+    assert r.deadline == 400_000_100
+    assert r.period == 40_000_000
+    stop(mut r)
+    assert r.deadline == 0
+    configure(mut r,0,100)
+    start(mut r,22,500)
+    assert r.deadline == 0
+}
+
+pub fn load(fd: i32, len: u64) -> u64 needs { Xkb, app.wire.Unix } fails { app.wire.Protocol } {
+    defer app.wire.close_fd(fd)
+    let bytes = app.wire.Unix.map(0, len, 1, 2, fd, 0)
+    if bytes == std.u64.MAX { fail app.wire.Protocol { reason: "Cannot map keyboard layout" } }
+    defer unmap(bytes, len)
+    let ctx = Xkb.context(0)
+    if ctx == 0 { fail app.wire.Protocol { reason: "Cannot create XKB context" } }
+    defer Xkb.drop_context(ctx)
+    let map = Xkb.keymap(ctx, bytes, len-1, 1, 0)
+    if map == 0 { fail app.wire.Protocol { reason: "Cannot read XKB keymap" } }
+    defer Xkb.drop_map(map)
+    let state = Xkb.state(map)
+    if state == 0 { fail app.wire.Protocol { reason: "Cannot create XKB state" } }
+    state
+}
+
+priv fn unmap(ptr: u64, len: u64) needs { app.wire.Unix } {
+    let _ = app.wire.Unix.unmap(ptr,len)
+}

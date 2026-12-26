@@ -1,0 +1,8 @@
+Package {
+    name: "inference"
+    entry: "inference.main"
+    ffi: Ffi {
+        symbols: ["llama_*", "ggml_backend_*", "fablespindle_progress"]
+        linux: Link { libs: ["llama", "ggml", "ggml-base"] }
+    }
+}

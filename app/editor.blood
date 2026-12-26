@@ -1,0 +1,238 @@
+namespace app.editor
+
+pub struct Editor {
+    pub body: str
+    pub cursor: u64 = 0
+    pub anchor: u64 = 0
+    pub preedit: str = ""
+    pub preedit_cursor: u64 = 0
+    priv original_selection: Option<(u64, u64)> = .None
+    priv past: Vec<Change> = []
+    priv future: Vec<Change> = []
+}
+
+// Keep only the affected text, even for a long chapter.
+priv struct Change {
+    at: u64
+    removed: str
+    added: str
+    cursor: u64
+    anchor: u64
+}
+
+@derive(Copy)
+pub enum Motion { Left, Right, Home, End, Start, Finish, WordLeft, WordRight, ParagraphUp, ParagraphDown }
+
+pub fn new(body: str) -> Editor { Editor { body: body.clone() } }
+
+pub fn start(e: Editor) -> u64 { std.num.min(e.cursor, e.anchor) }
+pub fn end(e: Editor) -> u64 { std.num.max(e.cursor, e.anchor) }
+pub fn selected(e: Editor) -> str { e.body[start(e)..end(e)].clone() }
+
+pub fn compose(mut e: Editor, text: str, cursor: u64) {
+    if text.is_empty() {
+        cancel(mut e)
+        return
+    }
+    e.preedit = text.clone()
+    e.preedit_cursor = text.floor_char_boundary(cursor)
+}
+
+pub fn cancel(mut e: Editor) {
+    e.preedit.clear()
+    e.preedit_cursor = 0
+    if e.original_selection is .Some(previous) {
+        e.cursor = previous.0
+        e.anchor = previous.1
+        e.original_selection = .None
+    }
+}
+
+// The IME may request deletion before it sends the replacement. Keep the
+// original range selected through preedit so cancelling loses no manuscript text.
+pub fn reconvert(mut e: Editor, before: u64, after: u64) -> bool {
+    if before == 0 && after == 0 { return true }
+    let lo = start(e)
+    let hi = end(e)
+    if before > lo || after > e.body.len() - hi { return false }
+    if !e.body.is_char_boundary(lo - before) || !e.body.is_char_boundary(hi + after) { return false }
+    if e.original_selection.is_none() {
+        e.original_selection = .Some((e.cursor, e.anchor))
+    }
+    e.anchor = lo - before
+    e.cursor = hi + after
+    true
+}
+
+pub fn place(mut e: Editor, at: u64, extend: bool) {
+    cancel(mut e)
+    e.cursor = e.body.floor_char_boundary(at)
+    if !extend { e.anchor = e.cursor }
+}
+
+pub fn select_all(mut e: Editor) {
+    place(mut e, 0, false)
+    e.cursor = e.body.len()
+}
+
+priv fn left(s: str, at: u64) -> u64 {
+    if at == 0 { 0 } else { s.prev_grapheme(at) }
+}
+
+priv fn right(s: str, at: u64) -> u64 {
+    if at == s.len() { at } else { s.next_grapheme(at) }
+}
+
+priv fn word(s: str, cursor: u64, backward: bool) -> u64 {
+    let at = cursor
+    let inside = false
+    while if backward { at > 0 } else { at < s.len() } {
+        let next = if backward { left(s, at) } else { right(s, at) }
+        let c = std.text.decode_char(s, std.num.min(at, next)).c
+        if std.text.is_alphanumeric(c) || c == '_' {
+            inside = true
+        } else if inside {
+            break
+        }
+        at = next
+    }
+    at
+}
+
+priv fn line_start(s: str, at: u64) -> u64 {
+    if std.bytes.rfind_byte(s[..at], '\n') is .Some(i) { i + 1 } else { 0 }
+}
+
+priv fn line_end(s: str, at: u64) -> u64 {
+    let i = s.find_byte_in(at, s.len(), '\n')
+    if i > at && s.byte(i - 1) == '\r' { i - 1 } else { i }
+}
+
+priv fn paragraph_up(s: str, at: u64) -> u64 {
+    let pos = at
+    while pos > 0 && s.byte(pos - 1) == '\n' { pos = left(s, pos) }
+    line_start(s, pos)
+}
+
+priv fn paragraph_down(s: str, at: u64) -> u64 {
+    let pos = line_end(s, at)
+    while pos < s.len() && (s.byte(pos) == '\n' || s.byte(pos) == '\r') {
+        pos = right(s, pos)
+    }
+    pos
+}
+
+pub fn navigate(mut e: Editor, motion: Motion, extend: bool) {
+    cancel(mut e)
+    let at = e.cursor
+    let to = match motion {
+        .Left if !extend && at != e.anchor => start(e),
+        .Right if !extend && at != e.anchor => end(e),
+        .Left => left(e.body, at),
+        .Right => right(e.body, at),
+        .Home => line_start(e.body, at),
+        .End => line_end(e.body, at),
+        .Start => 0,
+        .Finish => e.body.len(),
+        .WordLeft => word(e.body, at, true),
+        .WordRight => word(e.body, at, false),
+        .ParagraphUp => paragraph_up(e.body, at),
+        .ParagraphDown => paragraph_down(e.body, at),
+    }
+    e.cursor = to
+    if !extend { e.anchor = to }
+}
+
+priv fn splice(mut body: str, lo: u64, hi: u64, text: str) {
+    if lo == body.len() {
+        body.push(text)
+        return
+    }
+    let result = std.text.with_capacity(body.len() - (hi - lo) + text.len())
+    result.push(body[..lo])
+    result.push(text)
+    result.push(body[hi..])
+    body = move result
+}
+
+priv fn replace(mut e: Editor, lo: u64, hi: u64, text: str) {
+    if e.body[lo..hi] != text {
+        e.past.push(Change {
+            at: lo, removed: e.body[lo..hi].clone(), added: text.clone(),
+            cursor: e.cursor, anchor: e.anchor
+        })
+        e.future.clear()
+        splice(mut e.body, lo, hi, text)
+    }
+    e.cursor = lo + text.len()
+    e.anchor = e.cursor
+}
+
+// Mozc can send the surrounding deletion and preedit in separate done events.
+// Reopen just that deletion as a pending selection until the candidate is chosen.
+pub fn resume_conversion(mut e: Editor) {
+    let .Some(prev) = e.past.try_pop() else { return }
+    if !prev.added.is_empty() || e.cursor != prev.at {
+        e.past.push(move prev)
+        return
+    }
+    splice(mut e.body,prev.at,prev.at,prev.removed)
+    e.original_selection = .Some((prev.cursor,prev.anchor))
+    e.anchor = prev.at
+    e.cursor = prev.at + prev.removed.len()
+}
+
+pub fn commit(mut e: Editor, before: u64, after: u64, text: str) {
+    if !reconvert(mut e, before, after) {
+        cancel(mut e)
+        return
+    }
+    let lo = start(e)
+    let hi = end(e)
+    cancel(mut e)
+    replace(mut e, lo, hi, text)
+}
+
+pub fn insert(mut e: Editor, text: str) {
+    commit(mut e, 0, 0, text)
+}
+
+pub fn erase(mut e: Editor, backward: bool) {
+    cancel(mut e)
+    let lo = start(e)
+    let hi = end(e)
+    if lo == hi {
+        if backward { lo = left(e.body, lo) } else { hi = right(e.body, hi) }
+    }
+    replace(mut e, lo, hi, "")
+}
+
+pub fn undo(mut e: Editor) {
+    if !e.preedit.is_empty() {
+        cancel(mut e)
+        return
+    }
+    let .Some(edit) = e.past.try_pop() else { return }
+    splice(mut e.body, edit.at, edit.at + edit.added.len(), edit.removed)
+    e.cursor = edit.cursor
+    e.anchor = edit.anchor
+    e.future.push(move edit)
+}
+
+pub fn redo(mut e: Editor) {
+    cancel(mut e)
+    let .Some(edit) = e.future.try_pop() else { return }
+    splice(mut e.body, edit.at, edit.at + edit.removed.len(), edit.added)
+    e.cursor = edit.at + edit.added.len()
+    e.anchor = e.cursor
+    e.past.push(move edit)
+}
+
+pub fn find_next(mut e: Editor, query: str) -> bool {
+    if query.is_empty() { return false }
+    let hit = e.body.find_from(query, end(e)) ?? e.body.find(query) ?? return false
+    cancel(mut e)
+    e.anchor = hit
+    e.cursor = hit + query.len()
+    true
+}

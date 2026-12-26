@@ -1,0 +1,192 @@
+namespace storage
+
+priv fn create_schema() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE TABLE works(id INTEGER PRIMARY KEY);
+        CREATE TABLE chapters(id INTEGER PRIMARY KEY, work_id INTEGER NOT NULL REFERENCES works(id), body TEXT NOT NULL);
+        CREATE TABLE revisions(chapter_id INTEGER NOT NULL REFERENCES chapters(id), body TEXT NOT NULL);
+        INSERT INTO works VALUES(1);
+    """)?
+}
+
+test "file-backed WAL commits, rolls back, enforces foreign keys and reopens" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.test.TempDir.with_prefix("fablespindle-storage")?
+        defer std.test.TempDir.close(move dir)?
+        let path = std.path.join(dir.path(), "work.db")
+        provide { sql.sqlite.Open(path, .{}) } {
+            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
+            assert sql.sqlite.Sqlite.pragma_i64("foreign_keys")? == 1i64
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            assert sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2i64
+            create_schema()?
+            sql.tx_write(|mut tx: sql.Tx| -> () {
+                let _ = tx.exec(sql.frag("INSERT INTO chapters VALUES(1,1,'灯台の光が海を照らした。')"))?
+                let _ = tx.exec(sql.frag("INSERT INTO revisions VALUES(1,'灯台の光が海を照らした。')"))?
+            })?
+            let failed = try sql.tx_write(|mut tx: sql.Tx| -> () {
+                let _ = tx.exec(sql.frag("UPDATE chapters SET body = '未確定の変更' WHERE id=1"))?
+                let _ = tx.exec(sql.frag("INSERT INTO revisions VALUES(999,'存在しない章')"))?
+            })
+            assert failed is .Err(.ForeignKeyViolation)
+            assert sql.scalar<str>("SELECT body FROM chapters WHERE id=1", [])? == "灯台の光が海を照らした。"
+            assert sql.scalar<i64>("SELECT count(*) FROM revisions", [])? == 1i64
+            assert std.sys.Fs.exists("${path}-wal")?
+        }
+        provide { sql.sqlite.Open(path, .{}) } {
+            assert sql.scalar<str>("SELECT body FROM chapters WHERE id=1", [])? == "灯台の光が海を照らした。"
+            assert sql.scalar<str>("PRAGMA integrity_check", [])? == "ok"
+            assert sql.scalar<i64>("SELECT count(*) FROM revisions", [])? == 1i64
+        }
+    }
+}
+
+// Losing the original file name in rollback-journal mode must fail the publish.
+test "filesystem failure during commit preserves the original chapter" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.test.TempDir.with_prefix("fablespindle-write-error")?
+        defer std.test.TempDir.close(move dir)?
+        let path = std.path.join(dir.path(), "work.db")
+        let moved_path = std.path.join(dir.path(), "moved.db")
+        {
+            let db = bsqlite.Database.open_writer(path, dir.path())?
+            defer bsqlite.Database.close(move db)
+            let _ = db.exec("PRAGMA journal_mode=DELETE; CREATE TABLE chapters(id INTEGER PRIMARY KEY, body TEXT); INSERT INTO chapters VALUES(1,'完成した章。'); BEGIN; UPDATE chapters SET body='未完了' WHERE id=1")?
+            std.sys.Fs.rename(path, moved_path)?
+            assert (try db.exec("COMMIT")).is_err()
+        }
+        provide { sql.sqlite.Open(moved_path, .{}) } {
+            assert sql.scalar<str>("PRAGMA integrity_check", [])? == "ok"
+            assert sql.scalar<str>("SELECT body FROM chapters WHERE id=1", [])? == "完成した章。"
+        }
+    }
+}
+
+// A deterministic ENOSPC during WAL publication, without filling the host disk.
+test "disk full fails the WAL commit and preserves the committed chapter" {
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs } {
+            {
+                let db = bsqlite.Database.open_writer("/work.db", "/")?
+                defer bsqlite.Database.close(move db)
+                let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE chapters(id INTEGER PRIMARY KEY, body TEXT); INSERT INTO chapters VALUES(1,'灯台の光が海を照らした。'); PRAGMA wal_checkpoint(TRUNCATE)")?
+            }
+            let used = std.sys.Fs.stat("/work.db")?.len
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: used + 65_536 })
+            {
+                let db = bsqlite.Database.open_writer("/work.db", "/")?
+                defer bsqlite.Database.close(move db)
+                let _ = db.exec("PRAGMA synchronous=FULL; BEGIN; UPDATE chapters SET body=hex(zeroblob(150000)) WHERE id=1")?
+                let result = try db.exec("COMMIT")
+                assert result is .Err(.Full)
+            }
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            {
+                let db = bsqlite.Database.open_writer("/work.db", "/")?
+                defer bsqlite.Database.close(move db)
+                let rows = db.query("SELECT body FROM chapters WHERE id=1")?
+                assert rows.rows[0].vals[0] is .Text(bytes) && bytes.view_of().eq(std.bytes.of_str("灯台の光が海を照らした。").view_of())
+                let health = db.query("PRAGMA integrity_check")?
+                assert health.rows[0].vals[0] is .Text(value) && value.view_of().eq(b"ok")
+                let _ = db.exec("UPDATE chapters SET body='復旧後の原稿' WHERE id=1")?
+            }
+        }
+    }
+}
+
+priv fn chapter_body(id: i64) -> str {
+    let body = ""
+    for _ in 0..32 {
+        body.push("夕暮れの市場を抜けると、風が石畳の上を静かに渡った。遠くの波の音に耳を澄まし、旅人は古い手帳を開いた。彼女は約束の時刻を確かめながら、誰もいない路地を歩き続けた。\n")
+        if id == 7 { body.push("岸辺には赤い灯台が立ち、夜の海を見守っていた。\n") }
+        if id == 12 { body.push("窓辺に置かれた灯油ランプが白い壁を照らした。\n") }
+    }
+    body
+}
+
+priv fn bigrams(body: str) -> Set<str> {
+    let grams = Set.new<str>()
+    let at = 0u64
+    while at < body.len() {
+        let next = at + std.text.decode_char(body, at).len
+        if next < body.len() {
+            let end = next + std.text.decode_char(body, next).len
+            let _ = grams.insert(body[at..end].clone())
+        }
+        at = next
+    }
+    grams
+}
+
+test "Japanese substring search uses a bigram index after unicode61 misses a word" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.test.TempDir.with_prefix("fablespindle-search")?
+        defer std.test.TempDir.close(move dir)?
+        let path = std.path.join(dir.path(), "work.db")
+        provide { sql.sqlite.Open(path, .{}) } {
+            sql.exec_script("""
+                CREATE TABLE chapters(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+                CREATE VIRTUAL TABLE chapters_fts USING fts5(body, tokenize='unicode61');
+                CREATE TABLE chapter_grams(gram TEXT NOT NULL, chapter_id INTEGER NOT NULL REFERENCES chapters(id), PRIMARY KEY(gram, chapter_id));
+            """)?
+            for id in 1i64..17i64 {
+                let body = chapter_body(id)
+                let _ = sql.exec("INSERT INTO chapters VALUES(?,?)", [sql.int(id), sql.text(body)])?
+                let _ = sql.exec("INSERT INTO chapters_fts(rowid,body) VALUES(?,?)", [sql.int(id), sql.text(body)])?
+                for gram in bigrams(body).items_view() {
+                    let _ = sql.exec("INSERT INTO chapter_grams VALUES(?,?)", [sql.text(gram), sql.int(id)])?
+                }
+            }
+            assert sql.scalar<i64>("SELECT count(*) FROM chapters_fts WHERE chapters_fts MATCH ?", [sql.text("灯台")])? == 0i64
+            let expected = sql.scalar<i64>("SELECT id FROM chapters WHERE instr(body,?)>0", [sql.text("灯台")])?
+            assert expected == 7i64
+            let indexed = sql.scalar<i64>("SELECT id FROM chapter_grams JOIN chapters ON chapter_id=id WHERE gram=? AND instr(body,?)>0", [sql.text("灯台"), sql.text("灯台")])?
+            assert indexed == expected
+            assert sql.scalar<i64>("SELECT count(*) FROM chapter_grams JOIN chapters ON chapter_id=id WHERE gram=? AND instr(body,?)>0", [sql.text("灯台"), sql.text("灯台守")])? == 0i64
+        }
+    }
+}
+
+// The native executable provides two separate process modes for the SIGKILL test.
+pub fn main() fails { sql.Error, std.sys.IoError, std.os.Errno } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 {
+            std.sys.Stdio.eprintln("usage: storage crash-write|recover PATH")
+            fail sql.Error.Usage
+        }
+        let path = args[1]
+        if args[0] == "crash-write" {
+            if std.sys.Fs.exists(path)? { fail sql.Error.Usage }
+            provide { sql.sqlite.Open(path, .{}) } {
+                sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+                sql.sqlite.Sqlite.pragma_exec("wal_autocheckpoint = 0")?
+                create_schema()?
+                sql.tx_write(|mut tx: sql.Tx| -> () {
+                    let _ = tx.exec(sql.frag("INSERT INTO chapters VALUES(1,1,'完成した章。')"))?
+                    let _ = tx.exec(sql.frag("INSERT INTO revisions VALUES(1,'完成した章。')"))?
+                })?
+                sql.tx_write(|mut tx: sql.Tx| -> () {
+                    let _ = tx.exec(sql.frag("UPDATE chapters SET body='未完了' WHERE id=1"))?
+                    let _ = tx.exec(sql.frag("INSERT INTO chapters VALUES(2,1,'書きかけ')"))?
+                    std.sys.Stdio.write_out(b"committed chapter and uncommitted transaction ready for SIGKILL\n")?
+                    std.sys.Process.kill(std.sys.Process.pid().to_u64(), 9)?
+                })?
+                fail sql.Error.Transaction
+            }
+        } else if args[0] == "recover" {
+            if !std.sys.Fs.exists(path)? || !std.sys.Fs.exists("${path}-wal")? { fail sql.Error.Usage }
+            provide { sql.sqlite.Open(path, .{}) } {
+                if sql.scalar<str>("PRAGMA integrity_check", [])? != "ok" { fail sql.Error.Internal }
+                if sql.scalar<str>("SELECT body FROM chapters WHERE id=1", [])? != "完成した章。" { fail sql.Error.Internal }
+                if sql.scalar<i64>("SELECT count(*) FROM chapters", [])? != 1i64 { fail sql.Error.Internal }
+                if sql.scalar<str>("SELECT body FROM revisions WHERE chapter_id=1", [])? != "完成した章。" { fail sql.Error.Internal }
+                let _ = sql.exec("INSERT INTO chapters VALUES(2,1,?)", [sql.text("再起動後に執筆した章。")])?
+            }
+            provide { sql.sqlite.Open(path, .{}) } {
+                if sql.scalar<str>("SELECT body FROM chapters WHERE id=2", [])? != "再起動後に執筆した章。" { fail sql.Error.Internal }
+            }
+            std.sys.Stdio.write_out(b"recovered committed chapter and revision; incomplete transaction absent; new write persisted\n")?
+        } else { fail sql.Error.Usage }
+    }
+}

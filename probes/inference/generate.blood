@@ -1,0 +1,81 @@
+namespace inference
+
+const CONTEXT: u32 = 2048
+const BATCH: u32 = 512
+const OUTPUT: u64 = 512
+
+fn decode(ctx: Context, batch: Batch, start: i32, tokens: [i32]) needs { Llama } fails { ProbeError } {
+    Llama.clear(batch)
+    let index: i32 = -1
+    for id in tokens {
+        index = Llama.add(batch, 0, id)
+        if index < 0 { fail ProbeError { message: "バッチに追加できません ($index)" } }
+        // The extended batch API does not infer a position from token order.
+        if !Llama.set_pos(batch, index, [start + index]) { fail ProbeError { message: "位置指定失敗" } }
+    }
+    if !Llama.output(batch, index, true) { fail ProbeError { message: "出力位置を設定できません" } }
+    let status = Llama.process(ctx, 1, batch) // LLAMA_PROCESS_TYPE_DECODE
+    if status == 1 { fail ProbeError { message: "KV キャッシュに空きがありません" } }
+    if status != 0 { fail ProbeError { message: "llama_process に失敗しました ($status)" } }
+}
+
+fn emit(mut pending: std.bytes.Bytes, piece: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    // A Japanese code point can span multiple tokens.
+    pending.push_bytes(piece)
+    if (try std.bytes.validate_utf8(pending)).is_ok() {
+        std.sys.Stdio.write_out(pending)?
+        pending.clear()
+    }
+}
+
+// Each call owns its context, batch and sampler. True means cancellation was observed.
+fn generate(model: Model, cancel: u64 -> bool) -> bool needs { Llama, std.sys.Stdio } fails { ProbeError, std.Malformed, std.sys.IoError } {
+    let opts = Llama.context_params()
+    opts.n_ctx = CONTEXT
+    opts.n_batch = BATCH
+    opts.n_ubatch = BATCH
+    opts.n_threads = 8
+    opts.n_threads_batch = 8
+    let .Some(ctx) = Llama.context(model, move opts) else {
+        fail ProbeError { message: "セッションを作成できません" }
+    }
+    defer Llama.free_context(ctx)
+    let .Some(batch) = Llama.batch(ctx) else { fail ProbeError { message: "バッチを作成できません" } }
+    defer Llama.free_batch(batch)
+    let .Some(sampler) = Llama.greedy() else { fail ProbeError { message: "サンプラーを作成できません" } }
+    defer Llama.free_sampler(sampler)
+    let vocab = Llama.vocab(model)
+    let tokens = Vec.filled<i32>(BATCH.to_u64(), 0)
+    let size = Llama.tokenize(vocab, PROMPT, PROMPT.len().to_i32(), mut tokens, BATCH.to_i32(), true, true)
+    if size <= 0 || size.to_u64() + OUTPUT > Llama.n_ctx(ctx).to_u64() {
+        fail ProbeError { message: "入力が処理可能な長さを超えています ($size)" }
+    }
+    std.sys.Stdio.eprintln("n_ctx=${Llama.n_ctx(ctx)} prompt=$size")
+    decode(ctx, batch, 0, tokens[..size.to_u64()])?
+    Llama.synchronize(ctx)
+    let start = Llama.time_us()
+    let pending = std.bytes.Bytes.new()
+    let buf = std.bytes.Bytes.zeroed(256)
+    let count: u64 = 0
+    while count < OUTPUT {
+        let id = Llama.sample(sampler, ctx, -1)
+        if Llama.eog(vocab, id) { break }
+        let n = Llama.piece(vocab, id, mut buf, 256, 0, false)
+        if n < 0 { fail ProbeError { message: "出力バッファが不足しています ($n)" } }
+        std.sys.Stdio.write_err_bytes(" $id")?
+        emit(mut pending, buf.view_range(0, n.to_u64()))?
+        count = count + 1
+        if cancel(count) {
+            std.sys.Stdio.eprintln("\ncancelled=$count")
+            std.sys.Stdio.write_out("\n")?
+            return true
+        }
+        decode(ctx, batch, size + count.to_i32() - 1, [id])?
+    }
+    std.bytes.validate_utf8(pending)?
+    if count == 0 || count == OUTPUT { fail ProbeError { message: "章が完結しませんでした ($count tokens)" } }
+    let us = Llama.time_us() - start
+    std.sys.Stdio.eprintln("\ngenerated=$count elapsed_us=$us tokens_per_s=${count.to_f64() * 1000000.0 / us.to_f64()}")
+    std.sys.Stdio.write_out("\n")?
+    false
+}
