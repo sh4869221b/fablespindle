@@ -1,0 +1,206 @@
+namespace studio.analysis
+
+@derive(Show)
+pub struct Invalid { pub message:str }
+
+pub fn modes() -> Vec<str> {
+    ["Full Analysis","Character Only","World Only","Plot Only","Story State Only","Selection Analysis",
+        "Metadata","Reconstruct Project","Review Novel"]
+}
+
+pub fn mode_label(mode:str) -> str {
+    match mode {
+        "Full Analysis" => "全章・全項目の解析",
+        "Character Only" => "人物だけ解析",
+        "World Only" => "世界設定だけ解析",
+        "Plot Only" => "物語構成だけ解析",
+        "Plot Elements" => "プロット要素の復元",
+        "Chapter Outline" => "章構成の復元",
+        "Chapter Summary" => "章要約の抽出",
+        "Story State Only" => "物語状態を復元",
+        "Selection Analysis" => "選択範囲の解析",
+        "Metadata" => "テーマ・作品情報を推定",
+        "Reconstruct Project" => "原稿から作品を再構築",
+        "Review Novel" => "完成稿をレビュー",
+        "Extract Character" => "人物を抽出",
+        "Extract Location" => "場所を抽出",
+        "Extract Organization" => "組織を抽出",
+        "Extract Event" => "出来事を抽出",
+        "Extract World Rule" => "世界のルールを抽出",
+        "Analyze Relationships" => "人物関係を解析",
+        _ => mode.clone()
+    }
+}
+
+pub fn categories() -> Vec<str> {
+    ["Character","Relationship","Location","Organization","Item","Rule","World","Event",
+        "Plot","Outline","Summary","State","Metadata","Foreshadowing"]
+}
+
+pub fn category_label(category:str) -> str {
+    match category {
+        "Character" => "人物", "Relationship" => "人物関係", "Location" => "場所",
+        "Organization" => "組織", "Item" => "アイテム", "Rule" => "世界のルール",
+        "World" => "世界設定", "Event" => "出来事・時系列",
+        "Plot" => "プロット", "Outline" => "章構成", "Summary" => "章要約",
+        "State" => "物語状態", "Metadata" => "テーマ・作品情報", "Foreshadowing" => "伏線",
+        _ => category.clone()
+    }
+}
+
+pub fn permitted(mode:str) -> Vec<str> {
+    match mode {
+        "Character Only" => ["Character","Relationship"],
+        "World Only" => ["World","Location","Organization","Item","Rule"],
+        "Plot Only" => ["Event","Plot","Outline","Summary","Foreshadowing"],
+        "Plot Elements" => ["Plot"],
+        "Chapter Outline" => ["Outline"],
+        "Chapter Summary" => ["Summary"],
+        "Story State Only" => ["State"],
+        "Metadata" => ["Metadata"],
+        "Extract Character" => ["Character"],
+        "Extract Location" => ["Location"],
+        "Extract Organization" => ["Organization"],
+        "Extract Event" => ["Event"],
+        "Extract World Rule" => ["Rule"],
+        "Analyze Relationships" => ["Relationship"],
+        _ => categories()
+    }
+}
+
+pub fn keys(category:str) -> Vec<str> {
+    match category {
+        "Character" => ["名前","読み","別名","愛称","通称","略称","肩書き","代名詞","年齢","性別",
+            "外見","性格","経歴","職業","所属","目的","欲求","恐怖","秘密","一人称","二人称",
+            "話し方","口癖","能力","弱点","所持品","初登場章","登場章","説明","要約","タグ","メモ"],
+        "Relationship" => studio.ai.relations(),
+        "Location" => ["名前","種類","地域","外観","内部","雰囲気","歴史","関連人物","関連組織",
+            "関連イベント","関連ルール","登場章","説明","要約","メモ"],
+        "Organization" => ["名前","種類","目的","思想","組織構造","リーダー","メンバー","拠点",
+            "同盟","敵対関係","関連イベント","説明","要約","メモ"],
+        "Item" => ["名前","種類","説明","所有者","能力","由来","現在位置","初登場章","関連イベント","重要度"],
+        "Rule" => ["名前","種類","説明","世界のルール","制約","適用範囲","関連章","根拠"],
+        "World" => ["地理","国家","政治","経済","宗教","文化","歴史","技術","魔法","能力","種族",
+            "法律","慣習","用語","説明"],
+        "Event" => ["名前","説明","日時","時間","順序","場所","人物","組織","原因","結果",
+            "関連イベント","重要度","関連章"],
+        "Plot" => studio.ai.keys(.Plot),
+        "Outline" => ["タイトル","要約","目的","人物","場所","イベント","対立","人物の変化","伏線","解決"],
+        "Summary" => studio.ai.keys(.Summary),
+        "State" => studio.ai.keys(.State),
+        "Metadata" => ["タイトル","サブタイトル","主題","副次テーマ","ジャンル","サブジャンル","キーワード",
+            "想定読者","あらすじ","タグ"],
+        "Foreshadowing" => ["新規伏線","未回収伏線","回収済み伏線"],
+        _ => []
+    }
+}
+
+pub fn instruction(mode:str,title:str) -> str {
+    let prompt = "作品『$title』から「${mode_label(mode)}」を行います。提示された原文だけに基づいて抽出し、章より後の出来事を推測で追加しないでください。\n"
+    if mode == "Story State Only" { prompt.push("章終了時点の状態を記録します。人物・場所・重要な物の変化に注目します。\n") }
+    if mode == "Plot Elements" { prompt.push("この章で描かれた前提、発端、転換点、対立、人物の変化・結末などを具体的なプロット要素として抽出します。\n") }
+    if mode == "Chapter Outline" { prompt.push("章の要約・目的・人物・場所・イベントを、それぞれ別項目として復元してください。\n") }
+    if mode == "Chapter Summary" { prompt.push("まず要約を記録し、その後に主要イベントと状態の変化を抽出します。\n") }
+    if mode == "Metadata" || mode == "Reconstruct Project" {
+        prompt.push("テーマ・ジャンル・タイトル等の提案はInferredとし、原稿に実際に書かれた題名はExplicitです。\n")
+    }
+    prompt.push("JSON配列だけを出力します。各要素は category（下記の英語分類）、name（人物名等、作品や章の項目には「作品」または「章」）、key（フィールド）、value（短い日本語の内容）、classification（Explicit / Inferred / Unknown）、confidence（整数0〜100）、evidence（原文から文字通りコピーした短い引用、不明なら空文字）の7項目を含みます。")
+    prompt.push("\nExplicit は本文に明記。Inferred は推定。Unknown は判断不能です。推定・不明と事実を区別してください。引用は改変・要約せず、原文の連続した文字列を使用してください。根拠がない項目を補完しないでください。人物関係では name を主体、key を関係、value を相手の名前にしてください。原文にある重要な情報を最大16項目、無ければ空配列として返します。\n")
+    for category in permitted(mode) {
+        prompt.push("${category}（${category_label(category)}）のkey候補: ${std.text.join(keys(category),"、")}\n")
+    }
+    prompt
+}
+
+priv fn literals(values:Vec<str>) -> str {
+    let alternatives = Vec.new<str>()
+    for value in values { alternatives.push(std.json.encode(std.json.encode(value))) }
+    "(${std.text.join(alternatives," | ")})"
+}
+
+pub fn grammar(mode:str) -> str {
+    let rules = "root ::= ws \"[\" ws (fact (ws \",\" ws fact){0,15})? ws \"]\" ws\n"
+    let allowed = permitted(mode)
+    let choices = Vec.new<str>()
+    for i in 0..allowed.len() { choices.push("fact$i") }
+    rules.push("fact ::= ${std.text.join(choices," | ")}\n")
+    for i in 0..allowed.len() {
+        let category = allowed[i]
+        let category_value = std.json.encode(std.json.encode(category))
+        let key_values = literals(keys(category))
+        rules.push("fact$i ::= \"{\" ws \"\\\"category\\\"\" ws \":\" ws $category_value ws \",\" ws \"\\\"name\\\"\" ws \":\" ws short ws \",\" ws \"\\\"key\\\"\" ws \":\" ws $key_values ws \",\" ws \"\\\"value\\\"\" ws \":\" ws value ws \",\" ws \"\\\"classification\\\"\" ws \":\" ws classification ws \",\" ws \"\\\"confidence\\\"\" ws \":\" ws confidence ws \",\" ws \"\\\"evidence\\\"\" ws \":\" ws evidence ws \"}\"\n")
+    }
+    rules.push("classification ::= ${literals(["Explicit","Inferred","Unknown"])}\n")
+    rules.push("confidence ::= \"100\" | [1-9] [0-9]? | \"0\"\n")
+    rules.push("char ::= [^\\\"\\\\\\x00-\\x1F] | \"\\\\\" [\\\"\\\\/bfnrt] | \"\\\\u\" [0-9a-fA-F]{4}\n")
+    rules.push("short ::= \"\\\"\" char{1,40} \"\\\"\"\nvalue ::= \"\\\"\" char{1,120} \"\\\"\"\nevidence ::= \"\\\"\" char{0,100} \"\\\"\"\nws ::= [ \\t\\n\\r]?\n")
+    rules
+}
+
+priv fn string_field(item:std.json.DocNode,key:str,maximum:u64,empty:bool) -> str fails {Invalid} {
+    let node = item.get(key) ?? fail Invalid { message:"解析候補に$key がありません" }
+    let text = node.as_str() ?? fail Invalid { message:"解析候補の$key は文字列が必要です" }
+    let clean = if key == "evidence" { text.clone() } else { text.trim() }
+    if (!empty && clean.is_empty()) || clean.contains("\0") || std.text.grapheme_count(clean) > maximum {
+        fail Invalid { message:"解析候補の$key が空か不正です" }
+    }
+    clean
+}
+
+pub fn validate(mode:str,raw:str,source:str,base:u64,chapter_id:str,run_id:str,model:str,created:i64,keep_evidence:bool) -> Vec<studio.Fact> fails {Invalid} {
+    let document = try { std.json.Doc.parse_with(raw,std.json.ParseOptions { surrogates:.Reject })? } catch {
+        _ => fail Invalid { message:"解析結果のJSONが不正です" }
+    }
+    let root = document.root()
+    if !root.is_array() || root.len() > 16 { fail Invalid { message:"解析結果は最大16件のJSON配列が必要です" } }
+    let facts = Vec.new<studio.Fact>()
+    let allowed = permitted(mode)
+    let seen = Set.new<str>()
+    for i in 0..root.len() {
+        let item = root.at(i) ?? fail Invalid { message:"解析候補がありません" }
+        if !item.is_object() || item.len() != 7 { fail Invalid { message:"解析候補には7項目が必要です" } }
+        let category = string_field(item,"category",30,false)?
+        let name = string_field(item,"name",40,false)?
+        let key = string_field(item,"key",40,false)?
+        let value = string_field(item,"value",120,false)?
+        let classification = string_field(item,"classification",12,false)?
+        let confidence = (item.get("confidence") ?? fail Invalid { message:"確度がありません" }).as_u64() ?? fail Invalid { message:"確度は整数が必要です" }
+        let evidence = string_field(item,"evidence",100,true)?
+        if !allowed.contains(category) || !keys(category).contains(key) {
+            fail Invalid { message:"解析対象の分類またはフィールドが不正です" }
+        }
+        if !(classification == "Explicit" || classification == "Inferred" || classification == "Unknown") || confidence > 100 {
+            fail Invalid { message:"事実分類または確度が不正です" }
+        }
+        if category == "Relationship" && name == value { fail Invalid { message:"人物関係は異なる2人を指定してください" } }
+        let identity:Vec<str> = [category.clone(),name.clone(),key.clone(),value.clone(),evidence.clone()]
+        if !seen.insert(std.json.encode(identity)) {
+            continue
+        }
+        let start = base
+        let end = base
+        let certainty = classification.clone()
+        let level = confidence.to_u32()
+        let verified = ""
+        if !evidence.trim().is_empty() {
+            let position = source.find(evidence) ?? source.len()
+            if position < source.len() {
+                start = base+position
+                end = start+evidence.len()
+                if keep_evidence { verified = evidence.clone() }
+            } else {
+                // A fabricated quotation cannot prove an assertion. Retain the
+                // proposed value for review, but remove its claimed certainty.
+                certainty = "Unknown"
+                level = 0
+            }
+        } else if classification == "Explicit" {
+            certainty = "Unknown"
+            level = 0
+        }
+        if certainty == "Unknown" { level = 0 }
+        facts.push(studio.Fact { category,name,key,value,chapter_id:chapter_id.clone(),start,end,
+            evidence:verified,confidence:level,classification:certainty,run_id:run_id.clone(),model:model.clone(),created })
+    }
+    facts
+}

@@ -45,6 +45,8 @@ priv fn settings_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f6
     preference_toggle(mut f,p,mut y,pref_text(p,"行の折り返し","Word Wrap"),"prefs-wrap",p.wrap)
     row(mut f,.Center,mut y,8.0,card_item(.Divider,"","","",0))
 
+    generation_preferences(mut f,s,mut y)
+    row(mut f,.Center,mut y,8.0,card_item(.Divider,"","","",0))
     caption(mut f,.Center,mut y,pref_text(p,"保存先","Storage"))
     entry(mut f,.Center,mut y,pref_text(p,"新規作品の保存先","New Projects Directory"),p.projects,"prefs-projects",0)
     entry(mut f,.Center,mut y,pref_text(p,"モデルフォルダー","Model Directory"),p.models,"prefs-models",0)
@@ -107,6 +109,7 @@ priv fn settings_action(mut b: Book, disk: app.disk.Bus, cmd: Action) -> bool fa
             "prefs-projects" => { p.projects = directory_value(value,p)? },
             "prefs-models" => { p.models = directory_value(value,p)? },
             "prefs-cache" => { p.cache = directory_value(value,p)? },
+            "prefs-option-number" => { update_number_option(mut p,b.work.nav.index,value)? },
             _ => { return false }
         }
         dismiss(mut b)
@@ -129,7 +132,14 @@ priv fn settings_action(mut b: Book, disk: app.disk.Bus, cmd: Action) -> bool fa
             "prefs-projects" => { input(mut b,pref_text(p,"新規作品の保存先","New Projects Directory"),cmd.id,0,p.projects); return true },
             "prefs-models" => { input(mut b,pref_text(p,"モデルフォルダー","Model Directory"),cmd.id,0,p.models); return true },
             "prefs-cache" => { input(mut b,pref_text(p,"キャッシュフォルダー","Cache Directory"),cmd.id,0,p.cache); return true },
-            _ => { return false }
+            "prefs-option-number" => {
+                let keys=number_pref_keys()
+                if cmd.index>=keys.len() { return true }
+                let key=keys[cmd.index]
+                input(mut b,number_pref_label(p,key),cmd.id,cmd.index,pref_option(p,key))
+                return true
+            },
+            _ => { if !advanced_pref_change(mut p,cmd)? { return false } }
         }
     }
     send_disk(mut b.work,disk,.Settings(move p))

@@ -1,20 +1,77 @@
 namespace storage
 
-// Interrupt a real publish after the independent recovery draft has reached the WAL.
+// Interrupt a publish after a completed chapter, its checkpoint and a separate
+// recovery draft have reached the WAL.
 priv fn crash_project(root:str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Process }
     fails { std.sys.IoError, sql.Error, store.Error, std.os.Errno } {
     if std.sys.Fs.exists(root)? { fail sql.Error.Usage }
     let s = store.open(root)?
     let p = studio.Project { id:store.new_id()?, title:"復旧試験", chapters:[
-        studio.Chapter { id:"one", title:"第一章", body:"完成稿。", status:"Completed" },
+        studio.Chapter { id:"one", title:"第一章", body:"完成稿。", status:"Completed",
+            summary:[studio.Field { key:"要約",value:"第一章を完成した。" }],
+            state:[studio.Field { key:"現在地",value:"岬" }] },
         studio.Chapter { id:"two", title:"第二章", body:"保存済みの原稿。", status:"Draft" }
     ] }
-    store.save(s,p)?
+    p.facts = [studio.Fact {
+        category:"Summary",name:"章",key:"要約",value:"完成稿",chapter_id:"one",
+        start:0,end:"完成稿。".len(),evidence:"完成稿。",confidence:90,classification:"Explicit",
+        run_id:"batch-running",model:"試験モデル",created:17
+    }]
+    let batch = studio.Job {
+        id:"batch-running",project_id:p.id.clone(),operation:"一括制作",kind:"Batch",
+        status:"Running",stage:"本文",chapters:["one","two"],chapter_id:"two",
+        cursor:1,total:2,batch_id:"test-batch",batch_name:"復旧用一括制作",ordinal:1,position:1,
+        priority:10,attempts:2,seed:42
+    }
+    let run = studio.Generation {
+        id:"completed-run",project_id:p.id.clone(),batch_id:batch.batch_id.clone(),job_id:batch.id.clone(),
+        chapter_id:"one",operation:"単章生成",model:"試験モデル",seed:42,output:"完成稿。",
+        status:"採用",created:16
+    }
+    let analysis = studio.Generation {
+        id:"analysis-history",project_id:p.id.clone(),batch_id:batch.batch_id.clone(),job_id:batch.id.clone(),
+        chapter_id:"one",operation:"本文解析",model:"試験モデル",seed:42,context:"完成稿。",
+        output:r#"[{"category":"Summary","name":"章","key":"要約","value":"完成稿","classification":"Explicit","confidence":90,"evidence":"完成稿。"}]"#,
+        status:"生成完了",created:17
+    }
+    store.checkpoint(s,p,batch,[run.clone(),analysis])?
+    let waiting = studio.Job { id:"pending-analysis",project_id:p.id.clone(),operation:"本文解析",kind:"Analyze",
+        stage:"本文解析",status:"Pending",chapter_id:"two",chapters:["two"],position:2 }
+    let failed = studio.Job { id:"failed-analysis",project_id:p.id.clone(),operation:"本文解析",kind:"Analyze",
+        stage:"本文解析",status:"Failed",chapter_id:"two",error:"メモリ不足",position:3,attempts:1 }
+    store.update_jobs(s,[waiting,failed],[])?
     p.chapters[1].body = "未保存の下書き。"
     store.draft(s,p)?
+    // Simulate an interrupted next stage, including a tempting but incorrect
+    // Completed checkpoint. The database must roll back every reference.
+    let premature = batch.clone()
+    premature.status = "Completed"
+    premature.cursor = 2
+    premature.chapter_id = ""
+    let wrong_checkpoint = std.json.encode(premature)
+    let changed = p.clone()
+    changed.chapters = []
+    changed.facts.clear()
+    changed.title = "未確定の作品情報"
+    let wrong_metadata = std.json.encode(changed)
+    let first = p.chapters[0].clone()
+    first.body = ""
+    studio.set(mut first.state,"現在地","未確定の状態")
+    let wrong_state = std.json.encode(first)
+    let interrupted = run.clone()
+    interrupted.output = "未確定の生成履歴"
+    let wrong_history = std.json.encode(interrupted)
     provide { sql.sqlite.Open(std.path.join(root,"app.db"),.{}) } {
         sql.tx_write(|mut tx: sql.Tx| -> () {
             let _ = tx.exec(sql.frag("UPDATE chapters SET file='unfinished.md' WHERE id='two'"))?
+            let _ = tx.exec(sql"UPDATE chapters SET data=$wrong_state WHERE id='one'")?
+            let _ = tx.exec(sql"UPDATE projects SET data=$wrong_metadata")?
+            let _ = tx.exec(sql"UPDATE jobs SET data=$wrong_checkpoint WHERE id='batch-running'")?
+            let _ = tx.exec(sql.frag("DELETE FROM jobs WHERE id='pending-analysis'"))?
+            let _ = tx.exec(sql.frag("DELETE FROM jobs WHERE id='failed-analysis'"))?
+            let _ = tx.exec(sql"UPDATE generations SET data=$wrong_history WHERE id='completed-run'")?
+            let _ = tx.exec(sql.frag("DELETE FROM generations WHERE id='analysis-history'"))?
+            let _ = tx.exec(sql.frag("DELETE FROM drafts"))?
             std.sys.Process.kill(std.sys.Process.pid().to_u64(),9)?
         })?
     }
@@ -31,7 +88,40 @@ priv fn recover_project(root:str) needs { std.sys.Fs, std.sys.Clock, std.sys.Std
     let p = store.load(s,library[0].id)?
     if p.chapters.len() != 2 || p.chapters[0].status != "Completed" ||
         p.chapters[0].body != "完成稿。" || p.chapters[1].body != "保存済みの原稿。" { fail sql.Error.Internal }
+    if p.title != "復旧試験" || studio.get(p.chapters[0].state,"現在地") != "岬" ||
+        studio.get(p.chapters[0].summary,"要約") != "第一章を完成した。" { fail sql.Error.Internal }
+    if p.facts.len() != 1 { fail sql.Error.Internal }
+    let fact = p.facts[0]
+    if fact.chapter_id != "one" || fact.run_id != "batch-running" || fact.model != "試験モデル" ||
+        fact.created != 17 || fact.decision != "未確認" || fact.classification != "Explicit" ||
+        fact.confidence != 90 || fact.start != 0 || fact.end != p.chapters[0].body.len() ||
+        fact.evidence != p.chapters[0].body { fail sql.Error.Internal }
+    let recorded = store.history(s,p.id)?
+    if recorded.len() != 2 || recorded[0].id != "completed-run" || recorded[0].job_id != "batch-running" ||
+        recorded[0].batch_id != "test-batch" || recorded[0].chapter_id != "one" ||
+        recorded[0].output != "完成稿。" || recorded[0].seed != 42 || recorded[0].status != "採用" { fail sql.Error.Internal }
+    if recorded[1].id != "analysis-history" || recorded[1].job_id != fact.run_id ||
+        recorded[1].model != fact.model || recorded[1].created != fact.created ||
+        recorded[1].chapter_id != fact.chapter_id || recorded[1].operation != "本文解析" ||
+        recorded[1].context != fact.evidence || !recorded[1].output.contains(fact.evidence) { fail sql.Error.Internal }
     let .Some(draft) = store.recovery(s,p.id)? else { fail sql.Error.Internal }
     if draft.chapters.len() != 2 || draft.chapters[1].body != "未保存の下書き。" { fail sql.Error.Internal }
+    let stored = store.jobs(s)?
+    if stored.len() != 3 || (stored[0].status != "Running" && stored[0].status != "Paused") ||
+        stored[0].id != "batch-running" { fail sql.Error.Internal }
+    let queue = store.recover_jobs(s)?
+    if queue.len() != 3 || queue[0].status != "Paused" || queue[0].kind != "Batch" ||
+        queue[0].batch_id != "test-batch" || queue[0].stage != "本文" || queue[0].cursor != 1 ||
+        queue[0].total != 2 || queue[0].chapter_id != "two" || queue[0].chapters.len() != 2 ||
+        queue[0].chapters[queue[0].cursor] != "two" || queue[0].attempts != 2 || queue[0].seed != 42 ||
+        queue[1].id != "pending-analysis" || queue[1].status != "Pending" ||
+        queue[2].id != "failed-analysis" || queue[2].status != "Failed" || queue[2].error != "メモリ不足" {
+        fail sql.Error.Internal
+    }
+    if store.jobs(s)?[0].status != "Paused" || studio.next_job(queue) != 1 { fail sql.Error.Internal }
+    // An explicit Resume would start the unfinished second chapter, leaving
+    // the independent draft and actual queue in their recovered state.
+    if !studio.job_change(mut queue[0],"resume") || studio.next_job(queue) != 0 ||
+        queue[0].chapter_id != "two" { fail sql.Error.Internal }
     std.sys.Stdio.eprintln("Recovered the completed chapter, saved manuscript and separate draft after SIGKILL.")
 }

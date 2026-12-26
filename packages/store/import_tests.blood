@@ -1,0 +1,63 @@
+namespace store
+
+test "Japanese TXT imports chapter boundaries and retains prose and source files" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-import-txt")?
+        defer std.test.TempDir.close(move tmp)?
+        let path = std.path.join(tmp.path(),"海の旅.TXT")
+        let raw = "第一章　朝\r\n波の音が聞こえた。\r\n第一章から続く物語だ。\r\n\r\n第二章：夜\r\n星が輝く。"
+        std.sys.write_text(path,raw)?
+        let s = open(std.path.join(tmp.path(),"data"))?
+        let p = import_text(s,path)?
+        assert p.title == "海の旅"
+        assert p.chapters.len() == 2
+        assert p.chapters[0].title == "第一章　朝"
+        assert p.chapters[0].body == "波の音が聞こえた。\n第一章から続く物語だ。\n\n"
+        assert p.chapters[1].title == "第二章：夜"
+        assert p.chapters[1].body == "星が輝く。"
+        assert p.chapters[0].id != p.chapters[1].id
+        let saved = load(open(std.path.join(tmp.path(),"data"))?,p.id)?
+        assert std.json.encode(saved) == std.json.encode(p)
+        assert std.sys.Fs.read_text(path)? == raw
+    }
+}
+
+test "Markdown import keeps chapter order and subheadings and avoids fenced headings" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-import-md")?
+        defer std.test.TempDir.close(move tmp)?
+        let path = std.path.join(tmp.path(),"旅.md")
+        let source = "\u{feff}# 海 & 旅\n\n## 朝\n港に着いた。\n### 波止場\n子猫がいた。\n```\n## 見出しではない\n```\n## 夜\n夜の海を見た。\n"
+        std.sys.write_text(path,source)?
+        let s = open(tmp.path())?
+        let p = import_text(s,path)?
+        assert p.title == "海 & 旅"
+        assert p.chapters.len() == 2
+        assert p.chapters[0].title == "朝"
+        assert p.chapters[0].body == "港に着いた。\n### 波止場\n子猫がいた。\n```\n## 見出しではない\n```\n"
+        assert p.chapters[1].title == "夜"
+        assert p.chapters[1].body == "夜の海を見た。\n"
+        assert load(s,p.id)?.chapters[0].body == p.chapters[0].body
+        assert std.sys.Fs.read_text(path)? == source
+    }
+}
+
+test "nonchapter prose is preserved as a draft and unavailable imports fail without creating projects" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-import-errors")?
+        defer std.test.TempDir.close(move tmp)?
+        let path = std.path.join(tmp.path(),"原稿.txt")
+        let s = open(tmp.path())?
+        std.sys.write_text(path,"  風が吹く。\n\n砂が舞った。\n")?
+        let p = import_text(s,path)?
+        assert p.chapters.len() == 1
+        assert p.chapters[0].body == "  風が吹く。\n\n砂が舞った。\n"
+        let bad = std.path.join(tmp.path(),"壊れた.txt")
+        std.sys.Fs.write(bad,[255u8])?
+        assert (try import_text(s,bad)).is_err()
+        assert (try import_text(s,std.path.join(tmp.path(),"unknown.txt"))).is_err()
+        std.sys.write_text(bad," \n\n")?
+        assert (try import_text(s,bad)).is_err()
+        assert list(s)?.len() == 1
+    }
+}

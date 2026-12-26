@@ -173,7 +173,7 @@ priv fn import_copy(s: ProjectStore, p: studio.Project, runs: [studio.Generation
             if sql.scalar_opt<i64>("SELECT 1 FROM projects WHERE id=?", [sql.text(project.id)])? is .Some(_) {
                 fail Error { message: "復元先の作品IDが既に使用されています。" }
             }
-            save_project(s, project, new_runs)?
+            save_project(s, project, new_runs,.None)?
         }
         project
     } catch {

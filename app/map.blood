@@ -1,0 +1,530 @@
+namespace app
+
+@derive(Copy,Eq)
+pub enum MapGesture { Idle, Moving, Selecting, Panning }
+
+pub struct MapState {
+    pub renderer: app.mapgfx.Renderer = app.mapgfx.empty()
+    pub camera: app.mapgfx.Camera = app.mapgfx.Camera {}
+    pub positioned: bool = false
+    pub selected: Vec<str> = []
+    pub clipboard: studio.MindMap = studio.MindMap {}
+    pub undo: Vec<studio.MindMap> = []
+    pub redo: Vec<studio.MindMap> = []
+    pub gesture: MapGesture = .Idle
+    pub first: app.layout.Point = app.layout.Point { x:0.0,y:0.0 }
+    pub last: app.layout.Point = app.layout.Point { x:0.0,y:0.0 }
+    pub gesture_selection: Vec<str> = []
+    pub before_drag: Option<studio.MindMap> = .None
+    pub changed: bool = false
+    pub insertion: Option<app.layout.Point> = .None
+}
+
+pub fn map_reset(mut s:AppState) {
+    let renderer = s.map.renderer.clone()
+    let clipboard = s.map.clipboard.clone()
+    s.map = MapState { renderer:move renderer, clipboard:move clipboard }
+}
+
+priv fn map_canvas(f:app.ui.Frame) -> app.ui.Rect {
+    for i in 0..f.items.len() {
+        if f.items[i].role == .MapCanvas { return app.ui.bounds(f,i) }
+    }
+    app.ui.Rect {}
+}
+
+pub fn map_camera(s:AppState,r:app.ui.Rect) -> app.mapgfx.Camera {
+    if s.map.positioned { return s.map.camera }
+    app.mapgfx.fit(s.project.map,r.w,std.num.max(1.0,r.h-24.0))
+}
+
+priv fn position_camera(mut s:AppState,r:app.ui.Rect) {
+    if !s.map.positioned {
+        s.map.camera = map_camera(s,r)
+        s.map.positioned = true
+    }
+}
+
+pub fn map_selection_rect(s:AppState,r:app.ui.Rect) -> Option<app.ui.Rect> {
+    if s.map.gesture != .Selecting { return .None }
+    let a = s.map.first
+    let b = s.map.last
+    .Some(app.ui.rect(std.num.min(a.x,b.x)-r.x,std.num.min(a.y,b.y)-r.y,std.f64.abs(a.x-b.x),std.f64.abs(a.y-b.y)))
+}
+
+priv fn map_save_undo(mut s:AppState,move before:studio.MindMap) {
+    s.map.undo.push(move before)
+    if s.map.undo.len() > 64 {
+        try { let _ = s.map.undo.remove(0)? } catch { std.NotFound { .. } => return }
+    }
+    s.map.redo.clear()
+}
+
+priv fn map_checkpoint(mut s:AppState) { map_save_undo(mut s,s.project.map.clone()) }
+
+priv fn select_map(mut s:AppState,id:str,toggle:bool) {
+    if toggle && s.map.selected.contains(id) {
+        s.map.selected.retain({ selected => selected != id })
+        return
+    }
+    if !toggle { s.map.selected.clear() }
+    if !id.is_empty() { s.map.selected.push(id.clone()) }
+}
+
+priv fn map_selected(s:AppState) -> u64 {
+    if s.map.selected.is_empty() { return std.u64.MAX }
+    studio.map_index(s.project.map,s.map.selected[s.map.selected.len()-1])
+}
+
+pub fn map_ai_target(s:AppState) -> str {
+    let n = map_selected(s)
+    if n < s.project.map.nodes.len() { s.project.map.nodes[n].id.clone() } else { "" }
+}
+
+priv fn map_button(mut f:app.ui.Frame,side:bool,mut y:f64,label:str,action:str,index:u64) {
+    row(mut f,if side { .Right } else { .Overlay },mut y,36.0,card_item(.Button,label,"",action,index))
+}
+
+priv fn map_toolbar(mut f:app.ui.Frame,mut y:f64,labels:[str],actions:[str]) {
+    let n = labels.len()
+    let w = (content_width(f,.Center)-(n-1).to_f64()*6.0)/n.to_f64()
+    for i in 0..n {
+        app.ui.put(mut f,.Center,app.ui.rect(20.0+i.to_f64()*(w+6.0),y,w,34.0),card_item(.Button,labels[i],"",actions[i],0))
+    }
+    y += 40.0
+}
+
+pub fn map_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    if !has_project(s) { return }
+    map_toolbar(mut f,mut y,["追加","元に戻す","やり直す","全体表示"],["map-add","map-undo","map-redo","map-fit"])
+    map_toolbar(mut f,mut y,["拡大 +","縮小 −","複製","リンク"],["map-zoom-in","map-zoom-out","map-duplicate","map-link"])
+    let h = std.num.max(150.0,app.ui.pane(f,.Center).clip.h-y-18.0)
+    app.ui.put(mut f,.Center,app.ui.rect(20.0,y,content_width(f,.Center),h),card_item(.MapCanvas,"マインドマップ","","map-canvas",0))
+    y += h+4.0
+
+    heading(mut f,.Right,mut side,"マインドマップ")
+    caption(mut f,.Right,mut side,"${s.project.map.nodes.len()} ノード  ·  ${s.project.map.edges.len()} リンク")
+    caption(mut f,.Right,mut side,"${s.map.selected.len()} ノード選択中")
+    let selected = map_selected(s)
+    if selected < s.project.map.nodes.len() {
+        let n = s.project.map.nodes[selected]
+        entry(mut f,.Right,mut side,"タイトル",n.title,"map-title",selected)
+        entry(mut f,.Right,mut side,"種別",n.kind,"map-type",selected)
+        entry(mut f,.Right,mut side,"説明",n.description,"map-description",selected)
+        entry(mut f,.Right,mut side,"タグ",n.tags,"map-tags",selected)
+        entry(mut f,.Right,mut side,"根拠",n.evidence,"map-evidence",selected)
+        if !n.origin.is_empty() { paragraph(mut f,.Right,mut side,"由来 · ${n.origin}") }
+        pair(mut f,.Right,mut side,(if n.collapsed { "展開" } else { "折り畳む" },"map-fold"),("削除…","map-delete"))
+        heading(mut f,.Right,mut side,"AI 展開")
+        for name in ["子ノード生成","深掘り","3案生成","5案生成","別案生成","要約","再構成","関連案生成"] {
+            row(mut f,.Right,mut side,36.0,card_item(.Button,name,"","map-suggest",selected))
+        }
+        heading(mut f,.Right,mut side,"他の企画機能に登録")
+        button(mut f,.Right,mut side,"世界設定に登録","map-bible",false)
+        button(mut f,.Right,mut side,"プロットに登録…","map-plot",false)
+        heading(mut f,.Right,mut side,"関連ノード")
+        for i in 0..s.project.map.edges.len() {
+            let edge = s.project.map.edges[i]
+            if edge.from_id != n.id && edge.to_id != n.id { continue }
+            let other = if edge.from_id == n.id { edge.to_id.clone() } else { edge.from_id.clone() }
+            let k = studio.map_index(s.project.map,other)
+            if k >= s.project.map.nodes.len() { continue }
+            row(mut f,.Right,mut side,36.0,card_item(.Menu,s.project.map.nodes[k].title,if edge.from_id == n.id { "→" } else { "←" },"map-follow",k))
+            entry(mut f,.Right,mut side,"関係",edge.relation,"map-edge-relation",i)
+            entry(mut f,.Right,mut side,"関係の根拠",edge.evidence,"map-edge-evidence",i)
+            map_button(mut f,true,mut side,"このリンクを削除…","map-unlink",i)
+        }
+    } else {
+        paragraph(mut f,.Right,mut side,"クリックで選択、Shift+クリックで追加選択。ノードをドラッグして移動、空白をドラッグして範囲選択します。中央ボタンまたはCtrl+空白ドラッグでパンできます。")
+    }
+    row(mut f,.Right,mut side,36.0,card_item(.Primary,"アイデアから生成","","map-suggest",std.u64.MAX))
+    heading(mut f,.Right,mut side,"マップ書き出し")
+    let formats = ["JSON","Markdown","SVG","PNG"]
+    for i in 0..formats.len() { map_button(mut f,true,mut side,formats[i],"map-export",i) }
+}
+
+pub fn map_overlay(mut f:app.ui.Frame,s:AppState,mut y:f64) -> bool {
+    if s.nav.dialog == "map-context" {
+        map_button(mut f,false,mut y,"ノードを追加","map-add",0)
+        if !s.map.selected.is_empty() {
+            let selected = map_selected(s)
+            map_button(mut f,false,mut y,"タイトルを編集","map-title",selected)
+            map_button(mut f,false,mut y,"コピー","map-copy",0)
+            map_button(mut f,false,mut y,"複製","map-duplicate",0)
+            map_button(mut f,false,mut y,"リンクを追加","map-link",0)
+            map_button(mut f,false,mut y,"折り畳む / 展開","map-fold",0)
+            map_button(mut f,false,mut y,"選択ノードの削除…","map-delete",0)
+        }
+        if !s.map.clipboard.nodes.is_empty() { map_button(mut f,false,mut y,"ペースト","map-paste",0) }
+        map_button(mut f,false,mut y,"全体表示","map-fit",0)
+        return true
+    }
+    if s.nav.dialog == "map-types" {
+        let kinds = studio.map_kinds()
+        for i in 0..kinds.len() { map_button(mut f,false,mut y,kinds[i],"map-set-type",i) }
+        return true
+    }
+    if s.nav.dialog == "map-plot-field" {
+        let keys = studio.ai.keys(.Plot)
+        for i in 0..keys.len() { map_button(mut f,false,mut y,keys[i],"map-set-plot",i) }
+        return true
+    }
+    false
+}
+
+priv fn map_text(value:str) -> str fails { store.Error } {
+    let text = value.trim()
+    if text.contains("\0") { fail store.Error { message:"マップの文字列にNULを含めることはできません" } }
+    text
+}
+
+priv fn map_required(value:str) -> str fails { store.Error } {
+    let text = map_text(value)?
+    if text.is_empty() { fail store.Error { message:"値を入力してください" } }
+    text
+}
+
+priv fn map_position(s:AppState) -> app.layout.Point {
+    let r = map_canvas(s.frame)
+    let camera = map_camera(s,r)
+    let p = s.map.insertion ?? app.layout.Point { x:r.x+r.w/2.0-app.mapgfx.NODE_WIDTH*camera.zoom/2.0,y:r.y+r.h/2.0-app.mapgfx.NODE_HEIGHT*camera.zoom/2.0 }
+    app.layout.Point { x:(p.x-r.x-camera.x)/camera.zoom, y:(p.y-r.y-camera.y)/camera.zoom }
+}
+
+priv fn new_map_node(mut s:AppState,title:str) needs { std.sys.Random } fails { store.Error } {
+    let r = map_canvas(s.frame)
+    position_camera(mut s,r)
+    let p = map_position(s)
+    let id = store.new_id()?
+    let x = p.x.to_i64()
+    let y = p.y.to_i64()
+    // New nodes must remain reachable even if the center is occupied.
+    for _ in 0..s.project.map.nodes.len() {
+        let found = for n in s.project.map.nodes {
+            if std.f64.abs((x-n.x).to_f64()) < app.mapgfx.NODE_WIDTH && std.f64.abs((y-n.y).to_f64()) < app.mapgfx.NODE_HEIGHT { break true }
+        } else { false }
+        if !found { break }
+        x += 30
+        y += 90
+    }
+    map_checkpoint(mut s)
+    s.project.map.nodes.push(studio.MapNode { id:id.clone(),title:title.clone(),x,y })
+    select_map(mut s,id,false)
+    s.map.insertion = .None
+    // Center the new node so repeated insertion never places it out of view.
+    s.map.camera.x = r.w/2.0-(x.to_f64()+app.mapgfx.NODE_WIDTH/2.0)*s.map.camera.zoom
+    s.map.camera.y = r.h/2.0-(y.to_f64()+app.mapgfx.NODE_HEIGHT/2.0)*s.map.camera.zoom
+}
+
+priv fn copy_map(mut s:AppState) {
+    if s.map.selected.is_empty() { return }
+    s.map.clipboard = studio.map_subset(s.project.map,s.map.selected)
+    notice(mut s,"${s.map.clipboard.nodes.len()} ノードをコピーしました",false)
+}
+
+priv fn paste_map(mut s:AppState,clip:studio.MindMap,use_cursor:bool) needs { std.sys.Random } fails { store.Error } {
+    if clip.nodes.is_empty() { return }
+    let ids = Vec.new<str>()
+    for _ in clip.nodes { ids.push(store.new_id()?) }
+    let dx = 30i64
+    let dy = 32i64
+    if use_cursor {
+        let p = map_position(s)
+        let bounds = app.mapgfx.bounds(clip)
+        dx = (p.x-bounds.x).to_i64()
+        dy = (p.y-bounds.y).to_i64()
+    }
+    let before = s.project.map.clone()
+    if studio.map_paste(mut s.project.map,clip,ids,dx,dy) {
+        map_save_undo(mut s,move before)
+        s.map.selected = move ids
+    }
+    s.map.insertion = .None
+}
+
+priv fn restore_map_selection(mut s:AppState) {
+    let index = studio.map_indices(s.project.map)
+    let visible = studio.map_visible(s.project.map)
+    s.map.selected.retain({ id =>
+        let i = index.lookup(id) ?? std.u64.MAX
+        i < visible.len() && visible[i]
+    })
+}
+
+priv fn reveal_node(mut s:AppState,id:str) -> bool {
+    let index = studio.map_indices(s.project.map)
+    let target = index.lookup(id) ?? std.u64.MAX
+    let visible = studio.map_visible(s.project.map)
+    if target >= visible.len() || visible[target] { return false }
+    let ancestors = Set.new<str>()
+    let agenda: Vec<str> = [id.clone()]
+    while !agenda.is_empty() {
+        let current = try { agenda.pop()? } catch { std.NotFound { .. } => break }
+        if !ancestors.insert(current.clone()) { continue }
+        for edge in s.project.map.edges {
+            if edge.to_id == current && !ancestors.contains(edge.from_id) { agenda.push(edge.from_id.clone()) }
+        }
+    }
+    map_checkpoint(mut s)
+    for node in mut s.project.map.nodes {
+        if ancestors.contains(node.id) && node.id != id { node.collapsed = false }
+    }
+    true
+}
+
+priv fn map_bible(mut s:AppState) needs { std.sys.Clock,std.sys.Random } fails { store.Error } {
+    let ids = s.map.selected.clone()
+    let entities = s.project.entities.clone()
+    let registered = Map.new<str,u64>()
+    let now = std.sys.Clock.wall().ns
+    for i in 0..entities.len() {
+        let node_id = studio.get(entities[i].fields,"マインドマップID")
+        if !node_id.is_empty() { registered.insert(move node_id,i) }
+    }
+    for id in ids {
+        let i = studio.map_index(s.project.map,id)
+        if i >= s.project.map.nodes.len() { continue }
+        let n = s.project.map.nodes[i]
+        if registered.contains(n.id) { continue }
+        let e = studio.Entity {
+            id:store.new_id()?,name:n.title.clone(),created:now,updated:now,
+            kind:if entity_kinds().contains(n.kind) { n.kind.clone() } else { "Custom" },
+            fields: [
+                studio.Field { key:"説明",value:n.description.clone() },
+                studio.Field { key:"タグ",value:n.tags.clone() },
+                studio.Field { key:"マインドマップID",value:n.id.clone() },
+                studio.Field { key:"出典",value:"マインドマップ ${n.title} / ${n.origin}" },
+                studio.Field { key:"根拠",value:n.evidence.clone() }
+            ]
+        }
+        registered.insert(n.id.clone(),entities.len())
+        entities.push(move e)
+    }
+    // Links also survive a later registration of the opposite endpoint.
+    for edge in s.project.map.edges {
+        if !ids.contains(edge.from_id) && !ids.contains(edge.to_id) { continue }
+        let a = registered.lookup(edge.from_id) ?? std.u64.MAX
+        let z = registered.lookup(edge.to_id) ?? std.u64.MAX
+        if a < entities.len() && z < entities.len() {
+            add_link(mut entities,a,z,edge.relation,now)
+            if !edge.evidence.is_empty() {
+                let key = "関連根拠 ${entities[z].name}"
+                studio.set(mut entities[a].fields,key,edge.evidence)
+            }
+        }
+    }
+    s.project.entities = move entities
+    notice(mut s,"世界設定で登録したノードを確認できます",false)
+}
+
+priv fn map_plot(mut s:AppState,key:str) {
+    let text = studio.get(s.project.plot,key)
+    for id in s.map.selected {
+        let i = studio.map_index(s.project.map,id)
+        if i >= s.project.map.nodes.len() { continue }
+        let n = s.project.map.nodes[i]
+        let origin = "（マインドマップ ${n.id}）"
+        if text.contains(origin) { continue }
+        if !text.is_empty() { text.push("\n\n") }
+        text.push("${n.title}\n${n.description}\n$origin")
+        if !n.evidence.is_empty() { text.push("\n根拠: ${n.evidence}") }
+    }
+    studio.set(mut s.project.plot,key,text)
+}
+
+pub fn map_action(mut b:Book,cmd:Action) -> bool needs { std.sys.Clock,std.sys.Random } fails { store.Error } {
+    if b.work.nav.page != .Map { return false }
+    let id = cmd.id
+    let dialog_key = b.work.nav.key.clone()
+    let selected = map_selected(b.work)
+    let nodes = b.work.project.map.nodes.len()
+    let edges = b.work.project.map.edges.len()
+    if id == "map-context" {
+        dialog(mut b,"map-context","マインドマップ","",0)
+        return true
+    }
+    if id == "map-canvas" { return true }
+    if id == "map-add" {
+        if b.work.nav.dialog != "map-context" { b.work.map.insertion = .None }
+        input(mut b,"新しいノード","map-add",0,"")
+        return true
+    }
+    if id == "map-copy" {
+        copy_map(mut b.work)
+        if b.work.nav.dialog == "map-context" { dismiss(mut b) }
+        return true
+    }
+    if id == "map-fit" || id == "map-zoom-in" || id == "map-zoom-out" {
+        let r = map_canvas(b.work.frame)
+        position_camera(mut b.work,r)
+        if id == "map-fit" { b.work.map.camera = app.mapgfx.fit(b.work.project.map,r.w,std.num.max(1.0,r.h-24.0)) }
+        else { app.mapgfx.zoom_at(mut b.work.map.camera,r.w/2.0,r.h/2.0,if id == "map-zoom-in" { 1.3 } else { 1.0/1.3 }) }
+        if b.work.nav.dialog == "map-context" { dismiss(mut b) }
+        return true
+    }
+    if id == "map-title" || id == "map-description" || id == "map-tags" || id == "map-evidence" {
+        if cmd.index >= nodes { return true }
+        let n = b.work.project.map.nodes[cmd.index]
+        let (title,value) = match id {
+            "map-title" => ("タイトル",n.title.clone()),
+            "map-description" => ("説明",n.description.clone()),
+            "map-tags" => ("タグ",n.tags.clone()),
+            _ => ("根拠",n.evidence.clone())
+        }
+        input(mut b,title,id,cmd.index,value)
+        return true
+    }
+    if id == "map-edge-relation" || id == "map-edge-evidence" {
+        if cmd.index >= edges { return true }
+        let e = b.work.project.map.edges[cmd.index]
+        input(mut b,if id == "map-edge-relation" { "関係" } else { "関係の根拠" },id,cmd.index,
+            if id == "map-edge-relation" { e.relation.clone() } else { e.evidence.clone() })
+        return true
+    }
+    if id == "map-type" {
+        if cmd.index < nodes { dialog(mut b,"map-types","ノード種別","map-type",cmd.index) }
+        return true
+    }
+    if id == "map-follow" {
+        if cmd.index < nodes {
+            let n = b.work.project.map.nodes[cmd.index]
+            let next = n.id.clone()
+            let x = n.x
+            let y = n.y
+            if reveal_node(mut b.work,next) { modified(mut b.work) }
+            select_map(mut b.work,next,false)
+            let r = map_canvas(b.work.frame)
+            position_camera(mut b.work,r)
+            b.work.map.camera.x = r.w/2.0-(x.to_f64()+app.mapgfx.NODE_WIDTH/2.0)*b.work.map.camera.zoom
+            b.work.map.camera.y = r.h/2.0-(y.to_f64()+app.mapgfx.NODE_HEIGHT/2.0)*b.work.map.camera.zoom
+        }
+        return true
+    }
+    if id == "map-delete" || id == "map-unlink" {
+        if id == "map-delete" && b.work.map.selected.is_empty() { return true }
+        if id == "map-unlink" && cmd.index >= edges { return true }
+        dialog(mut b,"confirm",if id == "map-delete" { "ノードの削除" } else { "リンクの削除" },id,cmd.index)
+        b.work.confirm_text = if id == "map-delete" { "選択した ${b.work.map.selected.len()} ノードと関連リンクを削除しますか？" } else { "選択したリンクを削除しますか？" }
+        return true
+    }
+    if id == "map-link" {
+        if b.work.map.selected.len() != 2 { fail store.Error { message:"リンクする2ノードを選択してください" } }
+        input(mut b,"最初の選択ノードから2番目への関係","map-link",0,"関連")
+        return true
+    }
+    if id == "map-plot" {
+        if !b.work.map.selected.is_empty() { dialog(mut b,"map-plot-field","登録先のプロット項目","map-plot",0) }
+        return true
+    }
+    if id == "map-select-all" {
+        let visible = studio.map_visible(b.work.project.map)
+        b.work.map.selected.clear()
+        for i in 0..nodes { if visible[i] { b.work.map.selected.push(b.work.project.map.nodes[i].id.clone()) } }
+        return true
+    }
+
+    if id == "map-undo" || id == "map-redo" {
+        let current = b.work.project.map.clone()
+        if id == "map-undo" {
+            if b.work.map.undo.is_empty() { return true }
+            let previous = try { b.work.map.undo.pop()? } catch { std.NotFound { .. } => return true }
+            b.work.map.redo.push(move current)
+            b.work.project.map = move previous
+        } else {
+            if b.work.map.redo.is_empty() { return true }
+            let next = try { b.work.map.redo.pop()? } catch { std.NotFound { .. } => return true }
+            b.work.map.undo.push(move current)
+            b.work.project.map = move next
+        }
+        restore_map_selection(mut b.work)
+    } else if id == "map-duplicate" || id == "map-paste" {
+        let clip = if id == "map-duplicate" { studio.map_subset(b.work.project.map,b.work.map.selected) } else { b.work.map.clipboard.clone() }
+        if clip.nodes.is_empty() { return true }
+        if b.work.nav.dialog != "map-context" { b.work.map.insertion = .None }
+        paste_map(mut b.work,clip,id == "map-paste")?
+        if b.work.nav.dialog == "map-context" { dismiss(mut b) }
+    } else if id == "map-fold" {
+        if selected >= nodes { return true }
+        map_checkpoint(mut b.work)
+        b.work.project.map.nodes[selected].collapsed = !b.work.project.map.nodes[selected].collapsed
+        restore_map_selection(mut b.work)
+        if b.work.nav.dialog == "map-context" { dismiss(mut b) }
+    } else if id == "map-bible" {
+        if b.work.map.selected.is_empty() { return true }
+        map_bible(mut b.work)?
+    } else if id == "map-set-plot" && dialog_key == "map-plot" {
+        let keys = studio.ai.keys(.Plot)
+        if cmd.index >= keys.len() { return true }
+        map_plot(mut b.work,keys[cmd.index])
+        dismiss(mut b)
+    } else if id == "map-set-type" && dialog_key == "map-type" {
+        let i = b.work.nav.index
+        let kinds = studio.map_kinds()
+        if i >= nodes || cmd.index >= kinds.len() { return true }
+        map_checkpoint(mut b.work)
+        b.work.project.map.nodes[i].kind = kinds[cmd.index].clone()
+        dismiss(mut b)
+    } else if id == "map-drag-done" {
+        // The pointer handler already pushed the pre-gesture graph.
+    } else if id.starts_with("map-move-") {
+        if selected >= nodes { return true }
+        let step = if cmd.index == 1 { 56i64 } else { 12i64 }
+        let dx = if id == "map-move-left" { -step } else if id == "map-move-right" { step } else { 0i64 }
+        let dy = if id == "map-move-up" { -step } else if id == "map-move-down" { step } else { 0i64 }
+        map_checkpoint(mut b.work)
+        let chosen = b.work.map.selected.clone()
+        for n in mut b.work.project.map.nodes {
+            if chosen.contains(n.id) { n.x += dx; n.y += dy }
+        }
+    } else if id == "confirm" && dialog_key == "map-delete" {
+        map_checkpoint(mut b.work)
+        let chosen = std.mem.replace(mut b.work.map.selected,Vec.new<str>())
+        studio.map_remove(mut b.work.project.map,chosen)
+        dismiss(mut b)
+    } else if id == "confirm" && dialog_key == "map-unlink" {
+        let i = b.work.nav.index
+        if i >= edges { return true }
+        map_checkpoint(mut b.work)
+        try { let _ = b.work.project.map.edges.remove(i)? } catch {
+            std.NotFound { .. } => fail store.Error { message:"リンクが見つかりません" }
+        }
+        dismiss(mut b)
+    } else if id == "apply" && dialog_key.starts_with("map-") {
+        let i = b.work.nav.index
+        let data = map_text(b.field.body)?
+        if dialog_key == "map-add" {
+            let title = map_required(data)?
+            new_map_node(mut b.work,title)?
+        } else if dialog_key == "map-link" {
+            if b.work.map.selected.len() != 2 { fail store.Error { message:"リンクする2ノードを選択してください" } }
+            let a = b.work.map.selected[0].clone()
+            let z = b.work.map.selected[1].clone()
+            let relation = map_required(data)?
+            let before = b.work.project.map.clone()
+            if !studio.map_link(mut b.work.project.map,studio.MapEdge { from_id:a,to_id:z,relation }) {
+                fail store.Error { message:"同じリンクがあるか、ノードを特定できません" }
+            }
+            map_save_undo(mut b.work,move before)
+        } else if dialog_key == "map-edge-relation" || dialog_key == "map-edge-evidence" {
+            if i >= edges { return true }
+            if dialog_key == "map-edge-relation" && data.is_empty() { fail store.Error { message:"関係を入力してください" } }
+            map_checkpoint(mut b.work)
+            if dialog_key == "map-edge-relation" { b.work.project.map.edges[i].relation = data.clone() }
+            else { b.work.project.map.edges[i].evidence = data.clone() }
+        } else {
+            if i >= nodes { return true }
+            if dialog_key == "map-title" && data.is_empty() { fail store.Error { message:"タイトルを入力してください" } }
+            map_checkpoint(mut b.work)
+            match dialog_key {
+                "map-title" => { b.work.project.map.nodes[i].title = move data },
+                "map-description" => { b.work.project.map.nodes[i].description = move data },
+                "map-tags" => { b.work.project.map.nodes[i].tags = move data },
+                "map-evidence" => { b.work.project.map.nodes[i].evidence = move data },
+                _ => return false
+            }
+        }
+        dismiss(mut b)
+    } else { return false }
+    modified(mut b.work)
+    true
+}

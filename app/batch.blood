@@ -1,0 +1,281 @@
+namespace app
+
+priv fn batch_id(s:AppState) -> str {
+    if !s.batch_id.is_empty() { return s.batch_id.clone() }
+    let i = s.jobs.len()
+    while i > 0 {
+        i -= 1
+        if !s.jobs[i].batch_id.is_empty() { return s.jobs[i].batch_id.clone() }
+    }
+    ""
+}
+
+priv fn batch_options(s:AppState) -> Vec<studio.Field> {
+    if !s.batch_fields.is_empty() { return s.batch_fields.clone() }
+    let fields = studio.batch.defaults(s.settings)
+    if studio.get(fields,"モデル").is_empty() { studio.set(mut fields,"モデル",s.loaded_path) }
+    fields
+}
+
+priv fn batch_setup(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    let fields = batch_options(s)
+    let keys = studio.batch.options()
+    caption(mut f,.Center,mut y,"新しい作品を本棚に追加します。既存の原稿は変更しません。")
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let value = studio.get(fields,key)
+        if key == "変奏する項目" && studio.get(fields,"モード") != "Variation" { continue }
+        let label = if key == "作品数" { "作品数（1〜100）" } else { key.clone() }
+        entry(mut f,.Center,mut y,label,value,"batch-field",i)
+    }
+    heading(mut f,.Right,mut side,"制作条件の確認")
+    let options = studio.get(fields,"モード")
+    paragraph(mut f,.Right,mut side,if options == "Independent" { "独立制作。各作品に独自のプロットと人物を生成します。" }
+        else { "変奏。基本アイデアやプロットを共有し、指定した要素を変えます。" })
+    paragraph(mut f,.Right,mut side,"生成する企画・設定・章は新規作品の下書きです。本文解析の候補は作品ごとに確認して採用できます。")
+    button(mut f,.Right,mut side,"制作を開始…","batch-start",true)
+    if !batch_id(s).is_empty() { button(mut f,.Right,mut side,"進捗に戻る","batch-back",false) }
+    heading(mut f,.Right,mut side,"完成後の処理")
+    let finishes = studio.batch.finishes()
+    for i in 0..finishes.len() {
+        let key = finishes[i]
+        let enabled = studio.batch.enabled(fields,key)
+        let item = card_item(.Item,key,if enabled { "有効" } else { "無効" },"batch-finish",i)
+        item.selected = enabled
+        row(mut f,.Right,mut side,52.0,move item)
+    }
+    button(mut f,.Right,mut side,studio.batch.value(fields,"EPUB 文字組み","横書き"),"batch-direction",false)
+    button(mut f,.Center,mut y,"制作を開始…","batch-start",true)
+}
+
+priv fn batch_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    let id = batch_id(s)
+    if s.batch_config || id.is_empty() { batch_setup(mut f,s,mut y,mut side); return }
+    pair(mut f,.Center,mut y,("新しい一括制作","batch-new"),("前の条件を編集","batch-copy"))
+    let seen = Set.new<str>()
+    let totals = [0u64;6]
+    let states = ["Pending","Running","Paused","Completed","Failed","Cancelled"]
+    let selected = s.jobs.len()
+    let total = 0u64
+    let progress = 0u64
+    for i in 0..s.jobs.len() {
+        let j = s.jobs[i]
+        if j.batch_id.is_empty() { continue }
+        if seen.insert(j.batch_id.clone()) {
+            let item = card_item(.Menu,j.batch_name,library_full_date(j.created),"batch-select",i)
+            item.selected = j.batch_id == id
+            row(mut f,.Center,mut y,38.0,move item)
+        }
+        if j.batch_id != id { continue }
+        if j.id == s.selected_job || selected == s.jobs.len() { selected = i }
+        for k in 0u64..6u64 { if j.status == states[k] { totals[k] += 1 } }
+        total += 1
+        progress += batch_percent(j)
+    }
+    if total == 0 { return }
+    heading(mut f,.Center,mut y,"${s.jobs[selected].batch_name}   ·   ${progress/total}%")
+    paragraph(mut f,.Center,mut y,"全 $total 作品   完了 ${totals[3]}   実行中 ${totals[1]}   待機 ${totals[0]}   一時停止 ${totals[2]}   失敗 ${totals[4]}   取消 ${totals[5]}")
+    let choice = studio.get(s.jobs[selected].options,"並行度")
+    if s.model.loaded is .Some(info) {
+        let limit = batch_limit(s,s.jobs[selected],info)
+        caption(mut f,.Center,mut y,"並行度 $choice   ·   現在の上限 $limit   ·   ${info.backend}")
+    }
+    pair(mut f,.Center,mut y,("開始・一括再開","batch-resume"),("すべて一時停止","batch-pause"))
+    pair(mut f,.Center,mut y,("失敗分を再試行","batch-retry"),("すべて取り消す…","batch-cancel"))
+    button(mut f,.Center,mut y,"待機中のジョブを削除…","batch-delete",false)
+    for i in job_order(s) {
+        let j = s.jobs[i]
+        if j.batch_id != id { continue }
+        let title = job_title(s,j)
+        let number = studio.batch.label(j.ordinal)
+        let name = if title == "${j.batch_name} $number" { title } else { "$number  $title" }
+        let label = "$name  ·  ${job_label(j.status)}"
+        let status = "${j.stage}  ·  ${j.cursor}/${j.total}  ·  ${batch_percent(j)}%  ·  ${job_rate(s,j)} tok/s  ${j.error}"
+        let item = card_item(.Item,label,status,"job-select",i)
+        item.selected = selected == i
+        row(mut f,.Center,mut y,58.0,move item)
+    }
+    let job = s.jobs[selected]
+    heading(mut f,.Right,mut side,job_title(s,job))
+    button(mut f,.Right,mut side,"作品を開く","batch-open",false)
+    caption(mut f,.Right,mut side,"Seed  ${job.seed}")
+    job_actions(mut f,job,mut side)
+    heading(mut f,.Right,mut side,"完成後の処理")
+    for key in studio.batch.finishes() {
+        if studio.batch.enabled(job.options,key) {
+            caption(mut f,.Right,mut side,key)
+            paragraph(mut f,.Right,mut side,studio.get(job.options,"出力済み $key"))
+        }
+    }
+    paragraph(mut f,.Right,mut side,studio.get(job.options,"全体要約"))
+}
+
+// Count saved stages, including post-processing, rather than estimating time.
+priv fn batch_percent(j:studio.Job) -> u64 {
+    if j.status == "Completed" { return 100 }
+    let stages = ["企画","設定","人物","プロット"]
+    let written = stages.len()+4*j.total
+    let per_chapter = if studio.batch.enabled(j.options,"最終設定再構築") { 8u64 } else { 2u64 }
+    let analysis = if studio.batch.analysis_needed(j.options) { per_chapter*j.total } else { 0u64 }
+    let metadata = if studio.batch.metadata_needed(j.options) { 1u64 } else { 0u64 }
+    let publishing = 0u64
+    let exported = 0u64
+    for key in ["TXT","Markdown","EPUB"] {
+        if studio.batch.enabled(j.options,key) { publishing += 1 }
+        if !studio.get(j.options,"出力済み $key").is_empty() { exported += 1 }
+    }
+    let total = written+analysis+metadata+publishing
+    let done = 0u64
+    for stage in stages {
+        if j.stage == stage { return done*100/total }
+        done += 1
+    }
+    if j.stage == "一括出力" { done = written+analysis+metadata+exported }
+    else if j.stage == "作品情報" { done = written+analysis }
+    else if j.stage == "本文解析" {
+        let pass = std.num.parse_u64(studio.get(j.options,"抽出段階")) ?? 0u64
+        done = written+per_chapter*j.cursor+pass
+    } else if j.stage == "章構成" { done += j.chapters.len() }
+    else {
+        done += j.total+3*j.cursor
+        if j.stage == "章要約" { done += 1 }
+        if j.stage == "物語状態" { done += 2 }
+    }
+    std.num.min(99u64,done*100/total)
+}
+
+priv fn batch_control(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,operation:str) {
+    let id = batch_id(s)
+    if id.is_empty() { return }
+    let changes = Vec.new<studio.Job>()
+    let remove = Vec.new<str>()
+    for j in mut s.jobs {
+        if j.batch_id != id { continue }
+        if j.stage == "一括出力" && j.status == "Running" { continue }
+        if operation == "delete" && j.status == "Pending" && !s.locked.contains(j.project_id) { remove.push(j.id.clone()); continue }
+        if studio.job_change(mut j,operation) {
+            if operation == "retry" { j.attempts = 0 }
+            if j.id == s.running && (operation == "cancel" || operation == "pause") { app.model.stop(models,mut s.model) }
+            if !s.committing.contains(j.id) { changes.push(j.clone()) }
+        }
+    }
+    if operation == "resume" || operation == "retry" { s.queue_active = true }
+    s.jobs.retain({ job => !remove.contains(job.id) })
+    if !changes.is_empty() || !remove.is_empty() {
+        send_disk(mut s,disk,.UpdateJobs { changed:move changes,removed:move remove })
+    }
+    if operation == "delete" {
+        let any = for job in s.jobs { if job.batch_id == id { break true } } else { false }
+        if !any { s.batch_id = "" }
+    }
+}
+
+priv fn selected_batch(s:AppState) -> u64 {
+    let id = batch_id(s)
+    let selected = s.jobs.len()
+    for i in 0..s.jobs.len() {
+        if s.jobs[i].batch_id != id { continue }
+        if s.jobs[i].id == s.selected_job { return i }
+        if selected == s.jobs.len() { selected = i }
+    }
+    selected
+}
+
+priv fn cycle_choice(value:str,choices:[str]) -> str {
+    for i in 0..choices.len() {
+        if choices[i] == value { return choices[(i+1)%choices.len()].clone() }
+    }
+    choices[0].clone()
+}
+
+priv fn batch_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action) -> bool fails {store.Error} {
+    let applying = cmd.id == "apply" && b.work.nav.key == "batch-field"
+    let confirm = cmd.id == "confirm" && b.work.nav.key.starts_with("batch-")
+    if !applying && !confirm && !cmd.id.starts_with("batch-") { return false }
+    let id = if confirm { b.work.nav.key.clone() } else { cmd.id.clone() }
+    if confirm { dismiss(mut b) }
+    if id == "batch-pause" || id == "batch-resume" || id == "batch-retry" || id == "batch-cancel" || id == "batch-delete" {
+        if !confirm && (id == "batch-cancel" || id == "batch-delete") {
+            b.work.confirm_text = if id == "batch-cancel" { "この一括制作の未完了のジョブを取り消します。保存済み作品は残ります。" }
+                else { "この一括制作の待機中ジョブを削除します。作成済みの作品は残ります。" }
+            dialog(mut b,"confirm","一括制作の確認",id,0)
+        } else { batch_control(mut b.work,models,disk,id[6..]) }
+        return true
+    }
+    let selected = selected_batch(b.work)
+    if id == "batch-select" && cmd.index < b.work.jobs.len() {
+        b.work.batch_id = b.work.jobs[cmd.index].batch_id.clone()
+        b.work.selected_job = b.work.jobs[cmd.index].id.clone()
+        return true
+    }
+    if id == "batch-open" && selected < b.work.jobs.len() {
+        for i in 0..b.work.library.len() {
+            if b.work.library[i].id == b.work.jobs[selected].project_id {
+                queue(mut b.work,"open_project",i)
+                return true
+            }
+        }
+        return true
+    }
+    if id == "batch-back" { b.work.batch_config = false; return true }
+    if id == "batch-new" || id == "batch-copy" {
+        go(mut b,.Batch)
+        b.work.batch_config = true
+        b.work.batch_fields.clear()
+        if id == "batch-copy" && selected < b.work.jobs.len() {
+            let saved = b.work.jobs[selected].options
+            let fields = studio.batch.defaults(b.work.settings)
+            for field in mut fields { field.value = studio.get(saved,field.key) }
+            studio.set(mut fields,"EPUB 文字組み",studio.get(saved,"EPUB 文字組み"))
+            b.work.batch_fields = move fields
+        }
+        app.ui.reset(mut b.work.frame)
+        return true
+    }
+    let fields = batch_options(b.work)
+    let keys = studio.batch.options()
+    if id == "batch-start" {
+        let plan = try { studio.batch.configure(fields)? } catch { studio.batch.Invalid {message} => fail store.Error {message} }
+        let _ = probability("Temperature",studio.get(fields,"Temperature"))?
+        let _ = probability("Top P",studio.get(fields,"Top P"))?
+        if studio.get(fields,"モデル").is_empty() && b.work.model.loaded.is_none() { fail store.Error {message:"先にモデルを登録して指定してください"} }
+        if !confirm {
+            b.work.confirm_text = "新規作品を${plan.count}件作成して、各${plan.chapters}章の下書きを生成します。完了後の処理は右欄で確認できます。"
+            dialog(mut b,"confirm","一括制作を開始","batch-start",0)
+        } else {
+            if !safe_switch(mut b.work) { return true }
+            b.work.opening = true
+            send_disk(mut b.work,disk,.CreateBatch(move plan))
+        }
+        return true
+    }
+    if applying {
+        studio.set(mut fields,keys[b.work.nav.index],b.field.body.trim())
+        dismiss(mut b)
+    } else if id == "batch-finish" {
+        let key = studio.batch.finishes()[cmd.index].clone()
+        let enabled = studio.batch.enabled(fields,key)
+        studio.set(mut fields,"完了後 $key",if enabled { "Off" } else { "On" })
+    } else if id == "batch-direction" {
+        let vertical = studio.get(fields,"EPUB 文字組み") == "縦書き"
+        studio.set(mut fields,"EPUB 文字組み",if vertical { "横書き" } else { "縦書き" })
+    } else if id == "batch-field" && cmd.index < keys.len() {
+        let key = keys[cmd.index]
+        let value = studio.get(fields,key)
+        let next = match key {
+            "モード" => cycle_choice(value,["Independent","Variation"]),
+            "並行度" => cycle_choice(value,["1","2","4","Auto"]),
+            "Seed Strategy" => cycle_choice(value,["Fixed","Increment","Random"]),
+            "モデル" => {
+                let paths = Vec.new<str>()
+                for model in b.work.settings.registered { paths.push(model.path.clone()) }
+                if paths.is_empty() { fail store.Error { message:"モデル画面で GGUF を登録してください" } }
+                cycle_choice(value,paths)
+            },
+            _ => { input(mut b,key,"batch-field",cmd.index,value); return true }
+        }
+        studio.set(mut fields,key,next)
+    }
+    b.work.batch_fields = move fields
+    true
+}

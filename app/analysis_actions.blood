@@ -1,0 +1,415 @@
+namespace app
+
+pub struct AnalysisState {
+    pub mode:str = "Full Analysis"
+    pub category:str = ""
+    pub run:str = ""
+    pub selected:u64 = std.u64.MAX
+    pub checked:Vec<u64> = []
+    pub show_setup:bool = false
+    pub show_runs:bool = false
+}
+
+priv fn analysis_threshold(s:AppState) -> u32 {
+    let value = studio.get(s.settings.options,"Confidence Threshold")
+    std.num.min(100u32,std.num.parse_u32(value) ?? 75u32)
+}
+
+priv fn analysis_policy(s:AppState) -> str {
+    let value = studio.get(s.settings.options,"Merge Policy")
+    if value == "High Confidence" { value } else { "Review" }
+}
+
+priv fn analysis_visible(s:AppState,index:u64) -> bool {
+    if index >= s.project.facts.len() { return false }
+    let f = s.project.facts[index]
+    (s.analysis.category.is_empty() || f.category == s.analysis.category) &&
+        (s.analysis.run.is_empty() || f.run_id == s.analysis.run)
+}
+
+priv fn analysis_selected(s:AppState) -> u64 {
+    if analysis_visible(s,s.analysis.selected) { return s.analysis.selected }
+    let i = s.project.facts.len()
+    while i > 0 {
+        i -= 1
+        if analysis_visible(s,i) { return i }
+    }
+    s.project.facts.len()
+}
+
+priv fn analysis_mutable(s:AppState) fails {store.Error} {
+    if app.model.busy(s.model) || !s.running.is_empty() {
+        fail store.Error { message:"解析・生成を停止または完了してから候補を反映してください" }
+    }
+}
+
+priv fn evidence_current(p:studio.Project,f:studio.Fact) -> bool {
+    let n = outline_find(p,f.chapter_id)
+    if n >= p.chapters.len() || f.end <= f.start || f.evidence.is_empty() { return false }
+    let body = p.chapters[n].body
+    f.end <= body.len() && body.is_char_boundary(f.start) && body.is_char_boundary(f.end) &&
+        body[f.start..f.end] == f.evidence
+}
+
+priv fn register_appearance(mut p:studio.Project,index:u64,chapter_id:str) {
+    let n = outline_find(p,chapter_id)
+    if n >= p.chapters.len() { return }
+    let kind = p.entities[index].kind.clone()
+    if kind == "Character" || kind == "Location" || kind == "Rule" || kind == "Event" {
+        let key = if kind == "Rule" || kind == "Event" { "関連章" } else { "登場章" }
+        let ids = chapter_refs(p,studio.get(p.entities[index].fields,key))
+        if !ids.contains(chapter_id) { ids.push(chapter_id.clone()) }
+        studio.set(mut p.entities[index].fields,key,std.text.join(ids,"、"))
+    }
+    if kind == "Character" || kind == "Item" {
+        let old = chapter_refs(p,studio.get(p.entities[index].fields,"初登場章"))
+        let previous = if old.is_empty() { p.chapters.len() } else { outline_find(p,old[0]) }
+        if n < previous { studio.set(mut p.entities[index].fields,"初登場章",chapter_id) }
+    }
+}
+
+priv fn extraction_target_kind(kind:str,key:str) -> str {
+    match kind {
+        "Location" => match key {
+            "関連人物" => "Character", "関連組織" => "Organization", "関連イベント" => "Event",
+            "関連ルール" => "Rule", _ => ""
+        },
+        "Organization" => match key {
+            "リーダー" | "メンバー" => "Character", "拠点" => "Location",
+            "同盟" | "敵対関係" => "Organization", "関連イベント" => "Event", _ => ""
+        },
+        "Item" => match key {
+            "所有者" => "Character", "現在位置" => "Location", "関連イベント" => "Event", _ => ""
+        },
+        "Character" => match key { "所属" => "Organization", "所持品" => "Item", _ => "" },
+        "Event" => match key { "人物" => "Character", "場所" => "Location", "組織" => "Organization",
+            "関連イベント" => "Event", _ => "" },
+        _ => ""
+    }
+}
+
+priv fn link_extracted_field(mut p:studio.Project,index:u64,f:studio.Fact,now:i64) {
+    let kind = p.entities[index].kind.clone()
+    let target_kind = extraction_target_kind(kind,f.key)
+    if target_kind.is_empty() { return }
+    let role = if kind == "Character" && f.key == "所属" { "所属組織" } else { f.key.clone() }
+    for name in f.value.replace(",","、").split("、") {
+        let targets = studio.analysis.entities_named(p,target_kind,name)
+        if targets.len() != 1 { continue }
+        add_link(mut p.entities,index,targets[0],role,now)
+    }
+}
+
+priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existing_id:str,create:bool)
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    if index >= p.facts.len() { fail store.Error { message:"解析候補が見つかりません" } }
+    let f = p.facts[index].clone()
+    if f.decision == "修正済み" { fail store.Error { message:"修正後の候補を選択してください" } }
+    let now = std.sys.Clock.wall().ns
+    let kind = studio.analysis.entity_kind(f.category)
+    let current = outline_find(p,f.chapter_id)
+    if !kind.is_empty() {
+        let candidates = studio.analysis.related_entities(p,f,threshold)
+        let target = std.u64.MAX
+        if !existing_id.is_empty() {
+            target = entity_index(p,existing_id)
+            if target >= p.entities.len() || p.entities[target].kind != kind {
+                fail store.Error { message:"照合した設定が見つかりません" }
+            }
+        } else if !create && candidates.len() == 1 { target = candidates[0] }
+        else if !create && candidates.len() > 1 { fail store.Error { message:"同一候補が複数あります。統合先を指定してください" } }
+        if f.category == "Relationship" {
+            let partners = studio.analysis.entities_named(p,"Character",f.value)
+            if target >= p.entities.len() || partners.len() != 1 || partners[0] == target {
+                fail store.Error { message:"関係する2人をStory Bibleで確定してから、人物関係を採用してください" }
+            }
+            add_link(mut p.entities,target,partners[0],f.key,now)
+            register_appearance(mut p,partners[0],f.chapter_id)
+        } else {
+            if target >= p.entities.len() {
+                let name = if f.key == "名前" { f.value.clone() } else if create { f.name.clone() }
+                    else { studio.analysis.canonical_name(p,f,threshold) }
+                if name.trim().is_empty() { fail store.Error { message:"設定の名前がありません" } }
+                p.entities.push(studio.Entity { id:store.new_id()?,kind:kind.clone(),name,created:now,updated:now })
+                target = p.entities.len()-1
+            }
+            if f.key == "名前" {
+                p.entities[target].name = f.value.clone()
+            } else if f.key == "初登場章" && current < p.chapters.len() {
+                // register_appearance below chooses the earliest retained chapter.
+            } else if chapter_ref_field(f.key) && current < p.chapters.len() {
+                // The validated source identifies the actual chapter.
+                let ids = chapter_refs(p,studio.get(p.entities[target].fields,f.key))
+                if !ids.contains(f.chapter_id) { ids.push(f.chapter_id.clone()) }
+                studio.set(mut p.entities[target].fields,f.key,std.text.join(ids,"、"))
+            } else {
+                studio.set(mut p.entities[target].fields,f.key,f.value)
+                link_extracted_field(mut p,target,f,now)
+            }
+            p.entities[target].updated = now
+        }
+        register_appearance(mut p,target,f.chapter_id)
+        p.facts[index].entity_id = p.entities[target].id.clone()
+    } else if f.category == "Metadata" {
+        if f.key == "タイトル" { p.title = f.value.clone() }
+        else {
+            studio.set(mut p.meta,f.key,f.value)
+            if f.key == "主題" { studio.set(mut p.idea,"テーマ",f.value) }
+            else if f.key == "副次テーマ" || f.key == "キーワード" {
+                studio.set(mut p.idea,f.key,f.value)
+            }
+        }
+    } else if f.category == "Plot" {
+        studio.set(mut p.plot,f.key,f.value)
+    } else {
+        if current >= p.chapters.len() { fail store.Error { message:"解析した章が見つかりません" } }
+        match studio.analysis.target_category(f) {
+            "Outline" => {
+                if f.key == "タイトル" { p.chapters[current].title = f.value.clone() }
+                else { studio.set(mut p.chapters[current].outline,f.key,f.value) }
+            },
+            "State" => studio.set(mut p.chapters[current].state,f.key,f.value),
+            "Summary" => studio.set(mut p.chapters[current].summary,f.key,f.value),
+            _ => fail store.Error { message:"未対応の解析分類です" }
+        }
+        p.chapters[current].updated = now
+    }
+    p.facts[index].decision = "採用"
+}
+
+priv fn analysis_bulk_indices(s:AppState,selected:bool) -> Vec<u64> {
+    let results = Vec.new<u64>()
+    let differences = studio.analysis.reconcile(s.project,s.analysis.run,analysis_threshold(s),analysis_policy(s))
+    for d in differences {
+        let i = d.fact_index
+        let f = s.project.facts[i]
+        if !analysis_visible(s,i) || f.decision != "未確認" || (selected && !s.analysis.checked.contains(i)) { continue }
+        if selected { results.push(i) }
+        else if d.status == "New" || d.status == "Match" || d.status == "Updated" {
+            if evidence_current(s.project,f) { results.push(i) }
+        }
+    }
+    results
+}
+
+priv fn analysis_accept_many(mut b:Book,selected:bool) needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    analysis_mutable(b.work)?
+    let indices = analysis_bulk_indices(b.work,selected)
+    let p = b.work.project.clone()
+    let threshold = analysis_threshold(b.work)
+    let policy = analysis_policy(b.work)
+    let adopted = 0u64
+    for i in indices {
+        let d = studio.analysis.current_difference(p,i,threshold,policy)
+        if !selected && (d.status == "Conflict" || d.status == "Uncertain") { continue }
+        apply_analysis_fact(mut p,i,threshold,"",false)?
+        adopted += 1
+    }
+    b.work.project = move p
+    b.work.analysis.checked.clear()
+    dismiss(mut b)
+    modified(mut b.work)
+    notice(mut b.work,"$adopted 件の解析候補を採用しました",false)
+}
+
+priv fn analysis_plot(mut p:studio.Project) {
+    studio.set(mut p.plot,"構成テンプレート","三幕構成")
+    let stages:Vec<str> = ["第一幕・設定","第二幕・対立","第三幕・解決"]
+    let groups:Vec<Vec<str>> = [
+        ["前提","導入","発端"],
+        ["展開","対立","転換点","人物の変化","サブプロット"],
+        ["クライマックス","解決","結末"]
+    ]
+    for i in 0..groups.len() {
+        let lines = Vec.new<str>()
+        for key in groups[i] {
+            let value = studio.get(p.plot,key)
+            if !value.is_empty() { lines.push("$key：$value") }
+        }
+        studio.set(mut p.plot,plot_stage_key("三幕構成",stages[i]),std.text.join(lines,"\n"))
+    }
+}
+
+priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let applying = cmd.id == "apply" && b.work.nav.key == "analysis-edit"
+    let confirming = cmd.id == "confirm" && b.work.nav.key.starts_with("analysis-")
+    if !applying && !confirming && !cmd.id.starts_with("analysis-") { return false }
+    if !has_project(b.work) { return true }
+    if applying {
+        analysis_mutable(b.work)?
+        let i = b.work.nav.index
+        let value = b.field.body.trim()
+        if i >= b.work.project.facts.len() || value.is_empty() || value.contains("\0") {
+            fail store.Error { message:"採用する内容を入力してください" }
+        }
+        let edited = b.work.project.facts[i].clone()
+        if edited.decision == "採用" { fail store.Error { message:"採用済みの情報は既存設定で編集してください" } }
+        b.work.project.facts[i].decision = "修正済み"
+        b.work.analysis.checked.retain({ n => n != i })
+        if edited.value != value {
+            // The original model quotation is retained as provenance, but a
+            // manually changed assertion needs its own confirmation.
+            edited.classification = "Inferred"
+            edited.confidence = 0
+        }
+        edited.value = value.clone()
+        edited.decision = "未確認"
+        b.work.project.facts.push(move edited)
+        b.work.analysis.selected = b.work.project.facts.len()-1
+        dismiss(mut b)
+        modified(mut b.work)
+        return true
+    }
+    if confirming {
+        analysis_mutable(b.work)?
+        let key = b.work.nav.key.clone()
+        let at = b.work.nav.index
+        if key == "analysis-bulk" || key == "analysis-selected" {
+            analysis_accept_many(mut b,key == "analysis-selected")?
+            return true
+        }
+        if key == "analysis-state" {
+            if at >= b.work.project.chapters.len() { fail store.Error { message:"状態を復元する章がありません" } }
+            let fields = studio.analysis.state_at(b.work.project,b.work.project.chapters[at].id,b.work.analysis.run)
+            if fields.is_empty() { fail store.Error { message:"指定章までに採用済みの物語状態がありません" } }
+            for field in fields { studio.set(mut b.work.project.chapters[at].state,field.key,field.value) }
+            b.work.project.chapters[at].updated = std.sys.Clock.wall().ns
+        } else if key == "analysis-plot" { analysis_plot(mut b.work.project) }
+        else if key == "analysis-accept" || key == "analysis-merge" || key == "analysis-create" {
+            let target = if !b.choices.is_empty() { b.choices[0].clone() } else { "" }
+            let threshold = analysis_threshold(b.work)
+            apply_analysis_fact(mut b.work.project,at,threshold,target,key == "analysis-create")?
+            b.work.analysis.checked.retain({ n => n != at })
+        } else { return false }
+        dismiss(mut b)
+        modified(mut b.work)
+        notice(mut b.work,"確認した解析結果を作品に反映しました",false)
+        return true
+    }
+    if cmd.id == "analysis-toggle-setup" { b.work.analysis.show_setup = !b.work.analysis.show_setup }
+    else if cmd.id == "analysis-toggle-runs" { b.work.analysis.show_runs = !b.work.analysis.show_runs }
+    else if cmd.id == "analysis-mode" {
+        let modes = studio.analysis.modes()
+        if cmd.index < modes.len() { b.work.analysis.mode = modes[cmd.index].clone() }
+    } else if cmd.id == "analysis-start" {
+        b.work.analysis.show_setup = false
+        b.work.action = Action { id:"analyze",name:b.work.analysis.mode.clone(),index:cmd.index }
+    } else if cmd.id == "analysis-review" || cmd.id == "analysis-reconstruct" {
+        let mode = if cmd.id == "analysis-review" { "Review Novel" } else { "Reconstruct Project" }
+        b.work.analysis.mode = mode.clone()
+        b.work.action = Action { id:"analyze",name:mode,index:0 }
+    } else if cmd.id == "analysis-summary-page" || cmd.id == "analysis-manuscript-page" {
+        go(mut b,if cmd.id == "analysis-summary-page" { .Summary } else { .Manuscript })
+    } else if cmd.id == "analysis-category" {
+        let categories = studio.analysis.categories()
+        b.work.analysis.category = if cmd.index > 0 && cmd.index <= categories.len() { categories[cmd.index-1].clone() } else { "" }
+        b.work.analysis.checked.clear()
+    } else if cmd.id == "analysis-run" {
+        b.work.analysis.run = if cmd.index < b.work.project.facts.len() { b.work.project.facts[cmd.index].run_id.clone() } else { "" }
+        b.work.analysis.checked.clear()
+    } else if cmd.id == "analysis-select" || cmd.id == "analysis-check" {
+        if !analysis_visible(b.work,cmd.index) { return true }
+        b.work.analysis.selected = cmd.index
+        if cmd.id == "analysis-check" {
+            if b.work.project.facts[cmd.index].decision != "未確認" { return true }
+            if b.work.analysis.checked.contains(cmd.index) { b.work.analysis.checked.retain({ i => i != cmd.index }) }
+            else { b.work.analysis.checked.push(cmd.index) }
+        } else {
+            app.ui.scroll(mut b.work.frame,.Right,-1.0e9)
+            if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true; b.work.frame.narrow_left = false }
+        }
+    } else if cmd.id == "analysis-prev-chapter" || cmd.id == "analysis-next-chapter" {
+        let n = b.work.nav.chapter
+        let target = if cmd.id == "analysis-prev-chapter" && n > 0 { n-1 }
+            else if cmd.id == "analysis-next-chapter" && n+1 < b.work.project.chapters.len() { n+1 } else { n }
+        if target < b.work.project.chapters.len() { editor_for(mut b,mut l,target) }
+    } else if cmd.id == "analysis-edit" || cmd.id == "analysis-reject" {
+        analysis_mutable(b.work)?
+        let i = analysis_selected(b.work)
+        if i >= b.work.project.facts.len() { return true }
+        let f = b.work.project.facts[i]
+        if f.decision == "採用" || f.decision == "修正済み" {
+            fail store.Error { message:"採用済み・修正前の履歴は既存設定から確認してください" }
+        }
+        if cmd.id == "analysis-edit" { input(mut b,"解析候補を修正","analysis-edit",i,f.value) }
+        else {
+            b.work.project.facts[i].decision = "却下"
+            b.work.analysis.checked.retain({ n => n != i })
+            modified(mut b.work)
+        }
+    } else if cmd.id == "analysis-accept" || cmd.id == "analysis-create" || cmd.id == "analysis-merge" {
+        analysis_mutable(b.work)?
+        let i = analysis_selected(b.work)
+        if i >= b.work.project.facts.len() { return true }
+        let f = b.work.project.facts[i]
+        if f.decision == "採用" || f.decision == "修正済み" { return true }
+        let threshold = analysis_threshold(b.work)
+        let difference = studio.analysis.difference(b.work.project,i,threshold,analysis_policy(b.work))
+        let destination = "作品設定"
+        let previous = difference.previous.clone()
+        b.choices.clear()
+        if cmd.id == "analysis-merge" {
+            if cmd.index >= b.work.project.entities.len() { return true }
+            let entity = b.work.project.entities[cmd.index]
+            b.choices = [entity.id.clone()]
+            destination = entity.name.clone()
+            previous = if f.key == "名前" { entity.name.clone() } else { studio.get(entity.fields,f.key) }
+        } else if cmd.id == "analysis-create" { destination = "新しい設定"; previous = "" }
+        else if !difference.candidate_id.is_empty() {
+            let n = entity_index(b.work.project,difference.candidate_id)
+            if n < b.work.project.entities.len() { destination = b.work.project.entities[n].name.clone() }
+        }
+        if previous.is_empty() { previous = "なし" }
+        let source = if evidence_current(b.work.project,f) { "" } else { "\n原文引用を現在の本文で照合できていません。" }
+        b.work.confirm_text = "$destination の「${f.key}」に反映します。\n現在: $previous\n候補: ${f.value}\n分類: ${f.classification} / 確度: ${f.confidence}%$source"
+        dialog(mut b,"confirm","候補を確認して採用",cmd.id,i)
+    } else if cmd.id == "analysis-bulk" || cmd.id == "analysis-selected" {
+        analysis_mutable(b.work)?
+        let selected = cmd.id == "analysis-selected"
+        let candidates = analysis_bulk_indices(b.work,selected)
+        if candidates.is_empty() { fail store.Error { message:"一括で採用できる候補がありません。不確かな項目は個別に確認してください" } }
+        if selected && candidates.len() != b.work.analysis.checked.len() {
+            fail store.Error { message:"未確認の候補だけを選択してください" }
+        }
+        if selected {
+            let seen = Map.new<str,str>()
+            let summary = "${candidates.len()} 件の選択内容を確認してください。"
+            let threshold = analysis_threshold(b.work)
+            for i in candidates {
+                let fact = b.work.project.facts[i]
+                if fact.category != "Relationship" {
+                    let identity = if studio.analysis.entity_kind(fact.category).is_empty() { "" }
+                        else { studio.analysis.canonical_name(b.work.project,fact,threshold) }
+                    let chapter = if fact.category == "Outline" || fact.category == "Summary" ||
+                        fact.category == "State" || fact.category == "Foreshadowing" { fact.chapter_id.clone() } else { "" }
+                    let parts:Vec<str> = [studio.analysis.target_category(fact),identity,fact.key.clone(),chapter]
+                    let key = std.json.encode(parts)
+                    let old = seen.get_cloned(key)
+                    if old is .Some(value) && value != fact.value {
+                        fail store.Error { message:"選択内容に同じ項目の異なる値があります。採用する候補を1件選んでください" }
+                    }
+                    seen.insert(key,fact.value.clone())
+                }
+                let warning = if evidence_current(b.work.project,fact) { "" } else { " / 原文未照合" }
+                summary.push("\n${fact.name}・${fact.key}：${fact.value}（${fact.classification} ${fact.confidence}%$warning）")
+            }
+            b.work.confirm_text = move summary
+        } else {
+            b.work.confirm_text = "${candidates.len()} 件を採用します。矛盾・低確度・推定・原文照合できない項目は個別に確認してください。"
+        }
+        dialog(mut b,"confirm","解析候補をまとめて採用",cmd.id,0)
+    } else if cmd.id == "analysis-state" || cmd.id == "analysis-plot" {
+        analysis_mutable(b.work)?
+        if cmd.id == "analysis-state" {
+            let n = b.work.nav.chapter
+            if n >= b.work.project.chapters.len() { return true }
+            b.work.confirm_text = "第${n+1}章「${b.work.project.chapters[n].title}」までの採用済み情報から物語状態を反映します。"
+            dialog(mut b,"confirm","指定章の状態を復元",cmd.id,n)
+        } else {
+            b.work.confirm_text = "現在の承認済みプロットを三幕構成の3段階へ整理します。テンプレートの各段階を更新します。"
+            dialog(mut b,"confirm","三幕構成へ整理",cmd.id,0)
+        }
+    } else { return false }
+    true
+}

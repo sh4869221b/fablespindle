@@ -213,6 +213,7 @@ fn metadata(mut text: str, limit: u64, p: studio.Project) {
     }
     for field in p.meta {
         if field.key is "作者ロール" | "文体" | "視点" | "想定読者" | "NG要素" | "制約" | "ジャンル" | "サブジャンル" | "タグ" | "説明" | "仮タイトル" | "目標文字数" | "目標章数" { continue }
+        if field.key is "Temperature" | "Top P" | "Seed" | "Max Tokens" | "モデル" | "Batch ID" | "一括制作名" | "作品番号" | "System Prompt" || field.key.starts_with("EPUB ") { continue }
         line(mut text,limit,"・${field.key}:",field.value,100)
     }
 }
@@ -308,7 +309,8 @@ pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, 
     }
     let budget = context.to_u64()-required
     let analysis = operation == "章要約" || operation == "物語状態の更新"
-    let writing = operation == "単章生成" || operation == "連続生成"
+    let writing = operation == "単章生成" || operation == "連続生成" || operation == "続きを執筆" ||
+        operation == "選択範囲を書き直す" || operation == "章を書き直す" || operation == "本文の複数案" || operation == "指定章から続ける"
     let entity_edit = operation == "人物を生成" || operation == "設定を生成" || operation == "世界設定を生成" || operation == "場所を生成" || operation == "組織を生成"
     let idea = operation == "アイデアを展開"
     let plot = operation == "プロットを生成"

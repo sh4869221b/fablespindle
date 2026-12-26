@@ -1,0 +1,37 @@
+namespace app.model
+
+test "group command streams all live slots while preserving isolated cancellation and errors" {
+    provide {std.sys.Host,std.mem.Arena,std.Unsafe,inference.Llama} {
+        let b = bus()
+        defer release(move b)
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        inference.load_model(mut engine,"fake","")?
+        let m = Manager {status:.Ready,loaded:inference.capabilities(engine)}
+        let inputs:Vec<GroupInput> = [
+            GroupInput {prompt:"海",options:inference.Options{fake_text:["海","。"]}},
+            GroupInput {prompt:"山",options:inference.Options{fake_text:["山","。"]}},
+            GroupInput {prompt:"星",options:inference.Options{fake_text:["星","空","。"]}},
+            GroupInput {prompt:"誤った条件",options:inference.Options{max_tokens:0}}
+        ]
+        assert submit_group(b,mut m,move inputs)
+        assert m.status==.Generating && m.group.len()==4
+        assert !submit(b,mut m,.Unload)
+        stop_slot(b,1)
+        let .Ok(cmd) = b.requests.try_recv() else { assert false; return }
+        let result = execute(b,mut engine,cmd)?
+        assert b.updates.send(move result).is_ok()
+        assert poll(b,mut m)
+        assert m.status==.Ready
+        assert m.group[0].done && m.group[0].output=="海。" && m.group[0].stats.generated_tokens==2
+        assert m.group[1].done && m.group[1].output.is_empty() && m.group[1].stats.cancelled
+        assert m.group[2].done && m.group[2].output=="星空。" && m.group[2].stats.generated_tokens==3
+        assert m.group[3].done && m.group[3].failure.is_some()
+        assert m.stats.generated_tokens==5
+        assert submit_group(b,mut m,[GroupInput{prompt:"次の生成",options:inference.Options{fake_text:["続き。"]}}])
+        let .Ok(cmd) = b.requests.try_recv() else { assert false; return }
+        let result = execute(b,mut engine,cmd)?
+        assert b.updates.send(move result).is_ok()
+        assert poll(b,mut m) && m.group[0].output=="続き。" && !m.group[0].stats.cancelled
+    }
+}

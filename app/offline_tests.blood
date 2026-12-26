@@ -9,6 +9,13 @@ pub fn answer(b:Bus,mut engine:inference.Engine,script:str) needs { inference.Na
             if !script.is_empty() { opts.fake_text = [script.clone()] }
             Request.Generate { prompt, options:move opts }
         },
+        .GenerateGroup(inputs) => {
+            let group = move inputs
+            for input in mut group {
+                if !script.is_empty() { input.options.fake_text = [script.clone()] }
+            }
+            Request.GenerateGroup(move group)
+        },
         other => move other
     }
     let event = execute(b,mut engine,cmd)?
@@ -29,7 +36,9 @@ priv fn response(kind:studio.ai.Kind) -> str {
     let fields = Vec.new<str>()
     for key in studio.ai.keys(kind) {
         let value = match key {
-            "名前" => "白井みなと",
+            "名前" => if kind == .Setting { "海辺の町" } else { "白井みなと" },
+            "説明" => "霧の深い小さな町。",
+            "基本アイデア" => "手紙を届ける島の物語",
             "タイトル" => "霧の朝",
             "前提" => "郵便船が島に帰る",
             "要約" => "配達員が灯台に着く。",
@@ -44,7 +53,7 @@ priv fn response(kind:studio.ai.Kind) -> str {
 }
 
 test "offline novel from idea to a reviewed draft, durable reopen and two exports" {
-    provide { std.sys.Host, std.tasks.PoolTasks, inference.Llama, std.Unsafe, std.mem.Arena } {
+    provide { std.sys.Host, std.tasks.PoolTasks, inference.Llama, std.Unsafe, std.mem.Arena, app.mapgfx.Cairo } {
         let tmp = std.test.TempDir.with_prefix("fablespindle-novel")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -74,7 +83,7 @@ test "offline novel from idea to a reviewed draft, durable reopen and two export
             action(mut b,mut l,models,disk,Action { id:"planning-idea",name:"基本アイデア" })?
             app.editor.insert(mut b.field,"海辺で手紙を届ける。")
             action(mut b,mut l,models,disk,Action { id:"apply" })?
-            assert app.model.submit(models,mut b.work.model,.Load { backend:"fake",path:"" })
+            assert app.model.submit(models,mut b.work.model,.Load { device:0,backend:"fake",path:"" })
             app.model.answer(models,mut engine,"")?
             assert tick(mut b,mut l,models,disk)
             let kinds = [studio.ai.Kind.Character,.Plot,.Outline]

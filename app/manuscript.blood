@@ -46,6 +46,7 @@ priv fn chapter_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     if chapters.is_empty() {
         paragraph(mut f,.Center,mut y,"章を追加すると、ここで原稿を編集できます。")
         button(mut f,.Center,mut y,"最初の章を追加","draft_chapter",true)
+        button(mut f,.Center,mut y,"目標章数に沿って全編を生成","series-all",false)
         return
     }
     let n = s.nav.chapter
@@ -73,6 +74,13 @@ priv fn chapter_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     caption(mut f,.Right,mut side,"目標  ${studio.get(c.outline,"目標文字数")} 文字")
     caption(mut f,.Right,mut side,"更新  ${library_date(c.updated)}")
     paragraph(mut f,.Right,mut side,studio.get(c.outline,"要約"))
+    for key in ["人物","場所"] {
+        let value = studio.get(c.outline,key)
+        paragraph(mut f,.Right,mut side,"$key  ${if value.is_empty() { "未設定" } else { value }}")
+    }
+    button(mut f,.Right,mut side,"この章を解析","analyze-chapter",false)
+    button(mut f,.Right,mut side,"作品をレビュー","review-novel",false)
+    if !c.body.is_empty() { button(mut f,.Right,mut side,"この章の後から続ける…","continue-after",false) }
 }
 
 priv fn chapter_menu(mut f:app.ui.Frame,s:AppState,mut y:f64) {

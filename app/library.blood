@@ -51,7 +51,15 @@ priv fn library_matches(p: studio.Project, search: str, filter: str) -> bool {
 priv fn library_order(s: AppState) -> Vec<u64> {
     let entries: Vec<u64> = []
     for i in 0..s.library.len() {
-        if library_matches(s.library[i],s.search,s.filter) { entries.push(i) }
+        let p = s.library[i]
+        if !library_matches(p,"",s.filter) { continue }
+        if library_matches(p,s.search,"") {
+            entries.push(i)
+            continue
+        }
+        for hit in s.hits {
+            if hit.project_id == p.id && hit.query == s.search { entries.push(i); break }
+        }
     }
     entries.sort_by(|a: u64,b: u64| -> std.Ordering {
         if s.recent && s.library[a].opened != s.library[b].opened {
@@ -85,6 +93,15 @@ priv fn library_preview(mut f: app.ui.Frame, s: AppState, mut side: f64, index: 
     caption(mut f,.Right,mut side,"最終使用  ${library_date(p.opened)}")
     caption(mut f,.Right,mut side,"作成  ${library_date(p.created)}  ·  更新  ${library_date(p.updated)}")
     row(mut f,.Right,mut side,36.0,card_item(.Primary,"作品を開く","","open_project",index))
+    if !s.search.is_empty() {
+        caption(mut f,.Right,mut side,"一致した保存データ")
+        for i in 0..s.hits.len() {
+            let hit = s.hits[i]
+            if hit.project_id == p.id && hit.query == s.search {
+                row(mut f,.Right,mut side,64.0,card_item(.Item,hit.label,hit.detail,"search-hit",i))
+            }
+        }
+    }
     row(mut f,.Right,mut side,36.0,card_item(.Button,"複製する","","library_duplicate",index))
     row(mut f,.Right,mut side,36.0,card_item(.Button,"作品を削除…","","library_delete",index))
     if f.width < 900.0 { button(mut f,.Right,mut side,"本棚に戻る","inspector",false) }
@@ -92,6 +109,7 @@ priv fn library_preview(mut f: app.ui.Frame, s: AppState, mut side: f64, index: 
 
 priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
     if s.nav.page == .Library {
+        button(mut f,.Center,mut y,"TXT・Markdownを取り込む…","import_text",false)
         if s.library.is_empty() {
             heading(mut f,.Center,mut y,"物語の始まり")
             paragraph(mut f,.Center,mut y,"新しい作品を作って、アイデアや原稿をここから育てましょう。")
@@ -102,7 +120,7 @@ priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64
             if f.width < 900.0 { button(mut f,.Right,mut side,"本棚に戻る","inspector",false) }
             return
         }
-        entry(mut f,.Center,mut y,"作品を検索",s.search,"library_search",0)
+        entry(mut f,.Center,mut y,"作品横断検索（保存済みの本文・設定）",s.search,"library_search",0)
         pair(mut f,.Center,mut y,(if s.grid { "● グリッド" } else { "グリッド" },"library_grid"),(if s.grid { "リスト" } else { "● リスト" },"library_list"))
         pair(mut f,.Center,mut y,(if s.recent { "● 最近使用順" } else { "最近使用順" },"library_recent"),(if s.recent { "タイトル順" } else { "● タイトル順" },"library_title"))
         pair(mut f,.Center,mut y,(if s.filter == "favorite" { "★ お気に入り中" } else { "☆ お気に入り" },"library_favorites"),("絞り込み解除","library_clear"))
@@ -176,7 +194,7 @@ priv fn library_action(mut b: Book,disk: app.disk.Bus,cmd: Action) -> bool
     else if cmd.id == "library_recent" { b.work.recent = true }
     else if cmd.id == "library_title" { b.work.recent = false }
     else if cmd.id == "library_clear" { b.work.filter = "" }
-    else if cmd.id == "library_reset" { b.work.filter = ""; b.work.search = "" }
+    else if cmd.id == "library_reset" { b.work.filter = ""; b.work.search = ""; refresh_search(mut b.work,disk) }
     else if cmd.id == "library_favorites" {
         b.work.filter = if b.work.filter == "favorite" { "" } else { "favorite" }
     } else if cmd.id == "library_status_filter" {
@@ -248,7 +266,10 @@ priv fn library_action(mut b: Book,disk: app.disk.Bus,cmd: Action) -> bool
     } else if cmd.id == "apply" {
         let value = b.field.body.trim()
         let key = b.work.nav.key
-        if key == "library_search" { b.work.search = value.clone() }
+        if key == "library_search" {
+            b.work.search = value.clone()
+            refresh_search(mut b.work,disk)
+        }
         else if key == "library_tag" { b.work.filter = if value.is_empty() { "" } else { "tag:$value" } }
         else if key == "library_genre" { b.work.filter = if value.is_empty() { "" } else { "genre:$value" } }
         else if key == "library_title_edit" && has_project(b.work) {

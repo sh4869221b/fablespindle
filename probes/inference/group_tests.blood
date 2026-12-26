@@ -1,0 +1,62 @@
+namespace inference
+
+test "parallel budget uses model size, KV bytes, context, measured VRAM and capability limits" {
+    let info = Capabilities{backend:"vulkan",device:"GPU",model_name:"sample",architecture:"gemma4",
+        quantization:"Q4",context:32768,vram_total:16384*MIB,vram_free:12288*MIB,
+        model_bytes:3072*MIB,kv_bytes_per_token:71680,max_sessions:4}
+    assert concurrency(info,"1",8192,"Balanced")==1
+    assert concurrency(info,"2",8192,"Balanced")==2
+    assert concurrency(info,"4",8192,"Balanced")==4
+    assert concurrency(info,"Auto",8192,"Balanced")==4
+    assert concurrency(info,"Auto",32768,"Balanced")==2
+    info.vram_free=4096*MIB
+    assert concurrency(info,"4",8192,"Balanced")==2
+    assert concurrency(info,"Auto",8192,"Conservative")==1
+    info.vram_free=12288*MIB
+    info.model_bytes=14336*MIB
+    assert concurrency(info,"Auto",8192,"Balanced")==1
+    info.model_bytes=3072*MIB
+    info.max_sessions=1
+    assert concurrency(info,"4",8192,"Balanced")==1
+    info.backend="cpu"
+    info.max_sessions=4
+    assert concurrency(info,"Auto",8192,"Balanced")==1
+    info.backend="vulkan"
+    info.vram_total=0
+    assert concurrency(info,"4",8192,"Balanced")==1
+}
+
+test "generation slots interleave independent tokens and only cancel the addressed slot" {
+    provide {Llama,std.Unsafe,std.mem.Arena,std.sys.MemFs,std.sys.Stdio.Capture} {
+        let engine = new()
+        defer close(mut engine)
+        load_model(mut engine,"fake","")?
+        let .Some(info) = live_capabilities(engine) else { assert false; return }
+        assert concurrency(info,"Auto",2048,"Balanced")==4
+        begin_slot(mut engine,0,"港",Options{fake_text:["海","の","灯"]})?
+        begin_slot(mut engine,1,"山",Options{fake_text:["雪","山"]})?
+        begin_slot(mut engine,2,"星",Options{fake_text:["星","空"]})?
+        begin_slot(mut engine,3,"森",Options{fake_text:["木","々"]})?
+        assert (try begin_slot(mut engine,4,"外",Options{})).is_err()
+        assert (try begin(mut engine,"同時単章",Options{})).is_err()
+        assert (try load_model(mut engine,"fake","")).is_err()
+        assert next_slot(mut engine,0)?.text=="海"
+        assert next_slot(mut engine,1)?.text=="雪"
+        assert next_slot(mut engine,2)?.text=="星"
+        assert next_slot(mut engine,3)?.text=="木"
+        cancel_slot(mut engine,1)
+        assert next_slot(mut engine,1)?.done
+        assert next_slot(mut engine,0)?.text=="の"
+        assert next_slot(mut engine,2)?.text=="空"
+        assert next_slot(mut engine,3)?.text=="々"
+        assert next_slot(mut engine,2)?.done
+        assert next_slot(mut engine,3)?.done
+        assert next_slot(mut engine,0)?.text=="灯"
+        assert next_slot(mut engine,0)?.done
+        assert slot_stats(engine,1).cancelled && slot_stats(engine,1).generated_tokens==1
+        assert !slot_stats(engine,0).cancelled && slot_stats(engine,0).generated_tokens==3
+        assert slot_stats(engine,2).generated_tokens==2 && slot_stats(engine,3).generated_tokens==2
+        assert generate(mut engine,"再開",Options{fake_text:["再開。"]})?=="再開。"
+        assert !stats(engine).cancelled
+    }
+}

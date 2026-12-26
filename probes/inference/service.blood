@@ -14,16 +14,21 @@ pub struct Options {
     pub seed: u32 = 0
     pub grammar: str = ""
     pub fake_text: Vec<str> = []
+    pub vram_policy:str = "Balanced"
 }
 pub struct Capabilities {
     pub backend: str
     pub device: str
+    pub device_index:u64 = 0
     pub model_name: str
     pub architecture: str
     pub quantization: str
     pub context: u32
     pub vram_free: u64 = 0
     pub vram_total: u64 = 0
+    pub model_bytes: u64 = 0
+    pub kv_bytes_per_token: u64 = 0
+    pub max_sessions: u64 = 1
     pub structured: bool = true
 }
 @derive(Copy)
@@ -47,6 +52,7 @@ struct Session {
     fake_text: Vec<str> = []
     prompt_tokens: Vec<i32> = []
     prompt_offset: u64 = 0
+    stats: Stats = Stats {}
 }
 
 // Each command, including cancellation, advances or releases the session on
@@ -56,8 +62,7 @@ pub struct Engine {
     priv model: Option<Model> = .None
     priv gpu_device: Option<Device> = .None
     priv info: Option<Capabilities> = .None
-    priv session: Session = Session {}
-    priv last: Stats = Stats {}
+    priv sessions: Vec<Session> = []
 }
 
 pub fn new() -> Engine { Engine {} }
@@ -76,28 +81,47 @@ pub fn live_capabilities(engine: Engine) -> Option<Capabilities> needs { Native 
     .Some(move info)
 }
 
-pub fn stats(engine: Engine) -> Stats { engine.last }
-
-pub fn end(mut engine: Engine) needs { Native } {
-    if engine.session.active {
-        if engine.session.context is .Some(ctx) { Llama.synchronize(ctx) }
-        if engine.session.sampler is .Some(sampler) { Llama.free_sampler(sampler) }
-        if engine.session.batch is .Some(batch) { Llama.free_batch(batch) }
-        if engine.session.context is .Some(ctx) { Llama.free_context(ctx) }
-        engine.last.elapsed_us = Llama.time_us() - engine.session.started
-    }
-    engine.session = Session {}
+pub fn slot_stats(engine: Engine, index:u64) -> Stats {
+    if index < engine.sessions.len() { engine.sessions[index].stats } else { Stats {} }
 }
 
-pub fn cancel(mut engine: Engine) needs { Native } {
-    if engine.session.active {
-        engine.last.cancelled = true
-        end(mut engine)
+pub fn stats(engine: Engine) -> Stats { slot_stats(engine,0) }
+
+fn any_active(engine:Engine)->bool {
+    for session in engine.sessions { if session.active { return true } }
+    false
+}
+
+fn finish_session(mut session: Session) needs { Native } {
+    let stats = session.stats
+    if session.active {
+        if session.context is .Some(ctx) { Llama.synchronize(ctx) }
+        if session.sampler is .Some(sampler) { Llama.free_sampler(sampler) }
+        if session.batch is .Some(batch) { Llama.free_batch(batch) }
+        if session.context is .Some(ctx) { Llama.free_context(ctx) }
+        stats.elapsed_us = Llama.time_us() - session.started
+    }
+    session = Session { stats }
+}
+
+pub fn end_slot(mut engine: Engine,index:u64) needs { Native } {
+    if index < engine.sessions.len() { finish_session(mut engine.sessions[index]) }
+}
+
+pub fn end(mut engine: Engine) needs { Native } { end_slot(mut engine,0) }
+
+pub fn cancel_slot(mut engine: Engine,index:u64) needs { Native } {
+    if index < engine.sessions.len() && engine.sessions[index].active {
+        engine.sessions[index].stats.cancelled = true
+        end_slot(mut engine,index)
     }
 }
+
+pub fn cancel(mut engine: Engine) needs { Native } { cancel_slot(mut engine,0) }
 
 pub fn unload_model(mut engine: Engine) needs { Native } {
-    end(mut engine)
+    for session in mut engine.sessions { finish_session(mut session) }
+    engine.sessions.clear()
     if engine.model is .Some(model) { Llama.free_model(model) }
     engine.model = .None
     engine.gpu_device = .None
@@ -128,13 +152,16 @@ fn meta(model: Model, key: std.ffi.CStr) -> str needs { Llama } fails { std.Malf
 }
 
 pub fn load_model(mut engine: Engine, selected: str, path: str) needs { Native, std.sys.Fs, std.sys.Stdio } fails { Error } {
-    if engine.session.active { fail Error { kind: .Busy, message: "生成中です" } }
+    load_device(mut engine,selected,path,0)?
+}
+
+pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64) needs {Native,std.sys.Fs,std.sys.Stdio} fails {Error} {
+    if any_active(engine) { fail Error { kind: .Busy, message: "生成中です" } }
     unload_model(mut engine)
-    engine.last = Stats {}
     if selected == "fake" {
         engine.info = .Some(Capabilities {
             backend: "fake", device: "偽推論", model_name: "決定的偽推論",
-            architecture: "fake", quantization: "", context: 32768
+            architecture: "fake", quantization: "", context: 32768, max_sessions:4
         })
         return
     }
@@ -142,7 +169,7 @@ pub fn load_model(mut engine: Engine, selected: str, path: str) needs { Native, 
         if Llama.version().to_str()? != "1.2.0-dev" {
             fail Error { kind: .Model, message: "未検証の libllama" }
         }
-        let dev = backend(selected,false)?
+        let dev = backend(selected,index,false)?
         if !engine.initialized {
             Llama.backend_init()
             engine.initialized = true
@@ -174,12 +201,16 @@ pub fn load_model(mut engine: Engine, selected: str, path: str) needs { Native, 
         }
         engine.model = .Some(model)
         if gpu { engine.gpu_device = .Some(dev) }
+        let architecture = meta(model,c"general.architecture")?
+        let kv = kv_budget(model,architecture)
+        if gpu { Llama.device_memory(dev,mut free,mut total) }
         engine.info = .Some(Capabilities {
-            backend: selected.clone(), device: Llama.device_description(dev).to_str()?,
-            model_name: meta(model,c"general.name")?,
-            architecture: meta(model,c"general.architecture")?,
+            backend: selected.clone(), device: Llama.device_description(dev).to_str()?,device_index:index,
+            model_name: meta(model,c"general.name")?, architecture,
             quantization: quantization_name(Llama.model_ftype(model))?,
-            context: Llama.model_context(model).to_u32(), vram_free: free, vram_total: total
+            context: Llama.model_context(model).to_u32(), vram_free: free, vram_total: total,
+            model_bytes:file_size, kv_bytes_per_token:kv,
+            max_sessions: if gpu && kv != 0 && total>0 { 4u64 } else { 1u64 }
         })
     } catch {
         Error { message, kind } => { unload_model(mut engine); fail Error { message, kind } },
@@ -233,38 +264,66 @@ fn init_session(mut session: Session, model: Model, prompt: str, options: Option
     count.to_u32()
 }
 
-pub fn begin(mut engine: Engine, prompt: str, options: Options) needs { Native } fails { Error } {
-    if engine.session.active { fail Error { kind: .Busy, message: "生成中です" } }
-    let .Some(info) = engine.info else { fail Error { kind: .Model, message: "モデルを読み込んでください" } }
+pub fn begin_slot(mut engine:Engine,index:u64,prompt:str,options:Options) needs { Native } fails { Error } {
+    let .Some(info) = engine.info else { fail Error { kind:.Model,message:"モデルを読み込んでください" } }
+    if index >= info.max_sessions || index >= 4 { fail Error { kind:.Settings,message:"同時生成数がモデルの上限を超えています" } }
+    if index < engine.sessions.len() && engine.sessions[index].active {
+        fail Error { kind:.Busy,message:"生成中です" }
+    }
     if options.max_tokens == 0 || options.context > info.context || options.context <= options.max_tokens ||
         !(options.temperature >= 0.0) || !(options.top_p > 0.0 && options.top_p <= 1.0) {
-        fail Error { kind: .Settings, message: "生成設定が範囲外です" }
+        fail Error { kind:.Settings,message:"生成設定が範囲外です" }
     }
-    engine.last = Stats {}
-    engine.session = Session { active: true, max_tokens: options.max_tokens, started: Llama.time_us() }
+    // The UI plans groups against a current measurement. Check remaining
+    // device space again before allocating an additional native context.
+    if any_active(engine) && info.backend != "fake" {
+        let live = live_capabilities(engine) ?? info
+        if !session_fits(live,options.context,options.vram_policy) {
+            fail Error { kind:.Memory,message:"追加セッションに必要なGPUメモリーが不足しています" }
+        }
+    }
+    if engine.sessions.len() <= index {
+        engine.sessions.reserve(index+1-engine.sessions.len())
+        while engine.sessions.len() <= index { engine.sessions.push(Session {}) }
+    }
+    let session = Session { active:true,max_tokens:options.max_tokens,started:Llama.time_us() }
     if engine.model is .Some(model) {
-        let architecture = info.architecture.clone()
-        try { engine.last.prompt_tokens = init_session(mut engine.session,model,prompt,options,architecture)? } catch {
-            Error { message, kind } => { end(mut engine); fail Error { message, kind } },
-            std.Malformed { .. } => { end(mut engine); fail Error { kind: .Settings, message: "生成設定が不正です" } },
+        try { session.stats.prompt_tokens = init_session(mut session,model,prompt,options,info.architecture)? } catch {
+            Error { message,kind } => {
+                finish_session(mut session)
+                engine.sessions[index] = move session
+                fail Error { message,kind }
+            },
+            std.Malformed { .. } => {
+                finish_session(mut session)
+                engine.sessions[index] = move session
+                fail Error { kind:.Settings,message:"生成設定が不正です" }
+            }
         }
     } else {
-        let count: u64 = 0
-        for _ in prompt.chars() { count = count + 1 }
+        let count = 0u64
+        for _ in prompt.chars() { count += 1 }
         if count + options.max_tokens.to_u64() > options.context.to_u64() {
-            end(mut engine)
-            fail Error { kind: .Context, message: "入力と出力上限がコンテキストを超えています" }
+            finish_session(mut session)
+            engine.sessions[index] = move session
+            fail Error { kind:.Context,message:"入力と出力上限がコンテキストを超えています" }
         }
-        engine.last.prompt_tokens = count.to_u32()
-        engine.session.fake_text = if !options.fake_text.is_empty() { options.fake_text.clone() }
-                else if options.grammar.is_empty() { ["第一章", "\n", "冬の", "港に", "灯りが", "ともる。"] }
-                else { ["{", "\"text\":", "\"偽推論\"", "}"] }
+        session.stats.prompt_tokens = count.to_u32()
+        session.fake_text = if !options.fake_text.is_empty() { options.fake_text.clone() }
+            else if options.grammar.is_empty() { ["第一章","\n","冬の","港に","灯りが","ともる。"] }
+            else { ["{","\"text\":","\"偽推論\"","}"] }
     }
+    engine.sessions[index] = move session
 }
 
-fn step(mut session: Session, mut last: Stats, loaded: Option<Model>) -> Chunk needs { Llama } fails { Error, ProbeError, std.Malformed } {
-    if last.generated_tokens >= session.max_tokens {
-        last.limited = true
+pub fn begin(mut engine: Engine, prompt: str, options: Options) needs { Native } fails { Error } {
+    if any_active(engine) { fail Error { kind:.Busy,message:"生成中です" } }
+    begin_slot(mut engine,0,prompt,options)?
+}
+
+fn step(mut session: Session, loaded: Option<Model>) -> Chunk needs { Llama } fails { Error, ProbeError, std.Malformed } {
+    if session.stats.generated_tokens >= session.max_tokens {
+        session.stats.limited = true
         return Chunk { text: "", done: true }
     }
     if loaded is .Some(model) {
@@ -294,32 +353,47 @@ fn step(mut session: Session, mut last: Stats, loaded: Option<Model>) -> Chunk n
             if size < 0 { fail Error { message: "出力バッファを確保できません" } }
             session.pending.push_bytes(large[..size.to_u64()])
         } else { session.pending.push_bytes(buf[..n.to_u64()]) }
-        last.generated_tokens = last.generated_tokens + 1
+        session.stats.generated_tokens = session.stats.generated_tokens + 1
         let text = take_utf8(mut session.pending)?
         if text.contains("\0") { fail Error { message:"生成結果に使用できない文字が含まれています" } }
-        if last.generated_tokens < session.max_tokens {
-            decode(ctx,batch,(last.prompt_tokens+last.generated_tokens-1).to_i32(),[id])?
+        if session.stats.generated_tokens < session.max_tokens {
+            decode(ctx,batch,(session.stats.prompt_tokens+session.stats.generated_tokens-1).to_i32(),[id])?
         }
         return Chunk { text, done: false }
     }
-    let i = last.generated_tokens.to_u64()
+    let i = session.stats.generated_tokens.to_u64()
     if i >= session.fake_text.len() { return Chunk { text: "", done: true } }
-    last.generated_tokens = last.generated_tokens+1
+    session.stats.generated_tokens = session.stats.generated_tokens+1
     Chunk { text: session.fake_text[i].clone(), done: false }
 }
 
-pub fn next(mut engine: Engine) -> Chunk needs { Native } fails { Error } {
-    let chunk = if engine.session.active {
-        try { step(mut engine.session,mut engine.last,engine.model)? } catch {
-            Error { message, kind } => { end(mut engine); fail Error { message, kind } },
-            ProbeError { message, kind } => { end(mut engine); fail Error { message, kind } },
-            std.Malformed { .. } => { end(mut engine); fail Error { message: "生成結果がUTF-8ではありません" } },
+pub fn next_slot(mut engine: Engine,index:u64) -> Chunk needs { Native } fails { Error } {
+    if index >= engine.sessions.len() || !engine.sessions[index].active { return Chunk { text:"",done:true } }
+    let session = std.mem.replace(mut engine.sessions[index],Session {})
+    let chunk = try { step(mut session,engine.model)? } catch {
+        Error { message,kind } => {
+            finish_session(mut session)
+            engine.sessions[index] = move session
+            fail Error { message,kind }
+        },
+        ProbeError { message,kind } => {
+            finish_session(mut session)
+            engine.sessions[index] = move session
+            fail Error { message,kind }
+        },
+        std.Malformed { .. } => {
+            finish_session(mut session)
+            engine.sessions[index] = move session
+            fail Error { message:"生成結果がUTF-8ではありません" }
         }
-    } else { Chunk { text: "", done: true } }
-    if chunk.done { end(mut engine) }
-    else { engine.last.elapsed_us = Llama.time_us() - engine.session.started }
+    }
+    if chunk.done { finish_session(mut session) }
+    else { session.stats.elapsed_us = Llama.time_us() - session.started }
+    engine.sessions[index] = move session
     chunk
 }
+
+pub fn next(mut engine: Engine) -> Chunk needs { Native } fails { Error } { next_slot(mut engine,0)? }
 
 pub fn generate_stream(mut engine: Engine, prompt: str, options: Options, receive: str -> bool) -> str needs { Native } fails { Error } {
     begin(mut engine,prompt,options)?
@@ -343,6 +417,6 @@ pub fn generate(mut engine: Engine, prompt: str, options: Options) -> str needs 
 pub fn generate_structured(mut engine: Engine, prompt: str, options: Options) -> str needs { Native } fails { Error } {
     if options.grammar.is_empty() { fail Error { kind: .Settings, message: "構造化出力には文法が必要です" } }
     let text = generate(mut engine,prompt,options)?
-    if engine.last.limited { fail Error { kind: .Context, message: "構造化出力が上限内で完結しませんでした" } }
+    if stats(engine).limited { fail Error { kind: .Context, message: "構造化出力が上限内で完結しませんでした" } }
     text
 }

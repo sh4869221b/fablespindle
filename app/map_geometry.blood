@@ -1,0 +1,116 @@
+namespace app.mapgfx
+
+pub const NODE_WIDTH: f64 = 186.0
+pub const NODE_HEIGHT: f64 = 68.0
+
+@derive(Copy)
+pub struct Camera {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub zoom: f64 = 1.0
+}
+
+@derive(Copy)
+pub struct DrawNode { pub index: u64, pub rect: app.ui.Rect }
+
+@derive(Copy)
+pub struct DrawEdge {
+    pub index: u64
+    pub a: app.layout.Point
+    pub b: app.layout.Point
+}
+
+pub struct Layout {
+    pub nodes: Vec<DrawNode> = []
+    pub edges: Vec<DrawEdge> = []
+}
+
+pub fn node_rect(n:studio.MapNode, camera:Camera) -> app.ui.Rect {
+    app.ui.rect(n.x.to_f64()*camera.zoom+camera.x,n.y.to_f64()*camera.zoom+camera.y,NODE_WIDTH*camera.zoom,NODE_HEIGHT*camera.zoom)
+}
+
+pub fn intersects(a:app.ui.Rect,b:app.ui.Rect) -> bool {
+    a.x <= b.x+b.w && a.x+a.w >= b.x && a.y <= b.y+b.h && a.y+a.h >= b.y
+}
+
+priv fn center(r:app.ui.Rect) -> app.layout.Point {
+    app.layout.Point { x:r.x+r.w/2.0, y:r.y+r.h/2.0 }
+}
+
+// Route from the nearest horizontal or vertical sides. Endpoints at the
+// rectangle border make an arrow point to the child without crossing its text.
+priv fn endpoint(r:app.ui.Rect, other:app.layout.Point) -> app.layout.Point {
+    let mid = center(r)
+    let dx = other.x-mid.x
+    let dy = other.y-mid.y
+    if dx == 0.0 && dy == 0.0 { return mid }
+    let horizontal = std.f64.abs(dx)/std.num.max(0.01,r.w)
+    let vertical = std.f64.abs(dy)/std.num.max(0.01,r.h)
+    let ratio = 0.5/std.num.max(horizontal,vertical)
+    app.layout.Point { x:mid.x+ratio*dx, y:mid.y+ratio*dy }
+}
+
+pub fn layout(m:studio.MindMap, camera:Camera, w:f64, h:f64, respect_folds:bool) -> Layout {
+    let visible = if respect_folds { studio.map_visible(m) } else { Vec.filled<bool>(m.nodes.len(),true) }
+    let view = app.ui.rect(0.0,0.0,w,h)
+    let result = Layout {}
+    let index = studio.map_indices(m)
+    for i in 0..m.nodes.len() {
+        if !visible[i] { continue }
+        let rect = node_rect(m.nodes[i],camera)
+        if intersects(rect,view) { result.nodes.push(DrawNode { index:i, rect }) }
+    }
+    for i in 0..m.edges.len() {
+        let edge = m.edges[i]
+        let a = index.lookup(edge.from_id) ?? std.u64.MAX
+        let b = index.lookup(edge.to_id) ?? std.u64.MAX
+        if a >= visible.len() || b >= visible.len() || !visible[a] || !visible[b] { continue }
+        if respect_folds && m.nodes[a].collapsed { continue }
+        let first = node_rect(m.nodes[a],camera)
+        let last = node_rect(m.nodes[b],camera)
+        let p = endpoint(first,center(last))
+        let q = endpoint(last,center(first))
+        let line = app.ui.rect(std.num.min(p.x,q.x),std.num.min(p.y,q.y),std.f64.abs(q.x-p.x),std.f64.abs(q.y-p.y))
+        if intersects(line,view) { result.edges.push(DrawEdge { index:i, a:p,b:q }) }
+    }
+    result
+}
+
+pub fn bounds(m:studio.MindMap) -> app.ui.Rect {
+    if m.nodes.is_empty() { return app.ui.rect(0.0,0.0,NODE_WIDTH,NODE_HEIGHT) }
+    let min_x = m.nodes[0].x.to_f64()
+    let max_x = min_x
+    let min_y = m.nodes[0].y.to_f64()
+    let max_y = min_y
+    for n in m.nodes {
+        min_x = std.num.min(min_x,n.x.to_f64())
+        max_x = std.num.max(max_x,n.x.to_f64())
+        min_y = std.num.min(min_y,n.y.to_f64())
+        max_y = std.num.max(max_y,n.y.to_f64())
+    }
+    app.ui.rect(min_x,min_y,max_x-min_x+NODE_WIDTH,max_y-min_y+NODE_HEIGHT)
+}
+
+pub fn fit(m:studio.MindMap,w:f64,h:f64) -> Camera {
+    let b = bounds(m)
+    let zoom = std.num.clamp(std.num.min((w-40.0)/b.w,(h-40.0)/b.h),0.00001,1.4)
+    Camera { x:(w-b.w*zoom)/2.0-b.x*zoom,y:(h-b.h*zoom)/2.0-b.y*zoom,zoom }
+}
+
+pub fn zoom_at(mut c:Camera,px:f64,py:f64,factor:f64) {
+    let before = c.zoom
+    c.zoom = std.num.clamp(before*factor,0.00001,4.0)
+    let change = c.zoom/before
+    c.x = px-(px-c.x)*change
+    c.y = py-(py-c.y)*change
+}
+
+pub fn hit(m:studio.MindMap,camera:Camera,w:f64,h:f64,p:app.layout.Point) -> u64 {
+    let l = layout(m,camera,w,h,true)
+    let i = l.nodes.len()
+    while i > 0 {
+        i -= 1
+        if app.ui.contains(l.nodes[i].rect,p) { return l.nodes[i].index }
+    }
+    std.u64.MAX
+}

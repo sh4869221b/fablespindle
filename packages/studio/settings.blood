@@ -26,6 +26,7 @@ pub struct Settings {
     pub cache: str = ""
     pub registered: Vec<Model> = []
     pub default_model: str = ""
+    pub options: Vec<Field> = []
 }
 
 @derive(std.Json)

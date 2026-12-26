@@ -78,13 +78,23 @@ priv fn migrate() needs { sql.Db } fails { sql.Error, Error } {
             let _ = tx.exec(sql.frag("CREATE INDEX generations_by_project ON generations(project_id, created, id)"))?
             let _ = tx.exec(sql.frag("PRAGMA user_version = 1"))?
         })?
-    } else if version != 1 && version != 2 {
+    } else if version < 1 || version > 3 {
         fail Error { message: "対応していないDBのバージョンです: ${version}" }
     }
     if version <= 1 {
         sql.tx_write(|mut tx: sql.Tx| -> () {
             let _ = tx.exec(sql.frag("CREATE TABLE drafts(project_id TEXT PRIMARY KEY NOT NULL, data TEXT NOT NULL)"))?
             let _ = tx.exec(sql.frag("PRAGMA user_version = 2"))?
+        })?
+    }
+    if version <= 2 {
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            let _ = tx.exec(sql.frag("""
+                CREATE TABLE jobs(id TEXT PRIMARY KEY NOT NULL,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL, data TEXT NOT NULL)
+            """))?
+            let _ = tx.exec(sql.frag("PRAGMA user_version = 3"))?
         })?
     }
 }
@@ -151,6 +161,10 @@ priv fn load_project(row: ProjectRow, with_body: bool) -> studio.Project needs {
     if project.id != row.id { fail Error { message: "作品のIDが一致しません: ${row.id}" } }
     let chapters = sql.query_as<ChapterRow>("SELECT id,file,data FROM chapters WHERE project_id=? ORDER BY position", [sql.text(row.id)])?
     project.chapters = []
+    if !with_body {
+        project.facts.clear()
+        project.map = studio.MindMap {}
+    }
     for entry in chapters {
         let chapter = std.json.decode<studio.Chapter>(entry.data)?
         if chapter.id != entry.id { fail Error { message: "章のIDが一致しません: ${entry.id}" } }
@@ -223,7 +237,7 @@ pub fn project_dir(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.
     }
 }
 
-priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generation]) needs { sql.Db, std.sys.Fs, std.sys.Random } fails { sql.Error, std.json.Bad, std.sys.IoError, std.Malformed, Error } {
+priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generation], job:Option<studio.Job>) needs { sql.Db, std.sys.Fs, std.sys.Random } fails { sql.Error, std.json.Bad, std.sys.IoError, std.Malformed, Error } {
     let _ = std.Uuid.parse(p.id)?
     let directory = match sql.scalar_opt<str>("SELECT directory FROM projects WHERE id=?", [sql.text(p.id)])? {
         .Some(path) => path,
@@ -277,17 +291,32 @@ priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generatio
         }
         for g in runs {
             let run_data = std.json.encode(g)
-            let _ = tx.exec(sql"INSERT INTO generations VALUES(${g.id},$id,${g.created},$run_data)")?
+            let _ = tx.exec(sql"INSERT INTO generations VALUES(${g.id},$id,${g.created},$run_data) ON CONFLICT(id) DO UPDATE SET data=excluded.data")?
         }
+        if job is .Some(j) { put_job(mut tx,j)? }
         let _ = tx.exec(sql"DELETE FROM drafts WHERE project_id=$id")?
     })?
 }
 
 pub fn save(s: ProjectStore, p: studio.Project) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    publish_project(s,p,[],.None)?
+}
+
+pub fn checkpoint(s:ProjectStore,p:studio.Project,j:studio.Job,runs:[studio.Generation])
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Error } {
+    if j.project_id != p.id { fail Error { message:"進捗の対象作品が一致しません" } }
+    for g in runs {
+        if g.project_id != p.id || g.job_id != j.id { fail Error { message:"履歴の対象ジョブが一致しません" } }
+    }
+    publish_project(s,p,runs,.Some(j.clone()))?
+}
+
+priv fn publish_project(s:ProjectStore,p:studio.Project,runs:[studio.Generation],job:Option<studio.Job>)
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Error } {
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
-            save_project(s, p, [])?
+            save_project(s, p, runs,job)?
         }
     } catch {
         Error { message } => fail Error { message: message },

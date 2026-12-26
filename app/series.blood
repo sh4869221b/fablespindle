@@ -1,0 +1,182 @@
+namespace app
+
+priv fn series_job(s:AppState,full:bool) -> studio.Job needs { std.sys.Clock,std.sys.Random } fails {store.Error} {
+    let j = new_job(s,"Series",if full { "全編生成" } else { "連続章生成" })?
+    let first = if full { 0u64 } else { s.nav.chapter }
+    for i in first..s.project.chapters.len() {
+        let c = s.project.chapters[i]
+        if c.status != "Completed" && c.body.is_empty() { j.chapters.push(c.id.clone()) }
+    }
+    let intended = if full { std.num.parse_u64(studio.get(s.project.meta,"目標章数")) ?? s.project.chapters.len() } else { 0u64 }
+    if intended > 1000 { fail store.Error {message:"一度に作成する章数を1000以下にしてください"} }
+    let additional = if intended > s.project.chapters.len() { intended-s.project.chapters.len() } else { 0u64 }
+    j.total = j.chapters.len()+additional
+    if j.total == 0 { fail store.Error { message:"未執筆の章がありません。章構成を追加するか、作品の目標章数を増やしてください" } }
+    j.stage = if additional > 0 { "章構成" } else { "本文" }
+    if !j.chapters.is_empty() { j.chapter_id = j.chapters[0].clone() }
+    j
+}
+
+priv fn writing_operation(j:studio.Job) -> str {
+    match j.stage {
+        "企画" => "アイデアを展開", "設定" => "世界観候補を生成", "人物" => "人物候補を生成",
+        "プロット" => "プロットを生成", "章構成" => "章構成を生成",
+        "章要約" => "章要約", "物語状態" => "物語状態の更新", _ => "連続生成"
+    }
+}
+
+priv fn writing_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inference.Options)
+    needs { std.sys.Clock,std.sys.Random } fails {store.Error} {
+    let n = outline_find(p,j.chapter_id)
+    if (j.stage == "本文" || j.stage == "章要約" || j.stage == "物語状態") && n >= p.chapters.len() {
+        fail store.Error { message:"続行する章が削除されています" }
+    }
+    let context = AppState { project:p.clone(),settings:s.settings.clone(),loaded_path:s.loaded_path.clone(),
+        nav:NavigationState {chapter:n},model:app.model.Manager {loaded:s.model.loaded.clone()} }
+    // Draft facts are only a working context for this same run. Accepted
+    // project fields are not edited as a side effect of background generation.
+    for f in p.facts {
+        if f.run_id != j.id || f.decision != "未確認" { continue }
+        let i = outline_find(p,f.chapter_id)
+        if i >= p.chapters.len() || i > n { continue }
+        if f.category == "Summary" { studio.set(mut context.project.chapters[i].summary,f.key,f.value) }
+        else if f.category == "State" { studio.set(mut context.project.chapters[i].state,f.key,f.value) }
+    }
+    let (run,opts) = prepare_run(context,stage_kind(j.stage),writing_operation(j),j)?
+    if j.cursor > 0 || j.stage == "物語状態" {
+        for id in j.chapters {
+            if !run.record.context.contains("ID=$id]") { continue }
+            for kind in ["章要約"," Story State"] {
+                run.record.context = run.record.context.replace("[確定$kind / ID=$id]","[下書き$kind / ID=$id]")
+            }
+        }
+    }
+    (move run,move opts)
+}
+
+priv fn finish_writing(mut j:studio.Job) {
+    if j.kind == "Batch" && studio.batch.analysis_needed(j.options) {
+        j.stage = "本文解析"
+        j.target = if studio.batch.enabled(j.options,"最終設定再構築") { "Reconstruct Project" } else { "Review Novel" }
+        j.cursor = 0
+        j.chapter_id = j.chapters[0].clone()
+    } else if j.kind == "Batch" {
+        j.stage = if studio.batch.metadata_needed(j.options) { "作品情報" } else { "一括出力" }
+    } else {
+        j.stage = "初稿完成"
+        j.status = "Completed"
+    }
+}
+
+priv fn next_chapter(mut j:studio.Job) {
+    j.cursor += 1
+    if j.cursor < j.chapters.len() {
+        j.stage = "本文"
+        j.chapter_id = j.chapters[j.cursor].clone()
+    } else { finish_writing(mut j) }
+}
+
+priv fn draft_facts(mut p:studio.Project,j:studio.Job,run:Run,candidate:studio.ai.Candidate,category:str) {
+    for field in candidate.fields {
+        if field.value == "なし" { continue }
+        p.facts.push(studio.Fact {
+            category:category.clone(),name:"章",key:field.key.clone(),value:field.value.clone(),
+            run_id:j.id.clone(),chapter_id:j.chapter_id.clone(),model:run.record.model.clone(),
+            created:run.record.created,classification:"Inferred",confidence:0
+        })
+    }
+}
+
+priv fn write_result(mut p:studio.Project,mut j:studio.Job,run:Run)
+    needs { std.sys.Clock,std.sys.Random } fails { store.Error } {
+    let n = outline_find(p,j.chapter_id)
+    let now = std.sys.Clock.wall().ns
+    if run.kind is .Some(k) {
+        let choices = try { studio.ai.validate(k,false,run.record.output,p)? }
+            catch { studio.ai.Invalid {message,..} => fail store.Error {message} }
+        let choice = choices[0]
+        if k is .Summary | .State {
+            if n >= p.chapters.len() { fail store.Error {message:"保存対象の章が見つかりません"} }
+            draft_facts(mut p,j,run,choice,if k == .Summary { "Summary" } else { "State" })
+            if k == .Summary { j.stage = "物語状態" } else { next_chapter(mut j) }
+        } else if k is .Plot | .Outline {
+            let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            b.work.project = p.clone()
+            let l = app.layout.Layout {}
+            apply_outline(mut b,mut l,run,choice)?
+            p = b.work.project.clone()
+            if k == .Plot { j.stage = "章構成" }
+            else {
+                let i = p.chapters.len()-1
+                let length = studio.get(j.options,"目標文字数")
+                if !length.is_empty() { studio.set(mut p.chapters[i].outline,"目標文字数",length) }
+                j.chapters.push(p.chapters[i].id.clone())
+                if j.chapters.len() >= j.total {
+                    j.chapter_id = j.chapters[0].clone()
+                    j.stage = "本文"
+                }
+            }
+        } else {
+            let state = AppState { project:p.clone() }
+            apply_planning(mut state,k,run.record.operation,"",choice)?
+            p = state.project.clone()
+            j.stage = if k == .Idea { "設定" } else if k == .Setting { "人物" } else { "プロット" }
+        }
+    } else {
+        if n >= p.chapters.len() || p.chapters[n].status == "Completed" || !p.chapters[n].body.is_empty() {
+            fail store.Error { message:"既存原稿がある章は上書きできません" }
+        }
+        if std.text.grapheme_count(run.record.output.trim()) < 4 { fail store.Error {message:"本文が短すぎます"} }
+        if n > 0 && repeats_previous(p.chapters[n-1].body,run.record.output) {
+            fail store.Error { message:"前章とほぼ同じ本文が出力されました。指示を調整して再試行できます" }
+        }
+        p.chapters[n].body = run.record.output.clone()
+        p.chapters[n].updated = now
+        p.chapters[n].status = "Draft"
+        p.status = "Writing"
+        j.stage = "章要約"
+    }
+    if j.status == "Completed" { p.status = "Review" }
+    p.updated = now
+}
+
+priv fn launch_production(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let selection = cmd.id == "selection-analyze"
+    let series = cmd.id == "confirm" && b.work.nav.key == "series"
+    if cmd.id == "series" || cmd.id == "series-all" {
+        let j = series_job(b.work,cmd.id == "series-all")?
+        b.work.confirm_text = "未執筆の${j.total}章を順に生成し、章ごとに下書きとして保存します。既存の本文は保持します。要約と物語状態は確認用の候補に残します。"
+        dialog(mut b,"confirm",j.operation,"series",if cmd.id == "series-all" { 1 } else { 0 })
+        return true
+    }
+    if cmd.id != "analyze" && !selection && !series { return false }
+    if b.work.dirty && !b.work.settings.autosave { fail store.Error {message:"先に Ctrl S で原稿を保存してください"} }
+    let j = if series { series_job(b.work,b.work.nav.index == 1)? }
+        else if selection { analysis_job(b,selection_modes()[cmd.index],2)? }
+        else { analysis_job(b,cmd.name,cmd.index)? }
+    if j.model.is_empty() { j.model = b.work.settings.default_model.clone() }
+    if b.work.model.loaded.is_none() && j.model.is_empty() { fail store.Error { message:"先にモデルを選んでください" } }
+    if !b.work.nav.dialog.is_empty() { dismiss(mut b) }
+    if b.work.dirty { save(mut b.work,disk) }
+    b.work.selected_job = j.id.clone()
+    remember_job(mut b.work,disk,j)
+    if !series {
+        b.work.analysis = AnalysisState { run:j.id.clone(),mode:j.target.clone() }
+        go(mut b,if j.target == "Review Novel" { .Review } else { .Analyze })
+    }
+    notice(mut b.work,"${j.operation} を登録しました",false)
+    true
+}
+
+priv fn repeats_previous(previous:str,output:str) -> bool {
+    let a = previous.trim()
+    let b = output.trim()
+    if a == b { return true }
+    // A short shared opening can be intentional. Catch a copied chapter
+    // with only its closing sentence changed before publishing a draft.
+    let size = std.num.max(a.len(),b.len())
+    if size < 160 { return false }
+    let end = b.floor_char_boundary(std.num.min(b.len(),size*2/3))
+    end >= size*2/3-3 && a.starts_with(b[..end])
+}

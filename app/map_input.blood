@@ -1,0 +1,151 @@
+namespace app
+
+priv fn map_local(r:app.ui.Rect,p:app.layout.Point) -> app.layout.Point {
+    app.layout.Point { x:p.x-r.x, y:p.y-r.y }
+}
+
+priv fn finish_drag(mut s:AppState) {
+    if s.map.gesture == .Moving && s.map.changed {
+        if s.map.before_drag is .Some(before) { map_save_undo(mut s,before.clone()) }
+        queue(mut s,"map-drag-done",0)
+    }
+    s.map.gesture = .Idle
+    s.map.before_drag = .None
+    s.map.changed = false
+}
+
+priv fn map_pointer(mut b:Book,point:app.layout.Point,opcode:u32,button:u32,pressed:bool,delta:f64,ctrl:bool,shift:bool) -> bool {
+    if b.work.nav.page != .Map || !b.work.nav.dialog.is_empty() || b.work.opening || b.work.quitting { return false }
+    let rect = map_canvas(b.work.frame)
+    let r = app.ui.rect(rect.x,rect.y,rect.w,std.num.max(0.0,rect.h-24.0))
+    let inside = app.ui.contains(r,point) && app.ui.contains(app.ui.pane(b.work.frame,.Center).clip,point)
+    if opcode == 1 || (opcode == 3 && !pressed) {
+        if b.work.map.gesture != .Idle {
+            finish_drag(mut b.work)
+            return true
+        }
+        return false
+    }
+    if opcode == 2 && b.work.map.gesture != .Idle {
+        let last = b.work.map.last
+        let start = b.work.map.first
+        b.work.map.last = point
+        if b.work.map.gesture == .Panning {
+            b.work.map.camera.x += point.x-last.x
+            b.work.map.camera.y += point.y-last.y
+        } else if b.work.map.gesture == .Moving {
+            if b.work.map.before_drag is .Some(before) {
+                let zoom = b.work.map.camera.zoom
+                let dx = ((point.x-start.x)/zoom).to_i64()
+                let dy = ((point.y-start.y)/zoom).to_i64()
+                let chosen = b.work.map.selected.clone()
+                let index = studio.map_indices(before)
+                for node in mut b.work.project.map.nodes {
+                    let i = index.lookup(node.id) ?? std.u64.MAX
+                    if i >= before.nodes.len() || !chosen.contains(node.id) { continue }
+                    node.x = before.nodes[i].x+dx
+                    node.y = before.nodes[i].y+dy
+                }
+                b.work.map.changed = (dx != 0 || dy != 0)
+            }
+        } else if b.work.map.gesture == .Selecting {
+            let selection = map_selection_rect(b.work,r) ?? app.ui.Rect {}
+            let l = app.mapgfx.layout(b.work.project.map,b.work.map.camera,r.w,r.h,true)
+            let selected = b.work.map.gesture_selection.clone()
+            for n in l.nodes {
+                if app.mapgfx.intersects(n.rect,selection) {
+                    let id = b.work.project.map.nodes[n.index].id
+                    if !selected.contains(id) { selected.push(id.clone()) }
+                }
+            }
+            b.work.map.selected = move selected
+        }
+        return true
+    }
+    if !inside { return false }
+    if opcode == 4 {
+        position_camera(mut b.work,rect)
+        let p = map_local(r,point)
+        app.mapgfx.zoom_at(mut b.work.map.camera,p.x,p.y,if delta < 0.0 { 1.18 } else { 1.0/1.18 })
+        return true
+    }
+    if opcode != 3 || !pressed { return false }
+    position_camera(mut b.work,rect)
+    let p = map_local(r,point)
+    let hit = app.mapgfx.hit(b.work.project.map,b.work.map.camera,r.w,r.h,p)
+    let node = if hit < b.work.project.map.nodes.len() { b.work.project.map.nodes[hit].id.clone() } else { "" }
+    let focus = app.ui.at(b.work.frame,point)
+    b.work.frame.focus = focus
+    b.work.frame.show_focus = false
+    if button == 273 {
+        if !node.is_empty() && !b.work.map.selected.contains(node) { select_map(mut b.work,node,false) }
+        if node.is_empty() { b.work.map.selected.clear() }
+        b.work.map.insertion = .Some(point)
+        queue(mut b.work,"map-context",0)
+        return true
+    }
+    if button != 272 && button != 274 { return false }
+    b.work.map.insertion = .None
+    b.work.map.first = point
+    b.work.map.last = point
+    b.work.map.changed = false
+    if button == 274 || (ctrl && node.is_empty()) {
+        b.work.map.gesture = .Panning
+    } else if !node.is_empty() {
+        if shift || ctrl || !b.work.map.selected.contains(node) { select_map(mut b.work,node,shift || ctrl) }
+        if b.work.map.selected.contains(node) {
+            b.work.map.gesture = .Moving
+            b.work.map.before_drag = .Some(b.work.project.map.clone())
+        }
+    } else {
+        if !shift { b.work.map.selected.clear() }
+        b.work.map.gesture_selection = b.work.map.selected.clone()
+        b.work.map.gesture = .Selecting
+    }
+    true
+}
+
+priv fn map_key(mut b:Book,key:u32,ctrl:bool,shift:bool) -> bool {
+    if b.work.nav.page != .Map || !b.work.nav.dialog.is_empty() || b.work.opening || b.work.quitting { return false }
+    if ctrl {
+        let action = match key {
+            97 => "map-select-all", 99 => "map-copy", 118 => "map-paste", 100 => "map-duplicate",
+            122 => if shift { "map-redo" } else { "map-undo" }, 121 => "map-redo",
+            48 => "map-fit", _ => ""
+        }
+        if !action.is_empty() {
+            b.work.map.insertion = .None
+            queue(mut b.work,action,0)
+            return true
+        }
+    }
+    let f = b.work.frame
+    if f.focus < f.items.len() && f.items[f.focus].role != .MapCanvas { return false }
+    if key == 65307 {
+        finish_drag(mut b.work)
+        b.work.map.selected.clear()
+        return true
+    }
+    let action = match key {
+        65535 => "map-delete",
+        43 | 61 => "map-zoom-in",
+        45 => "map-zoom-out",
+        102 | 65360 => "map-fit",
+        65361 => "map-move-left",
+        65362 => "map-move-up",
+        65363 => "map-move-right",
+        65364 => "map-move-down",
+        _ => ""
+    }
+    if action.is_empty() { return false }
+    if b.work.map.selected.is_empty() && action.starts_with("map-move-") {
+        let r = map_canvas(b.work.frame)
+        position_camera(mut b.work,r)
+        let delta = if shift { 80.0 } else { 24.0 }
+        if key == 65361 { b.work.map.camera.x -= delta }
+        if key == 65363 { b.work.map.camera.x += delta }
+        if key == 65362 { b.work.map.camera.y -= delta }
+        if key == 65364 { b.work.map.camera.y += delta }
+    } else { queue(mut b.work,action,if shift { 1 } else { 0 }) }
+    true
+}

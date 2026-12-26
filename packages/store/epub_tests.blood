@@ -1,0 +1,103 @@
+namespace store
+
+priv fn read_epub_entries(bytes:[u8]) -> Map<str,Vec<u8>> fails {std.Malformed} {
+    let r = std.bytes.Reader.new(bytes)
+    let entries = Map.new<str,Vec<u8>>()
+    while r.u32_le() == .Some(0x04034b50u32) {
+        let _ = r.skip(2)
+        let flags = r.u16_le() ?? fail std.Malformed {at:r.pos()}
+        assert flags == 0
+        let method = r.u16_le() ?? fail std.Malformed {at:r.pos()}
+        assert method == 0
+        let _ = r.skip(4)
+        let crc = r.u32_le() ?? fail std.Malformed {at:r.pos()}
+        let size = r.u32_le() ?? fail std.Malformed {at:r.pos()}
+        assert r.u32_le() == .Some(size)
+        let length = r.u16_le() ?? fail std.Malformed {at:r.pos()}
+        let extra = r.u16_le() ?? fail std.Malformed {at:r.pos()}
+        assert extra == 0
+        let name = std.text.from_utf8_slice(r.take(length.to_u64()) ?? fail std.Malformed {at:r.pos()})?
+        let data = r.take(size.to_u64()) ?? fail std.Malformed {at:r.pos()}
+        assert std.hash.crc32(data) == crc
+        if entries.len()==0 { assert name=="mimetype" && std.bytes.eq(data,b"application/epub+zip") }
+        let _ = entries.insert(name,data.to_vec())
+    }
+    entries
+}
+
+priv fn epub_entry_text(entries:Map<str,Vec<u8>>, name:str)->str fails {std.Malformed} {
+    let data = entries.get(name) ?? fail std.Malformed {at:0}
+    std.text.from_utf8_slice(data)?
+}
+
+test "EPUB contains OCF payload, metadata, ordered navigation and both writing modes" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-epub")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let p = studio.Project { id:new_id()?,title:"海 < 空",chapters:[
+            studio.Chapter {id:"b",title:"朝 & 夜",body:"鳥が飛ぶ。\n\n### 途中\n記号 < > & \" を含む。"},
+            studio.Chapter {id:"a",title:"星",body:"星が光る。\n"}
+        ],meta:[
+            studio.Field {key:"EPUB タイトル",value:"別の題名"},
+            studio.Field {key:"EPUB サブタイトル",value:"島の物語"},
+            studio.Field {key:"EPUB 著者",value:"著者 & 作者"},
+            studio.Field {key:"EPUB 出版社",value:"出版社"},
+            studio.Field {key:"EPUB 説明",value:"概要"},
+            studio.Field {key:"EPUB 文字組み",value:"縦書き"},
+            studio.Field {key:"EPUB 奥付",value:"奥付本文"}
+        ]}
+        save(s,p)?
+        let before = std.json.encode(load(s,p.id)?)
+        let path = publish_named(s,p.id,"epub","001")?
+        assert std.path.file_name(path)?.starts_with("001 ")
+        let bytes = std.sys.Fs.read(path)?
+        let entries = read_epub_entries(bytes)?
+        let opf = epub_entry_text(entries,"EPUB/package.opf")?
+        assert opf.contains("page-progression-direction=\"rtl\"")
+        assert opf.contains("<dc:title id=\"main-title\">別の題名</dc:title>")
+        assert opf.contains("島の物語")
+        assert opf.contains("<dc:creator>著者 &amp; 作者</dc:creator>")
+        assert opf.contains("<itemref idref=\"chapter1\"/><itemref idref=\"chapter2\"/><itemref idref=\"colophon\"/>")
+        let style = epub_entry_text(entries,"EPUB/book.css")?
+        assert style.contains("writing-mode:vertical-rl")
+        let nav = epub_entry_text(entries,"EPUB/nav.xhtml")?
+        assert nav.contains("href=\"chapter1.xhtml\">朝 &amp; 夜</a></li><li><a href=\"chapter2.xhtml\">星")
+        let first = epub_entry_text(entries,"EPUB/chapter1.xhtml")?
+        assert first.contains("鳥が飛ぶ。")
+        assert first.contains("<h4>途中</h4>")
+        assert first.contains("記号 &lt; &gt; &amp; &quot; を含む。")
+        assert epub_entry_text(entries,"EPUB/colophon.xhtml")?.contains("奥付本文")
+        assert std.json.encode(load(s,p.id)?) == before
+        studio.set(mut p.meta,"EPUB 文字組み","横書き")
+        studio.set(mut p.meta,"EPUB 目次","Off")
+        save(s,p)?
+        let horizontal = read_epub_entries(std.sys.Fs.read(publish_named(s,p.id,"epub","001")?)?)?
+        let opf = epub_entry_text(horizontal,"EPUB/package.opf")?
+        assert opf.contains("page-progression-direction=\"ltr\"")
+        assert !opf.contains("<itemref idref=\"nav\"/>")
+        assert opf.contains("properties=\"nav\"")
+        assert epub_entry_text(horizontal,"EPUB/book.css")?.contains("writing-mode:horizontal-tb")
+    }
+}
+
+test "EPUB publication preserves saved chapters if an image or export directory is unavailable" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-epub-failure")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let p = studio.Project { id:new_id()?,title:"作品",chapters:[studio.Chapter{id:"a",title:"一章",body:"変えてはいけない。"}] }
+        studio.set(mut p.meta,"EPUB 表紙",std.path.join(tmp.path(),"unavailable.png"))
+        save(s,p)?
+        assert (try publish_epub(s,p.id)).is_err()
+        assert load(s,p.id)?.chapters[0].body == p.chapters[0].body
+        studio.set(mut p.meta,"EPUB 表紙","")
+        save(s,p)?
+        let path = publish_epub(s,p.id)?
+        let dir = std.path.join(project_dir(s,p.id)?,"exports")
+        std.sys.Fs.rename(dir,std.path.join(tmp.path(),"moved"))?
+        assert (try publish_epub(s,p.id)).is_err()
+        assert load(s,p.id)?.chapters[0].body == p.chapters[0].body
+        assert std.sys.Fs.exists(std.path.join(std.path.join(tmp.path(),"moved"),std.path.file_name(path)?))?
+    }
+}

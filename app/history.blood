@@ -6,6 +6,12 @@ pub struct Run {
     pub multiple: bool = false
     pub entity_id: str = ""
     pub selected_key: str = ""
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub source: str = ""
+    pub limit: u32 = 0
+    pub mapping: bool = false
+    pub map_nodes: Vec<studio.MapCandidate> = []
 }
 
 pub struct GenerationManager {
@@ -14,6 +20,7 @@ pub struct GenerationManager {
     pub proposals: Vec<studio.ai.Candidate> = []
     pub history_index: u64 = 0
     pub candidate: u64 = 0
+    pub alternatives: Vec<studio.Generation> = []
 }
 
 priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
@@ -43,12 +50,18 @@ priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     paragraph(mut f,.Right,mut side,current.context)
     caption(mut f,.Right,mut side,"生成条件")
     paragraph(mut f,.Right,mut side,current.parameters)
+    if !current.job_id.is_empty() { paragraph(mut f,.Right,mut side,"ジョブ  ${current.job_id}") }
+    if !current.batch_id.is_empty() { paragraph(mut f,.Right,mut side,"一括制作  ${current.batch_id}") }
     caption(mut f,.Right,mut side,"生成 ID")
     paragraph(mut f,.Right,mut side,current.id)
 }
 
 priv fn record_run(mut s:AppState,disk:app.disk.Bus,run:studio.Generation) {
     send_disk(mut s,disk,.History(run.clone()))
+    if s.project.id == run.project_id { show_history(mut s,run) }
+}
+
+priv fn show_history(mut s:AppState,run:studio.Generation) {
     for i in 0..s.history.len() {
         if s.history[i].id == run.id {
             s.history[i] = run.clone()

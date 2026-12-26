@@ -90,3 +90,37 @@ test "planning adoption of a character background preserves name and previous se
         assert s.dirty
     }
 }
+
+test "world-setting links and chapter references retain identity through renames and inverse removal" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live } {
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        b.work.project = studio.Project { id:"test",title:"風の港",entities:[
+            studio.Entity { id:"org",kind:"Organization",name:"ギルド" },
+            studio.Entity { id:"person",kind:"Character",name:"案内人" },
+            studio.Entity { id:"location",kind:"Location",name:"港" },
+            studio.Entity { id:"item",kind:"Item",name:"羅針盤" },
+            studio.Entity { id:"rule",kind:"Rule",name:"潮の法則" }
+        ],chapters:[studio.Chapter { id:"c",title:"出発",body:"港に着いた。" }] }
+        b.work.nav.page = .Bible
+        add_link(mut b.work.project.entities,0,1,"リーダー",1)
+        add_link(mut b.work.project.entities,0,2,"拠点",1)
+        add_link(mut b.work.project.entities,3,2,"現在位置",1)
+        add_link(mut b.work.project.entities,2,4,"関連ルール",1)
+        assert b.work.project.entities[1].links[0].kind == "率いる組織"
+        assert b.work.project.entities[4].links[0].kind == "関連場所"
+        assert b.work.project.entities[2].links[1].kind == "所在するアイテム"
+        b.work.project.entities[2].name = "南の港"
+        assert b.work.project.entities[0].links[1].target == "location"
+        remove_link(mut b.work.project.entities,1,0,2)
+        assert b.work.project.entities[0].links.len() == 1
+        assert b.work.project.entities[1].links.is_empty()
+        b.work.nav.entity = 2
+        assert planning_action(mut b,Action { id:"planning-chapter-toggle",index:0 })?
+        assert studio.get(b.work.project.entities[2].fields,"登場章") == "c"
+        b.work.project.chapters[0].title = "新しい旅"
+        assert chapter_ref_label(b.work.project,studio.get(b.work.project.entities[2].fields,"登場章")) == "新しい旅"
+        assert chapter_refs(b.work.project,"新しい旅") == ["c"]
+        assert planning_action(mut b,Action { id:"planning-chapter-toggle",index:0 })?
+        assert studio.get(b.work.project.entities[2].fields,"登場章").is_empty()
+    }
+}

@@ -1,0 +1,172 @@
+namespace app.mapgfx
+
+pub extern service Gpu {
+    fn display(platform:u32,native:u64,options:u64) -> u64 = "eglGetPlatformDisplay"
+    fn initialize(d:u64,mut major:i32,mut minor:i32) -> u32 = "eglInitialize"
+    fn terminate(d:u64) -> u32 = "eglTerminate"
+    fn bind_api(api:u32) -> u32 = "eglBindAPI"
+    fn choose(d:u64,@ptr attrs:[i32],@ptr mut configs:[u64],max:i32,mut count:i32) -> u32 = "eglChooseConfig"
+    fn create_context(d:u64,cfg:u64,share:u64,@ptr attrs:[i32]) -> u64 = "eglCreateContext"
+    fn destroy_context(d:u64,context:u64) -> u32 = "eglDestroyContext"
+    fn pbuffer(d:u64,cfg:u64,@ptr attrs:[i32]) -> u64 = "eglCreatePbufferSurface"
+    fn destroy_surface(d:u64,surface:u64) -> u32 = "eglDestroySurface"
+    fn current(d:u64,draw:u64,read:u64,context:u64) -> u32 = "eglMakeCurrent"
+    fn release_thread() -> u32 = "eglReleaseThread"
+    fn renderer(which:u32) -> Option<std.ffi.CStr> = "glGetString"
+    fn create_shader(kind:u32) -> u32 = "glCreateShader"
+    fn shader_source(shader:u32,count:i32,@ptr sources:[u64],lengths:u64) = "glShaderSource"
+    fn compile_shader(shader:u32) = "glCompileShader"
+    fn shader_status(shader:u32,kind:u32,mut status:i32) = "glGetShaderiv"
+    fn drop_shader(shader:u32) = "glDeleteShader"
+    fn create_program() -> u32 = "glCreateProgram"
+    fn attach(program:u32,shader:u32) = "glAttachShader"
+    fn bind_attr(program:u32,index:u32,name:std.ffi.CStr) = "glBindAttribLocation"
+    fn link(program:u32) = "glLinkProgram"
+    fn program_status(program:u32,kind:u32,mut status:i32) = "glGetProgramiv"
+    fn drop_program(program:u32) = "glDeleteProgram"
+    fn use_program(program:u32) = "glUseProgram"
+    fn uniform(program:u32,name:std.ffi.CStr) -> i32 = "glGetUniformLocation"
+    fn uniform2(location:i32,x:f32,y:f32) = "glUniform2f"
+    fn viewport(x:i32,y:i32,w:i32,h:i32) = "glViewport"
+    fn clear_color(r:f32,g:f32,b:f32,a:f32) = "glClearColor"
+    fn clear(mask:u32) = "glClear"
+    fn gen_buffers(n:i32,@ptr mut buffers:[u32]) = "glGenBuffers"
+    fn bind_buffer(target:u32,buffer:u32) = "glBindBuffer"
+    fn buffer_data(target:u32,size:i64,@ptr values:[f32],usage:u32) = "glBufferData"
+    fn enable_attr(index:u32) = "glEnableVertexAttribArray"
+    fn attr(index:u32,size:i32,kind:u32,normalized:u8,stride:i32,offset:u64) = "glVertexAttribPointer"
+    fn draw(mode:u32,first:i32,count:i32) = "glDrawArrays"
+    fn read_pixels(x:i32,y:i32,w:i32,h:i32,format:u32,kind:u32,@ptr mut pixels:[u8]) = "glReadPixels"
+    fn error() -> u32 = "glGetError"
+}
+
+pub struct Renderer {
+    pub name: str = ""
+    pub hardware: bool = false
+    priv display: u64 = 0
+    priv config: u64 = 0
+    priv context: u64 = 0
+    priv program: u32 = 0
+    priv buffer: u32 = 0
+    priv resolution: i32 = -1
+}
+
+pub fn empty() -> Renderer { Renderer {} }
+
+pub fn available(r:Renderer) -> bool { r.context != 0 }
+
+priv fn shader(kind:u32,code:std.ffi.CStr) -> u32 needs { Gpu } {
+    let s = Gpu.create_shader(kind)
+    if s == 0 { return 0 }
+    Gpu.shader_source(s,1,[code.as_ptr()],0u64)
+    Gpu.compile_shader(s)
+    let ok = 0i32
+    Gpu.shader_status(s,0x8b81,mut ok)
+    if ok == 0 { Gpu.drop_shader(s); return 0 }
+    s
+}
+
+pub fn open() -> Renderer needs { Gpu,std.Unsafe } {
+    // Surfaceless EGL is independent of the compositor's SHM window. The map
+    // rectangles and directed edges are rendered into its GLES framebuffer.
+    let d = Gpu.display(0x31dd,0,0)
+    if d == 0 { return Renderer {} }
+    let major = 0i32
+    let minor = 0i32
+    if Gpu.initialize(d,mut major,mut minor) == 0 { return Renderer {} }
+    let initialized = false
+    defer if !initialized { let _ = Gpu.terminate(d); let _ = Gpu.release_thread() }
+    if Gpu.bind_api(0x30a0) == 0 { return Renderer {} }
+    let configs = [0u64]
+    let num = 0i32
+    let attrs = [0x3033i32,1,0x3040,4,0x3024,8,0x3023,8,0x3022,8,0x3021,8,0x3038]
+    if Gpu.choose(d,attrs,mut configs,1,mut num) == 0 || num < 1 { return Renderer {} }
+    let config = configs[0]
+    let context = Gpu.create_context(d,config,0,[0x3098i32,2,0x3038])
+    if context == 0 { return Renderer {} }
+    defer if !initialized { let _ = Gpu.destroy_context(d,context) }
+    let surface = Gpu.pbuffer(d,config,[0x3057i32,1,0x3056,1,0x3038])
+    if surface == 0 { return Renderer {} }
+    defer { let _ = Gpu.destroy_surface(d,surface) }
+    if Gpu.current(d,surface,surface,context) == 0 { return Renderer {} }
+    defer { let _ = Gpu.current(d,0,0,0) }
+    let vertex = shader(0x8b31,c"attribute vec2 position; attribute vec3 tint; uniform vec2 extent; varying vec3 color; void main(){ color=tint; gl_Position=vec4(2.0*position.x/extent.x-1.0,1.0-2.0*position.y/extent.y,0.0,1.0); }")
+    if vertex == 0 { return Renderer {} }
+    defer Gpu.drop_shader(vertex)
+    let fragment = shader(0x8b30,c"precision mediump float; varying vec3 color; void main(){ gl_FragColor=vec4(color,1.0); }")
+    if fragment == 0 { return Renderer {} }
+    defer Gpu.drop_shader(fragment)
+    let program = Gpu.create_program()
+    if program == 0 { return Renderer {} }
+    defer if !initialized { Gpu.drop_program(program) }
+    Gpu.attach(program,vertex)
+    Gpu.attach(program,fragment)
+    Gpu.bind_attr(program,0,c"position")
+    Gpu.bind_attr(program,1,c"tint")
+    Gpu.link(program)
+    let ok = 0i32
+    Gpu.program_status(program,0x8b82,mut ok)
+    if ok == 0 { return Renderer {} }
+    let resolution = Gpu.uniform(program,c"extent")
+    if resolution < 0 { return Renderer {} }
+    let buffers = [0u32]
+    Gpu.gen_buffers(1,mut buffers)
+    if buffers[0] == 0 { return Renderer {} }
+    let name = if Gpu.renderer(0x1f01) is .Some(text) { (try text.to_str()).ok() ?? "" } else { "" }
+    let hardware = !name.is_empty() && !name.contains("llvmpipe") && !name.contains("softpipe") && !name.contains("Software") && !name.contains("swrast")
+    initialized = true
+    Renderer { name, hardware, display:d, config, context, program, buffer:buffers[0], resolution }
+}
+
+pub fn close(r:Renderer) needs { Gpu,std.Unsafe } {
+    if !available(r) { return }
+    // Destroying the context releases its GL objects and buffers.
+    let _ = Gpu.destroy_context(r.display,r.context)
+    let _ = Gpu.terminate(r.display)
+    let _ = Gpu.release_thread()
+}
+
+priv fn channel(rgb:u32,offset:u32) -> f32 { ((rgb >> offset) & 255).to_f32()/255.0 }
+
+pub fn pixels(r:Renderer,vertices:[f32],w:u64,h:u64,background:u32) -> Option<Vec<u8>> needs { Gpu,std.Unsafe } {
+    if !available(r) || w == 0 || h == 0 || w > 8192 || h > 8192 { return .None }
+    let d = r.display
+    let surface = Gpu.pbuffer(d,r.config,[0x3057i32,w.to_i32(),0x3056,h.to_i32(),0x3038])
+    if surface == 0 { return .None }
+    defer { let _ = Gpu.destroy_surface(d,surface) }
+    if Gpu.current(d,surface,surface,r.context) == 0 { return .None }
+    defer { let _ = Gpu.current(d,0,0,0) }
+    let _ = Gpu.error()
+    Gpu.viewport(0,0,w.to_i32(),h.to_i32())
+    Gpu.clear_color(channel(background,16),channel(background,8),channel(background,0),1.0)
+    Gpu.clear(0x4000)
+    if !vertices.is_empty() {
+        Gpu.use_program(r.program)
+        Gpu.uniform2(r.resolution,w.to_f32(),h.to_f32())
+        Gpu.bind_buffer(0x8892,r.buffer)
+        Gpu.buffer_data(0x8892,(vertices.len()*4).to_i64(),vertices,0x88e0)
+        Gpu.enable_attr(0)
+        Gpu.attr(0,2,0x1406,0,20,0)
+        Gpu.enable_attr(1)
+        Gpu.attr(1,3,0x1406,0,20,8)
+        Gpu.draw(4,0,(vertices.len()/5).to_i32())
+    }
+    let readback = Vec.filled<u8>(w*h*4,0u8)
+    Gpu.read_pixels(0,0,w.to_i32(),h.to_i32(),0x1908,0x1401,mut readback)
+    if Gpu.error() != 0 { return .None }
+    // GLES RGBA bottom-up -> Cairo RGB24 (native B,G,R,X on Linux).
+    let data = Vec.filled<u8>(readback.len(),0u8)
+    for y in 0..h {
+        let from = (h-1-y)*w*4
+        let to = y*w*4
+        for x in 0..w {
+            let a = from+x*4
+            let b = to+x*4
+            data[b] = readback[a+2]
+            data[b+1] = readback[a+1]
+            data[b+2] = readback[a]
+            data[b+3] = 255
+        }
+    }
+    .Some(move data)
+}

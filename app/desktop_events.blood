@@ -20,6 +20,7 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
         }
         return true
     }
+    if !b.work.locked.contains(b.work.project.id) && (key != 65307 || b.work.model.status != .Generating) && map_key(mut b,key,ctrl,shift) { return true }
     let enter = key == 65293 || key == 65421
     if key == 65307 {
         if b.work.nav.dialog == "recovery" { return true }
@@ -51,6 +52,8 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
         return true
     }
     if ctrl {
+        if shift && key == 102 { queue(mut b.work,"global_search",0); return true }
+        if shift && key == 97 { queue(mut b.work,"analyze",if manuscript(b) && b.doc.cursor != b.doc.anchor { 2 } else { 0 }); return true }
         let action = match key {
             110 => "new", 111 => "library", 115 => "save", 107 => "commands",
             102 => "search", 104 => "replace", 103 => "generate", 46 => "stop",
@@ -85,8 +88,24 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
 }
 
 priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event)
-    -> bool needs { app.wire.IO } fails { std.os.Errno, app.wire.Protocol } {
+    -> bool needs { app.wire.IO,app.keys.Xkb } fails { std.os.Errno, app.wire.Protocol } {
     if b.work.quitting || b.work.opening { return false }
+    if b.work.nav.page == .Map && !b.work.locked.contains(b.work.project.id) && !b.work.frame.resize && e.opcode >= 1 && e.opcode <= 4 {
+        if e.opcode == 2 { ctl.pointer = coords(e,1) }
+        let button = if e.opcode == 3 { app.wire.arg(e,2) } else { 0u32 }
+        let pressed = e.opcode == 3 && app.wire.arg(e,3) != 0
+        let delta = if e.opcode == 4 { app.wire.signed(app.wire.arg(e,2)).to_f64() } else { 0.0 }
+        let ctrl = ctl.keyboard != 0 && app.keys.Xkb.active(ctl.keyboard,c"Control",8) > 0
+        let shift = ctl.keyboard != 0 && app.keys.Xkb.active(ctl.keyboard,c"Shift",8) > 0
+        if map_pointer(mut b,ctl.pointer,e.opcode,button,pressed,delta,ctrl,shift) { return true }
+    }
+    if e.opcode == 3 && app.wire.arg(e,2) == 273 && app.wire.arg(e,3) != 0 && manuscript(b) {
+        let n = app.ui.at(b.work.frame,ctl.pointer)
+        if n < b.work.frame.items.len() && b.work.frame.items[n].role == .Paper && b.doc.cursor != b.doc.anchor {
+            dialog(mut b,"selection","選択した本文","",0)
+            return true
+        }
+    }
     if e.opcode == 0 {
         ctl.pointer = coords(e,2)
         app.wire.request(c,w.cursor,1,[app.wire.arg(e,0),1])?

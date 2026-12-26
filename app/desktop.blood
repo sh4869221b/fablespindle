@@ -34,6 +34,23 @@ pub struct AppState {
     pub project: studio.Project = studio.Project { id: "", title: "" }
     pub library: Vec<studio.Project> = []
     pub history: Vec<studio.Generation> = []
+    pub jobs: Vec<studio.Job> = []
+    pub selected_job: str = ""
+    pub running: str = ""
+    pub working: Vec<Work> = []
+    pub locked: Vec<str> = []
+    pub committing:Vec<str> = []
+    pub workers: Vec<Run> = []
+    pub queue_active:bool = false
+    pub model_job:str = ""
+    pub importing: bool = false
+    pub analysis: AnalysisState = AnalysisState {}
+    pub batch_fields:Vec<studio.Field> = []
+    pub batch_id:str = ""
+    pub batch_config:bool = false
+    pub map: MapState = MapState {}
+    pub hits: Vec<studio.Hit> = []
+    pub search_jump: Option<studio.Hit> = .None
     pub generation: GenerationManager = GenerationManager {}
     pub root: str = ""
     pub directory: str = ""
@@ -92,7 +109,7 @@ pub fn manuscript(b: Book) -> bool {
 
 pub fn text_target(b: Book) -> bool {
     if !b.work.enabled { return true }
-    if b.work.opening || b.work.quitting { return false }
+    if b.work.opening || b.work.quitting || b.work.locked.contains(b.work.project.id) { return false }
     if b.mode == .Form {
         let f = b.work.frame
         return !app.ui.selectable(f,f.focus) || f.items[f.focus].action == "edit"

@@ -1,0 +1,143 @@
+namespace store
+
+priv fn chapter_name(line: str) -> bool {
+    let name = line.trim()
+    if name == "序章" || name == "終章" || name == "プロローグ" || name == "エピローグ" {
+        return true
+    }
+    if name.starts_with("第") {
+        let digits = 0u64
+        for ch in name[3..].chars() {
+            if ch == '章' || ch == '話' || ch == '節' || ch == '部' {
+                let rest = name[3+digits+3..]
+                return digits > 0 && (rest.is_empty() || rest.starts_with(" ") || rest.starts_with("　") ||
+                    rest.starts_with("：") || rest.starts_with(":") || rest.starts_with("―"))
+            }
+            if !(ch >= '0' && ch <= '9') && !(ch >= '０' && ch <= '９') &&
+                !("〇零一二三四五六七八九十百千万".contains(std.text.from_scalar(ch))) { return false }
+            digits += std.text.from_scalar(ch).len()
+        }
+    }
+    let lower = std.text.lower(name)
+    if lower.starts_with("chapter ") {
+        let words = std.text.split_whitespace(lower)
+        if words.len() > 1 {
+            let num = words[1].replace(":","").replace(".","")
+            let parsed: Option<u32> = try std.num.parse_u32(num)
+            return parsed.is_some()
+        }
+    }
+    false
+}
+
+priv fn markdown_heading(line: str) -> (u64,str) {
+    let n = 0u64
+    while n < line.len() && n < 6 && line.byte(n) == 35 { n += 1 }
+    if n == 0 || n == line.len() || (line.byte(n) != 32 && line.byte(n) != 9) { return (0,"") }
+    let title = line[n..].trim()
+    // Closing ATX hashes are optional. Retain literal hashes in the title.
+    let end = title.len()
+    while end > 0 && title.byte(end-1) == 35 { end -= 1 }
+    let name = if end < title.len() && end > 0 && title.byte(end-1) == 32 { title[..end].trim() } else { title }
+    if name.is_empty() { (0,"") } else { (n,move name) }
+}
+
+priv fn fence_mark(line: str) -> str {
+    let leading = line.trim_start()
+    if leading.starts_with("```") { return "```" }
+    if leading.starts_with("~~~") { return "~~~" }
+    ""
+}
+
+priv fn import_layout(source: str, markdown: bool, base: str) -> (str,Vec<studio.Chapter>) {
+    let text = source.replace("\r\n","\n").replace("\r","\n")
+    let text = if text.starts_with("\u{feff}") { text[3..].clone() } else { move text }
+    let lines = std.text.split(text,"\n")
+    let h1 = 0u64
+    let h2 = 0u64
+    let first_h1 = std.u64.MAX
+    let fence = ""
+    if markdown {
+        for i in 0..lines.len() {
+            let mark = fence_mark(lines[i])
+            if !mark.is_empty() && (fence.is_empty() || fence == mark) {
+                fence = if fence.is_empty() { mark } else { "" }
+                continue
+            }
+            if !fence.is_empty() { continue }
+            let (level,_) = markdown_heading(lines[i])
+            if level == 1 { h1 += 1; if first_h1 == std.u64.MAX { first_h1 = i } }
+            if level == 2 { h2 += 1 }
+        }
+    }
+    // # title followed by ## chapters is the application's Markdown format.
+    let book_header = markdown && h1 == 1 && h2 > 0
+    let level = if markdown && (book_header || (h1 == 0 && h2 > 0)) { 2u64 } else { 1u64 }
+    let title = base.clone()
+    let name = ""
+    let body = ""
+    let chapters = Vec.new<studio.Chapter>()
+    fence = ""
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let heading = ""
+        if markdown {
+            let mark = fence_mark(line)
+            if !mark.is_empty() && (fence.is_empty() || fence == mark) {
+                fence = if fence.is_empty() { mark } else { "" }
+            } else if fence.is_empty() {
+                let (at,label) = markdown_heading(line)
+                if book_header && i == first_h1 {
+                    title = label
+                    continue
+                }
+                if at == level { heading = label }
+                else if at == 0 && chapter_name(line) { heading = line.trim() }
+            }
+        } else if chapter_name(line) { heading = line.trim() }
+        if !heading.is_empty() {
+            if !name.is_empty() || !body.trim().is_empty() {
+                let label = if name.is_empty() { "序章" } else { name }
+                chapters.push(studio.Chapter { id:"", title:label, body:move body, status:"Draft" })
+            }
+            body = ""
+            name = heading
+            continue
+        }
+        body.push(line)
+        if i+1 < lines.len() { body.push("\n") }
+    }
+    if !name.is_empty() || !body.trim().is_empty() {
+        let label = if name.is_empty() { if chapters.is_empty() { "第1章" } else { "終章" } } else { name }
+        chapters.push(studio.Chapter { id:"",title:label,body:move body,status:"Draft" })
+    }
+    (move title,move chapters)
+}
+
+pub fn import_text(s:ProjectStore, path:str) -> studio.Project
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Error } {
+    let ext = try { std.text.lower(std.path.extension(path)?) } catch {
+        _ => fail Error { message:"TXT または Markdown ファイルを指定してください" }
+    }
+    if ext != "txt" && ext != "md" && ext != "markdown" {
+        fail Error { message:"TXT または Markdown ファイルを指定してください" }
+    }
+    let name = try { std.path.file_name(path)? } catch { _ => fail Error { message:"ファイル名を取得できません" } }
+    let base = name[..name.len()-ext.len()-1].clone()
+    let raw = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path:failed_path,kind } => fail Error { message:"原稿を読み込めませんでした: $failed_path  $kind" },
+        std.Malformed { at } => fail Error { message:"UTF-8 の原稿を指定してください（位置 $at）" }
+    }
+    if raw.contains("\0") { fail Error { message:"原稿に使用できない文字が含まれています" } }
+    let (title,chapters) = import_layout(raw,ext != "txt",base)
+    if chapters.is_empty() { fail Error { message:"取り込む本文がありません" } }
+    let now = std.sys.Clock.wall().ns
+    for c in mut chapters {
+        c.id = new_id()?
+        c.created = now
+        c.updated = now
+    }
+    let p = studio.Project { id:new_id()?,title:move title,status:"Writing",chapters:move chapters,created:now,updated:now }
+    save(s,p)?
+    p
+}

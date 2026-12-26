@@ -1,0 +1,303 @@
+namespace app
+
+priv fn job_label(status:str) -> str {
+    match status {
+        "Pending" => "待機中", "Running" => "実行中", "Paused" => "一時停止",
+        "Completed" => "完了", "Cancelled" => "取消済み", "Failed" => "失敗", _ => status.clone()
+    }
+}
+
+priv fn job_order(s:AppState) -> Vec<u64> {
+    let order = Vec.new<u64>()
+    for i in 0..s.jobs.len() { order.push(i) }
+    order.sort_by(|a:u64,b:u64| -> std.Ordering {
+        let cmp = s.jobs[b].priority.cmp(s.jobs[a].priority)
+        if cmp == .Equal { s.jobs[a].position.cmp(s.jobs[b].position) } else { cmp }
+    })
+    order
+}
+
+priv fn queue_count(s:AppState) -> u64 {
+    let count = 0u64
+    for job in s.jobs {
+        if job.status == "Pending" || job.status == "Running" { count += 1 }
+    }
+    count
+}
+
+priv fn job_title(s:AppState,j:studio.Job) -> str {
+    for p in s.library { if p.id == j.project_id { return p.title.clone() } }
+    j.batch_name.clone()
+}
+
+priv fn remember_job(mut s:AppState,disk:app.disk.Bus,j:studio.Job) {
+    if j.status == "Pending" { s.queue_active = true }
+    let i = studio.job_index(s.jobs,j.id)
+    if i < s.jobs.len() { s.jobs[i] = j.clone() }
+    else { s.jobs.push(j.clone()) }
+    send_disk(mut s,disk,.UpdateJobs { changed:[j.clone()],removed:[] })
+}
+
+priv fn new_job(s:AppState,kind:str,operation:str) -> studio.Job needs { std.sys.Clock,std.sys.Random } fails { store.Error } {
+    if !has_project(s) { fail store.Error { message:"作品を開いてください" } }
+    let now = std.sys.Clock.wall().ns
+    let retry = studio.get(s.settings.options,"Retry Count")
+    studio.Job { id:store.new_id()?,project_id:s.project.id.clone(),kind:kind.clone(),operation:operation.clone(),
+        stage:operation.clone(),position:now,created:now,model:s.loaded_path.clone(),
+        retries:if retry.is_empty() { 0 } else { pref_number(retry,0,10,"再試行回数を確認してください")? } }
+}
+
+priv fn job_retry_keys(j:studio.Job) -> Vec<str> {
+    let keys:Vec<str> = ["追加指示","Temperature","文脈量","Max Tokens","再試行回数"]
+    if j.kind == "Map" || stage_kind(j.stage).is_some() || j.stage == "本文解析" || j.stage == "作品情報" {
+        keys.push("JSON修復")
+    }
+    keys
+}
+
+priv fn job_actions(mut f:app.ui.Frame,j:studio.Job,mut side:f64) {
+    heading(mut f,.Right,mut side,j.operation)
+    paragraph(mut f,.Right,mut side,"${job_label(j.status)}  ·  ${j.stage}   ${j.cursor}/${j.total}")
+    if !j.error.is_empty() { paragraph(mut f,.Right,mut side,j.error) }
+    paragraph(mut f,.Right,mut side,studio.get(j.options,"全体結果"))
+    paragraph(mut f,.Right,mut side,studio.get(j.options,"出力先"))
+    if !j.model.is_empty() { paragraph(mut f,.Right,mut side,j.model) }
+    if j.status == "Pending" { button(mut f,.Right,mut side,"先に開始","job-start",true) }
+    if j.status == "Pending" || j.status == "Running" {
+        button(mut f,.Right,mut side,"一時停止","job-pause",false)
+    }
+    if j.status == "Paused" { button(mut f,.Right,mut side,"再開","job-resume",true) }
+    if j.status == "Running" || j.status == "Pending" || j.status == "Paused" {
+        button(mut f,.Right,mut side,"取り消す","job-cancel",false)
+    }
+    if j.status == "Failed" {
+        button(mut f,.Right,mut side,"再試行","job-retry",true)
+        if j.kind != "Export" && j.kind != "MapExport" && j.stage != "一括出力" {
+            caption(mut f,.Right,mut side,"試行回数  ${j.attempts}")
+            let keys = job_retry_keys(j)
+            for i in 0..keys.len() {
+                let value = if i == 4 { "${j.retries}" } else { studio.get(j.options,keys[i]) }
+                entry(mut f,.Right,mut side,keys[i],value,"job-edit",i)
+            }
+        }
+    }
+    if j.status != "Running" {
+        if j.status != "Completed" && j.status != "Cancelled" {
+            caption(mut f,.Right,mut side,"優先度   ${j.priority}")
+            pair(mut f,.Right,mut side,("優先度を上げる","job-higher"),("下げる","job-lower"))
+            pair(mut f,.Right,mut side,("上に移動","job-up"),("下に移動","job-down"))
+        }
+        button(mut f,.Right,mut side,"一覧から削除","job-delete",false)
+        paragraph(mut f,.Right,mut side,"作品と原稿は保持されます。")
+    }
+}
+
+priv fn jobs_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    caption(mut f,.Center,mut y,"待機・実行中  ${queue_count(s)} 件   ·   保存・読込  ${s.pending} 件")
+    if s.jobs.is_empty() {
+        paragraph(mut f,.Center,mut y,"生成・解析・書き出しの進捗をここに表示します。")
+        return
+    }
+    let order = job_order(s)
+    let selected = studio.job_index(s.jobs,s.selected_job)
+    if selected >= s.jobs.len() { selected = order[0] }
+    for i in order {
+        let j = s.jobs[i]
+        let item = card_item(.Item,"${job_title(s,j)}   ·   ${j.operation}",
+            "${job_label(j.status)}    ${j.stage}    ${j.cursor}/${j.total}    優先度 ${j.priority}","job-select",i)
+        item.selected = i == selected
+        row(mut f,.Center,mut y,57.0,move item)
+    }
+    job_actions(mut f,s.jobs[selected],mut side)
+}
+
+priv fn job_move(mut s:AppState,disk:app.disk.Bus,i:u64,up:bool) {
+    let order = job_order(s)
+    for k in 0..order.len() {
+        if order[k] != i { continue }
+        if (up && k == 0) || (!up && k+1 == order.len()) { return }
+        let other = order[if up { k-1 } else { k+1 }]
+        if s.committing.contains(s.jobs[other].id) || s.locked.contains(s.jobs[other].project_id) { return }
+        let old = s.jobs[i].position
+        let priority = s.jobs[i].priority
+        s.jobs[i].position = s.jobs[other].position
+        s.jobs[i].priority = s.jobs[other].priority
+        s.jobs[other].position = old
+        s.jobs[other].priority = priority
+        let both:Vec<studio.Job> = [s.jobs[i].clone(),s.jobs[other].clone()]
+        send_disk(mut s,disk,.UpdateJobs { changed:both,removed:[] })
+        return
+    }
+}
+
+priv fn edit_retry(mut j:studio.Job,k:u64,value:str) fails { store.Error } {
+    let key = job_retry_keys(j)[k].clone()
+    if k == 1 { let _ = probability(key,value)? }
+    else if k == 2 { let _ = pref_number(value,512,32768,"文脈量は 512〜32768 です")? }
+    else if k == 3 { let _ = pref_number(value,1,4096,"Max Tokens は 1〜4096 です")? }
+    else if k == 4 { j.retries = pref_number(value,0,10,"再試行回数は 0〜10 です")? }
+    if k == 5 && !value.is_empty() {
+        let _ = try { std.json.Doc.parse_with(value,std.json.ParseOptions { surrogates:.Reject })? }
+            catch { std.json.Bad { .. } => fail store.Error { message:"修復するJSONの構文が不正です" } }
+    }
+    studio.set(mut j.options,key,value)
+}
+
+priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action) -> bool fails { store.Error } {
+    let editing = cmd.id == "apply" && b.work.nav.key == "job-edit"
+    if !cmd.id.starts_with("job-") && !editing { return false }
+    if cmd.id == "job-select" {
+        if cmd.index < b.work.jobs.len() {
+            b.work.selected_job = b.work.jobs[cmd.index].id.clone()
+            app.ui.scroll(mut b.work.frame,.Right,-1.0e9)
+            if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true }
+        }
+        return true
+    }
+    if b.work.jobs.is_empty() { return true }
+    let i = studio.job_index(b.work.jobs,b.work.selected_job)
+    if i >= b.work.jobs.len() { i = job_order(b.work)[0] }
+    if cmd.id == "job-stop-current" || cmd.id == "job-pause-current" { i = studio.job_index(b.work.jobs,b.work.running) }
+    else if b.work.nav.page == .Batch { i = selected_batch(b.work) }
+    if i >= b.work.jobs.len() { return true }
+    let j = b.work.jobs[i].clone()
+    b.work.selected_job = j.id.clone()
+    let in_flight = b.work.locked.contains(j.project_id) || j.id == b.work.running
+    if in_flight && (j.kind == "Export" || j.kind == "MapExport" || j.stage == "一括出力") {
+        fail store.Error {message:"ファイルの書き出しが完了するまでお待ちください"}
+    }
+    if in_flight && !(cmd.id == "job-stop-current" || cmd.id == "job-pause-current" || cmd.id == "job-pause" || cmd.id == "job-cancel" || cmd.id == "job-resume") {
+        fail store.Error { message:"停止が完了してから操作してください" }
+    }
+    if editing && j.status == "Failed" {
+        edit_retry(mut j,b.work.nav.index,b.field.body.trim())?
+        dismiss(mut b)
+    } else if cmd.id == "job-edit" && j.status == "Failed" {
+        let v = if cmd.index == 4 { "${j.retries}" } else { studio.get(j.options,cmd.name) }
+        if cmd.index == 5 && v.is_empty() {
+            for g in b.work.history { if g.id == j.generation_id { v = g.output.clone() } }
+        }
+        input(mut b,cmd.name,"job-edit",cmd.index,v)
+        return true
+    } else if cmd.id == "job-delete" {
+        if j.status == "Running" || j.id == b.work.running { fail store.Error { message:"停止してから削除してください" } }
+        b.work.jobs.retain({ item => item.id != j.id })
+        send_disk(mut b.work,disk,.UpdateJobs { changed:[],removed:[j.id.clone()] })
+        return true
+    } else if cmd.id == "job-up" || cmd.id == "job-down" {
+        job_move(mut b.work,disk,i,cmd.id == "job-up")
+        return true
+    } else if cmd.id == "job-higher" { j.priority += 1 }
+    else if cmd.id == "job-lower" { j.priority -= 1 }
+    else if cmd.id == "job-start" {
+        for item in b.work.jobs { j.priority = std.num.max(j.priority,item.priority+1) }
+    } else {
+        let change = if cmd.id == "job-stop-current" { "cancel" } else if cmd.id == "job-pause-current" { "pause" } else { cmd.id[4..].clone() }
+        if !studio.job_change(mut j,change) { return true }
+        if cmd.id == "job-retry" {
+            j.attempts = 0
+            notice(mut b.work,"${j.operation} を再試行します",false)
+        }
+        if j.status == "Paused" || j.status == "Cancelled" {
+            stop_one(mut b.work,models,j.id)
+        }
+    }
+    if b.work.committing.contains(j.id) { b.work.jobs[i].status = j.status.clone() }
+    else { remember_job(mut b.work,disk,j) }
+    true
+}
+
+priv fn queue_export(mut s:AppState,disk:app.disk.Bus,job:studio.Job) {
+    let j = job.clone()
+    s.selected_job = j.id.clone()
+    if !s.running.is_empty() {
+        remember_job(mut s,disk,j)
+        notice(mut s,"書き出しを予約しました",false)
+        return
+    }
+    j.status = "Running"
+    s.running = j.id.clone()
+    let i = studio.job_index(s.jobs,j.id)
+    if i < s.jobs.len() { s.jobs[i] = j.clone() } else { s.jobs.push(j.clone()) }
+    send_disk(mut s,disk,.Publish(move j))
+    notice(mut s,"書き出し中…",false)
+}
+
+priv fn tune_job(j:studio.Job,capacity:u32,mut opts:inference.Options) fails { store.Error } {
+    let temp = studio.get(j.options,"Temperature")
+    let size = studio.get(j.options,"文脈量")
+    let tokens = studio.get(j.options,"Max Tokens")
+    if !temp.is_empty() { opts.temperature = probability("Temperature",temp)? }
+    if !size.is_empty() { opts.context = pref_number(size,512,std.num.min(capacity,32768u32),"モデルの文脈長を確認してください")? }
+    if !tokens.is_empty() { opts.max_tokens = pref_number(tokens,1,4096,"Max Tokens は 1〜4096 です")? }
+    if !j.batch_id.is_empty() || j.kind == "Variant" { opts.seed = j.seed }
+}
+
+priv fn job_stage(kind:Option<studio.ai.Kind>) -> str {
+    let .Some(k) = kind else { return "本文" }
+    match k {
+        .Idea => "企画", .Character => "人物", .Relationship => "人物関係", .Setting => "設定",
+        .Plot => "プロット", .Outline => "章構成", .Summary => "章要約", .State => "物語状態"
+    }
+}
+
+priv fn stage_kind(stage:str) -> Option<studio.ai.Kind> {
+    match stage {
+        "企画" => .Some(.Idea), "人物" => .Some(.Character), "人物関係" => .Some(.Relationship),
+        "設定" => .Some(.Setting), "プロット" => .Some(.Plot), "章構成" => .Some(.Outline),
+        "章要約" => .Some(.Summary), "物語状態" => .Some(.State), _ => .None
+    }
+}
+
+priv fn request_job(s:AppState,kind:Option<studio.ai.Kind>,operation:str) -> studio.Job needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let j = new_job(s,"Generate",operation)?
+    j.stage = job_stage(kind)
+    if kind is .Some(.Character) | .Some(.Setting) | .Some(.Relationship) { j.target = subject(s,operation) }
+    if s.nav.chapter < s.project.chapters.len() && operation != "章構成を生成" {
+        j.chapter_id = s.project.chapters[s.nav.chapter].id.clone()
+    }
+    if operation == "本文の複数案" {
+        j.kind = "Variant"
+        j.total = 2
+        j.seed = pref_number(generation_value(s,2),0,std.u32.MAX,"Seed を確認してください")?
+    }
+    j
+}
+
+priv fn dispatch_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,job:studio.Job)
+    needs {std.sys.Random,std.sys.Clock} fails {store.Error} {
+    if app.model.busy(s.model) || s.generation.current.is_some() || !s.running.is_empty() {
+        fail store.Error { message:"すでに処理中です" }
+    }
+    if s.generation.review.is_some() { fail store.Error { message:"前の候補を確認してください" } }
+    if job.project_id != s.project.id { fail store.Error { message:"対象の作品を開いてください" } }
+    let j = job.clone()
+    if !j.chapter_id.is_empty() {
+        let index = outline_find(s.project,j.chapter_id)
+        if index >= s.project.chapters.len() { fail store.Error { message:"対象の章が削除されています" } }
+        if index != s.nav.chapter { fail store.Error { message:"対象の章に移動して再開してください" } }
+    }
+    j.attempts += 1
+    j.status = "Running"
+    j.error = ""
+    let (run,opts) = prepare_run(s,stage_kind(j.stage),j.operation,j)?
+    let prompt = "${run.record.prompt}\n\n${run.record.context}"
+    let repair = studio.get(j.options,"JSON修復")
+    if !repair.is_empty() {
+        if run.kind.is_none() && !run.mapping { fail store.Error { message:"構造化候補でのみ JSON を修復できます" } }
+        run.record.parameters.push("  手動JSON修復")
+        s.model.failure = .None
+        s.model.stats = inference.Stats {}
+        s.model.output = repair
+        studio.set(mut j.options,"JSON修復","")
+    } else if !app.model.submit(models,mut s.model,.Generate { prompt,options:move opts }) {
+        fail store.Error { message:"生成を開始できません" }
+    }
+    j.generation_id = run.record.id.clone()
+    s.running = j.id.clone()
+    s.selected_job = j.id.clone()
+    remember_job(mut s,disk,j)
+    record_run(mut s,disk,run.record)
+    s.generation.current = .Some(move run)
+    notice(mut s,"${j.operation}  ·  生成中    Esc で停止",false)
+}

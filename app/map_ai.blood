@@ -1,0 +1,68 @@
+namespace app
+
+pub fn map_candidate_view(mut f:app.ui.Frame,mut y:f64,c:studio.MapCandidate) {
+    heading(mut f,.Overlay,mut y,c.title)
+    caption(mut f,.Overlay,mut y,"${c.kind} · ${c.tags}")
+    paragraph(mut f,.Overlay,mut y,c.description)
+    caption(mut f,.Overlay,mut y,"関係 · ${c.relation}")
+    paragraph(mut f,.Overlay,mut y,"根拠 · ${c.evidence}")
+}
+
+pub fn map_accept(mut s:AppState,operation:str,target:str,generation_id:str,candidates:[studio.MapCandidate]) needs { std.sys.Clock,std.sys.Random } fails { store.Error } {
+    if candidates.len() != studio.map_ai.count(operation) { fail store.Error { message:"確認したマップ候補数が操作と一致しません" } }
+    let next = s.project.map.clone()
+    let parent = studio.map_index(next,target)
+    let origin = "AI $operation · 生成履歴 $generation_id"
+    let chosen = Vec.new<str>()
+    if operation != "アイデアから生成" && parent >= next.nodes.len() { fail store.Error { message:"生成時に選択したノードが見つかりません" } }
+    if operation == "要約" || operation == "再構成" {
+        let c = candidates[0]
+        if operation == "再構成" {
+            next.nodes[parent].title = c.title.clone()
+            next.nodes[parent].kind = c.kind.clone()
+            next.nodes[parent].tags = c.tags.clone()
+        }
+        next.nodes[parent].description = c.description.clone()
+        next.nodes[parent].origin = origin.clone()
+        next.nodes[parent].evidence = c.evidence.clone()
+        chosen.push(next.nodes[parent].id.clone())
+    } else {
+        if operation == "アイデアから生成" {
+            // The hub comes from the user's saved idea. All other nodes are
+            // exactly the proposals just reviewed.
+            parent = for i in 0..next.nodes.len() {
+                if next.nodes[i].kind == "Idea" { break i }
+            } else { std.u64.MAX }
+            if parent >= next.nodes.len() {
+                let idea = studio.get(s.project.idea,"基本アイデア")
+                next.nodes.push(studio.MapNode { id:store.new_id()?,title:s.project.title.clone(),kind:"Idea",description:idea,origin:"作品の基本アイデア" })
+                parent = next.nodes.len()-1
+            }
+        }
+        let from_id = next.nodes[parent].id.clone()
+        let x = next.nodes[parent].x+244
+        let y = next.nodes[parent].y
+        next.nodes[parent].collapsed = false
+        for i in 0..candidates.len() {
+            let c = candidates[i]
+            let at = y+96*i.to_i64()
+            for _ in 0..next.nodes.len() {
+                let occupied = for n in next.nodes {
+                    if std.f64.abs((n.x-x).to_f64()) < app.mapgfx.NODE_WIDTH && std.f64.abs((n.y-at).to_f64()) < app.mapgfx.NODE_HEIGHT { break true }
+                } else { false }
+                if !occupied { break }
+                at += 96
+            }
+            let id = store.new_id()?
+            next.nodes.push(studio.MapNode { id:id.clone(),title:c.title.clone(),kind:c.kind.clone(),description:c.description.clone(),tags:c.tags.clone(),
+                x,y:at,evidence:c.evidence.clone(),origin:origin.clone() })
+            next.edges.push(studio.MapEdge { from_id:from_id.clone(),to_id:id.clone(),relation:c.relation.clone(),evidence:c.evidence.clone() })
+            chosen.push(move id)
+        }
+    }
+    map_checkpoint(mut s)
+    s.project.map = move next
+    s.map.selected = move chosen
+    s.map.positioned = false
+    modified(mut s)
+}

@@ -1,0 +1,95 @@
+namespace studio.map_ai
+
+@derive(Show)
+pub struct Invalid { pub message: str }
+
+pub fn count(operation:str) -> u64 {
+    match operation {
+        "アイデアから生成" | "子ノード生成" | "3案生成" => 3,
+        "5案生成" => 5,
+        _ => 1
+    }
+}
+
+priv fn keys() -> Vec<str> { ["title","kind","description","tags","relation","evidence"] }
+
+pub fn instruction(p:studio.Project,operation:str,target:str) -> str fails { Invalid } {
+    let instruction = "作品「${p.title}」のマインドマップで「$operation」を実行します。"
+    if operation != "アイデアから生成" {
+        let i = studio.map_index(p.map,target)
+        if i >= p.map.nodes.len() { fail Invalid { message:"マインドマップで対象ノードを選択してください" } }
+        let n = p.map.nodes[i]
+        instruction.push("\n選択ノード「${n.title}」（${n.kind}）: ${n.description}\nタグ: ${n.tags}")
+        let shown = 0u64
+        for e in p.map.edges {
+            let other = if e.from_id == target { e.to_id.clone() } else if e.to_id == target { e.from_id.clone() } else { "" }
+            if other.is_empty() { continue }
+            let j = studio.map_index(p.map,other)
+            if j >= p.map.nodes.len() { continue }
+            instruction.push("\n関連ノード「${p.map.nodes[j].title}」 - ${e.relation}")
+            shown += 1
+            if shown == 8 { break }
+        }
+    }
+    if operation == "要約" { instruction.push("\n選択した項目と関連情報の要点を整理します。") }
+    if operation == "再構成" { instruction.push("\n既存の着想を保ちながら項目の構成を改善します。") }
+    if operation == "別案生成" || operation == "3案生成" || operation == "5案生成" { instruction.push("\n現在のアイデアと異なる具体的な案を提案します。") }
+    let number = count(operation)
+    instruction.push("\n日本語で互いに異なる候補 $number 件をJSON配列で出力します。各要素は title（タイトル）・kind（分類）・description（具体的な説明）・tags（タグ）・relation（選択ノードとの関係）・evidence（案の着想や根拠）の6項目だけを持つオブジェクトで、全項目は文字列とします。kind は英語で ${std.text.join(studio.map_kinds()," / ")} から1つ選びます。description は20字程度、title・relation・tagsは短く具体的に記述します。evidence では本文にない推測を事実と扱わず、新規の発想なら「創作案」とします。")
+    instruction
+}
+
+pub fn grammar(operation:str) -> str {
+    let rules = "root ::= ws \"[\" ws "
+    let number = count(operation)
+    for i in 0..number {
+        if i > 0 { rules.push(" ws \",\" ws ") }
+        rules.push("node")
+    }
+    rules.push(" ws \"]\" ws\nnode ::= \"{\" ws ")
+    let items = keys()
+    for i in 0..items.len() {
+        if i > 0 { rules.push(" ws \",\" ws ") }
+        let key = items[i]
+        rules.push(std.json.encode(std.json.encode(key)))
+        rules.push(" ws \":\" ws ")
+        if key == "kind" {
+            let choices = Vec.new<str>()
+            for kind in studio.map_kinds() { choices.push(std.json.encode(std.json.encode(kind))) }
+            rules.push("(${std.text.join(choices," | ")})")
+        } else { rules.push(if key == "title" || key == "relation" { "short" } else { "value" }) }
+    }
+    rules.push(" ws \"}\"\n")
+    rules.push("char ::= [^\\\"\\\\\\x00-\\x1F] | \"\\\\\" [\\\"\\\\/bfnrt] | \"\\\\u\" [0-9a-fA-F]{4}\n")
+    rules.push("short ::= \"\\\"\" char{1,40} \"\\\"\"\nvalue ::= \"\\\"\" char{1,96} \"\\\"\"\nws ::= [ \\t\\n\\r]?\n")
+    rules
+}
+
+pub fn validate(operation:str,raw:str) -> Vec<studio.MapCandidate> fails { Invalid } {
+    let document = try { std.json.Doc.parse_with(raw,std.json.ParseOptions { surrogates:.Reject })? } catch { _ => fail Invalid { message:"マップ生成結果が正しいJSONではありません" } }
+    let root = document.root()
+    if !root.is_array() || root.len() != count(operation) { fail Invalid { message:"マップの生成候補数が指定と一致しません" } }
+    let results = Vec.new<studio.MapCandidate>()
+    let titles = Set.new<str>()
+    for i in 0..root.len() {
+        let item = root.at(i) ?? fail Invalid { message:"マップ候補がありません" }
+        if !item.is_object() || item.len() != keys().len() { fail Invalid { message:"マップ候補の項目が正しくありません" } }
+        let values = Vec.new<str>()
+        for key in keys() {
+            let value = (item.get(key) ?? fail Invalid { message:"マップ候補に$key がありません" }).as_str() ?? fail Invalid { message:"$key は文字列が必要です" }
+            let clean = value.trim()
+            let length = std.text.grapheme_count(clean)
+            if length == 0 || length > 96 || clean.contains("\0") {
+                fail Invalid { message:"マップ候補の$key が空か不正です" }
+            }
+            values.push(clean.clone())
+        }
+        if values[0] == "なし" || values[2] == "なし" || std.text.grapheme_count(values[2]) < 4 {
+            fail Invalid { message:"マップ候補の着想や説明が短すぎます" }
+        }
+        if !studio.map_kinds().contains(values[1]) { fail Invalid { message:"マップ候補のノード種別が不正です" } }
+        if !titles.insert(values[0].clone()) { fail Invalid { message:"マップ候補のタイトルが重複しています" } }
+        results.push(studio.MapCandidate { title:values[0].clone(), kind:values[1].clone(), description:values[2].clone(), tags:values[3].clone(), relation:values[4].clone(), evidence:values[5].clone() })
+    }
+    results
+}

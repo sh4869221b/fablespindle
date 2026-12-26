@@ -244,7 +244,7 @@ priv fn item_paint(cr: u64, r: app.ui.Rect, item: app.ui.Item, p: Palette, hover
                 Cairo.restore(cr)
             }
         },
-        .Entry | .Paper => {}
+        .Entry | .Paper | .MapCanvas => {}
     }
 }
 
@@ -266,7 +266,7 @@ priv fn chrome_workspace(cr: u64, f: app.ui.Frame, p: Palette) needs { Cairo } {
     box(cr,0.0,f.height-44.0,f.width,1.0,p.border)
 }
 
-priv fn draw_region(cr: u64, f: app.ui.Frame, area: app.ui.Region, book: app.Book, mut l: app.layout.Layout, ctl: app.Controls, p: Palette, mut point: app.layout.Point) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+priv fn draw_region(cr: u64, f: app.ui.Frame, area: app.ui.Region, book: app.Book, mut l: app.layout.Layout, ctl: app.Controls, p: Palette, mut point: app.layout.Point, scale:f64) needs { Cairo, std.mem.Arena, app.mapgfx.Cairo, app.mapgfx.Gpu, std.Unsafe } fails { std.Malformed } {
     let pane = app.ui.pane(f,area)
     let c = pane.clip
     if c.w <= 0.0 || c.h <= 0.0 { return }
@@ -286,6 +286,9 @@ priv fn draw_region(cr: u64, f: app.ui.Frame, area: app.ui.Region, book: app.Boo
         } else if item.role == .Paper {
             let cursor = paper(cr,r,book,mut l,ctl,f.light)?
             if !f.modal { point = cursor }
+        } else if item.role == .MapCanvas {
+            let graph = book.work
+            app.mapgfx.draw(cr,r,graph.project.map,app.map_camera(graph,r),graph.map.renderer,f.light,graph.map.selected,app.map_selection_rect(graph,r),scale)?
         } else {
             item_paint(cr,r,item,p,hover,focused)?
         }
@@ -300,7 +303,7 @@ priv fn draw_region(cr: u64, f: app.ui.Frame, area: app.ui.Region, book: app.Boo
     Cairo.restore(cr)
 }
 
-pub fn workspace(b: app.wire.Buffer, w: app.wire.Window, f: app.ui.Frame, book: app.Book, mut l: app.layout.Layout, ctl: app.Controls) -> app.layout.Point needs { Cairo, std.mem.Arena } fails { app.wire.Protocol, std.Malformed } {
+pub fn workspace(b: app.wire.Buffer, w: app.wire.Window, f: app.ui.Frame, book: app.Book, mut l: app.layout.Layout, ctl: app.Controls) -> app.layout.Point needs { Cairo, std.mem.Arena, app.mapgfx.Cairo, app.mapgfx.Gpu, std.Unsafe } fails { app.wire.Protocol, std.Malformed } {
     let surface = Cairo.surface(b.pixels,1,b.width.to_i32(),b.height.to_i32(),(b.width*4).to_i32())
     defer Cairo.drop_surface(surface)
     let cr = Cairo.create(surface)
@@ -310,7 +313,7 @@ pub fn workspace(b: app.wire.Buffer, w: app.wire.Window, f: app.ui.Frame, book: 
     chrome_workspace(cr,f,p)
     let point = app.layout.Point { x: 0.0, y: 0.0 }
     for area in [app.ui.Region.Left,app.ui.Region.Center,app.ui.Region.Right,app.ui.Region.Window] {
-        draw_region(cr,f,area,book,mut l,ctl,p,mut point)?
+        draw_region(cr,f,area,book,mut l,ctl,p,mut point,b.width.to_f64()/w.width.to_f64())?
     }
     if f.modal {
         Cairo.alpha(cr,0.025,0.045,0.065,if f.light { 0.42 } else { 0.65 })
@@ -319,7 +322,7 @@ pub fn workspace(b: app.wire.Buffer, w: app.wire.Window, f: app.ui.Frame, book: 
         let r = app.ui.pane(f,.Overlay).clip
         rounded(cr,app.ui.rect(r.x-3.0,r.y+4.0,r.w+6.0,r.h+7.0),13.0,0x1b2530)
         outlined(cr,r,11.0,p.panel,p.border)
-        draw_region(cr,f,.Overlay,book,mut l,ctl,p,mut point)?
+        draw_region(cr,f,.Overlay,book,mut l,ctl,p,mut point,b.width.to_f64()/w.width.to_f64())?
     }
     Cairo.flush(surface)
     if Cairo.status(cr) != 0 { fail app.wire.Protocol { reason: "Cairo drawing failed" } }

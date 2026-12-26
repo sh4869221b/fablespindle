@@ -1,0 +1,65 @@
+namespace studio
+
+// A checkpoint denotes the next unfinished step. References use stable IDs so
+// reordering a manuscript never retargets an interrupted operation.
+@derive(std.Json)
+pub struct Job {
+    pub id: str
+    pub project_id: str
+    pub operation: str
+    pub kind: str = "Generate"
+    pub status: str = "Pending"
+    pub stage: str = ""
+    pub chapter_id: str = ""
+    pub chapters: Vec<str> = []
+    pub cursor: u64 = 0
+    pub total: u64 = 1
+    pub batch_id: str = ""
+    pub batch_name: str = ""
+    pub ordinal: u64 = 0
+    pub priority: i64 = 0
+    pub position: i64 = 0
+    pub attempts: u32 = 0
+    pub retries: u32 = 0
+    pub seed: u32 = 0
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub offset: u64 = 0
+    pub target: str = ""
+    pub source: str = ""
+    pub generation_id: str = ""
+    pub model: str = ""
+    pub options: Vec<Field> = []
+    pub error: str = ""
+    pub rate: f64 = 0.0
+    pub created: i64 = 0
+}
+
+pub fn job_index(jobs:[Job], id:str) -> u64 {
+    for i in 0..jobs.len() { if jobs[i].id == id { return i } }
+    jobs.len()
+}
+
+pub fn job_change(mut j: Job, action: str) -> bool {
+    if action == "pause" && (j.status == "Pending" || j.status == "Running") { j.status = "Paused" }
+    else if action == "resume" && j.status == "Paused" { j.status = "Pending" }
+    else if action == "start" && j.status == "Pending" { j.status = "Running" }
+    else if action == "cancel" && (j.status == "Pending" || j.status == "Running" || j.status == "Paused") {
+        j.status = "Cancelled"
+    } else if action == "retry" && j.status == "Failed" {
+        j.status = "Pending"
+        j.error = ""
+    } else { return false }
+    true
+}
+
+pub fn next_job(jobs: [Job]) -> u64 {
+    let best = jobs.len()
+    for i in 0..jobs.len() {
+        let item = jobs[i]
+        if item.status != "Pending" { continue }
+        if best == jobs.len() || item.priority > jobs[best].priority ||
+            (item.priority == jobs[best].priority && item.position < jobs[best].position) { best = i }
+    }
+    best
+}

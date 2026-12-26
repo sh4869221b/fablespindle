@@ -4,7 +4,7 @@ namespace app.ui
 pub enum Region { Window, Left, Center, Right, Overlay }
 
 @derive(Copy,Eq)
-pub enum Role { Button, Primary, Entry, Item, Menu, File, Split, Paper, Heading, Caption, Note, Paragraph, Brand, Card, Warning, Divider }
+pub enum Role { Button, Primary, Entry, Item, Menu, File, Split, Paper, Heading, Caption, Note, Paragraph, Brand, Card, Warning, Divider, MapCanvas }
 
 @derive(Copy)
 pub struct Rect {

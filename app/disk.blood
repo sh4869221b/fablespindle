@@ -2,6 +2,12 @@ namespace app.disk
 
 pub enum Request {
     Start,
+    Search(str),
+    Import(str),
+    UpdateJobs { changed:Vec<studio.Job>,removed:Vec<str> },
+    BeginJob(studio.Job),
+    CreateBatch(studio.batch.Plan),
+    Checkpoint { project:studio.Project, job:studio.Job, runs:Vec<studio.Generation> },
     Open(str),
     Save { project: studio.Project, existing: bool, backup: bool },
     Draft(studio.Project),
@@ -11,14 +17,20 @@ pub enum Request {
     Restore(str),
     InspectBackup(str),
     Duplicate(str),
-    Publish { id: str, markdown: bool },
+    Publish(studio.Job),
+    BatchExport(studio.Job),
     Remove(str),
     Settings(studio.Settings),
     History(studio.Generation)
 }
 
 pub enum Reply {
-    Started { root: str, prefs: studio.Settings, works: Vec<studio.Project> },
+    Found { query:str,hits:Vec<studio.Hit> },
+    JobReady { project:studio.Project, job:studio.Job },
+    JobSaved { job:studio.Job, project:studio.Project, runs:Vec<studio.Generation> },
+    BatchCreated { id:str,jobs:Vec<studio.Job>,works:Vec<studio.Project> },
+    JobError { id:str, message:str },
+    Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project> },
     Opened { project: studio.Project, directory: str, history: Vec<studio.Generation>, recovery: Option<studio.Project>, works: Vec<studio.Project> },
     Saved { id: str, directory: str, works: Vec<studio.Project> },
     Removed { id:str, works:Vec<studio.Project> },
@@ -29,7 +41,8 @@ pub enum Reply {
     Archived(str),
     Snapshots(Vec<str>),
     BackupSettings(studio.Settings),
-    Published(str),
+    Published { job:studio.Job,path:str },
+    BatchPublished(studio.Job),
     Failed { message: str, saving: bool }
 }
 
@@ -67,9 +80,26 @@ priv fn open_work(s: store.ProjectStore, move project: studio.Project) -> Reply
 }
 
 priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { store.Error } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo } fails { store.Error } {
     match cmd {
-        .Start => .Started { root:root.clone(), prefs:store.settings(s)?, works:store.list(s)? },
+        .Search(query) => .Found { query:query.clone(),hits:store.search(s,query)? },
+        .Import(path) => open_work(s,store.import_text(s,path)?)?,
+        .UpdateJobs { changed,removed } => { store.update_jobs(s,changed,removed)?; .Recorded },
+        .CreateBatch(plan) => {
+            let id = store.create_batch(s,plan)?
+            .BatchCreated { id,jobs:store.jobs(s)?,works:store.list(s)? }
+        },
+        .BeginJob(job) => {
+            if store.recovery(s,job.project_id)?.is_some() { fail store.Error { message:"未保存の下書きを先に確認してください" } }
+            let project = store.load(s,job.project_id)?
+            store.update_jobs(s,[job.clone()],[])?
+            .JobReady { project,job:job.clone() }
+        },
+        .Checkpoint { project,job,runs } => {
+            store.checkpoint(s,project,job,runs)?
+            .JobSaved { job:job.clone(), project:project.clone(), runs:runs.clone() }
+        },
+        .Start => .Started { jobs:store.recover_jobs(s)?,root:root.clone(), prefs:store.settings(s)?, works:store.list(s)? },
         .Open(id) => open_work(s,store.load(s,id)?)?,
         .Save { project, existing, backup } => {
             if existing { store.draft(s,project)? }
@@ -87,7 +117,21 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         .ListSnapshots(id) => .Snapshots(store.snapshots(s,id)?),
         .Restore(path) => open_work(s,store.restore(s,path)?)?,
         .InspectBackup(path) => .BackupSettings(store.backup_settings(path)?),
-        .Publish { id,markdown } => .Published(store.publish_text(s,id,markdown)?),
+        .BatchExport(job) => .BatchPublished(store.publish_batch(s,job)?),
+        .Publish(job) => {
+            store.update_jobs(s,[job.clone()],[])?
+            let path = if job.kind == "MapExport" {
+                let p = store.load(s,job.project_id)?
+                let directory = std.path.join(store.project_dir(s,job.project_id)?,"exports")
+                provide { std.mem.Arena } { app.map_export(p,directory,job.stage)? }
+            } else { store.publish_named(s,job.project_id,job.stage,studio.get(job.options,"接頭辞"))? }
+            let done = job.clone()
+            done.status = "Completed"
+            done.cursor = 1
+            studio.set(mut done.options,"出力先",path)
+            store.update_jobs(s,[done.clone()],[])?
+            .Published { job:done,path }
+        },
         .Duplicate(id) => {
             let copy = store.duplicate(s,id)?
             copy.title.push("（複製）")
@@ -109,7 +153,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
 }
 
 // All SQLite and manuscript I/O runs serially here, including the final flush.
-pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo } {
     let .Ok(first) = try b.commands.recv() else { return }
     try {
         std.sys.Fs.make_dir_all(root)?
@@ -120,7 +164,11 @@ pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random 
             loop {
                 let .Ok(command) = try b.commands.recv() else { break }
                 let reply = try { execute(s,root,command)? } catch {
-                    store.Error { message } => Reply.Failed { message, saving:command is .Save { .. } | .Archive { .. } | .Draft(_) }
+                    store.Error { message } => match command {
+                        .BeginJob(j) | .Publish(j) | .BatchExport(j) => Reply.JobError { id:j.id.clone(),message },
+                        .Checkpoint { job,.. } => Reply.JobError { id:job.id.clone(),message },
+                        _ => Reply.Failed { message, saving:command is .Save { .. } | .Archive { .. } | .Draft(_) }
+                    }
                 }
                 let _ = b.replies.send(move reply)
             }

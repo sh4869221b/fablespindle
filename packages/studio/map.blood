@@ -1,0 +1,139 @@
+namespace studio
+
+pub fn map_kinds() -> Vec<str> {
+    ["Idea", "Character", "Location", "Organization", "Event", "Item", "Rule", "Theme", "Plot", "Custom"]
+}
+
+@derive(std.Json)
+pub struct MapNode {
+    pub id: str
+    pub title: str
+    pub kind: str = "Idea"
+    pub description: str = ""
+    pub tags: str = ""
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub collapsed: bool = false
+    pub evidence: str = ""
+    pub origin: str = ""
+}
+
+// Directed edges keep folded descendants and their positions in the graph.
+@derive(std.Json)
+pub struct MapEdge {
+    pub from_id: str
+    pub to_id: str
+    pub relation: str = "関連"
+    pub evidence: str = ""
+}
+
+@derive(std.Json)
+pub struct MindMap {
+    pub nodes: Vec<MapNode> = []
+    pub edges: Vec<MapEdge> = []
+}
+
+pub fn map_index(m: MindMap, id: str) -> u64 {
+    for i in 0..m.nodes.len() { if m.nodes[i].id == id { return i } }
+    std.u64.MAX
+}
+
+pub fn map_indices(m: MindMap) -> Map<str,u64> {
+    let result = Map.new<str,u64>()
+    for i in 0..m.nodes.len() { result.insert(m.nodes[i].id.clone(),i) }
+    result
+}
+
+pub fn map_connected(m: MindMap, from_id: str, to_id: str) -> bool {
+    for edge in m.edges { if edge.from_id == from_id && edge.to_id == to_id { return true } }
+    false
+}
+
+pub fn map_link(mut m: MindMap, move edge: MapEdge) -> bool {
+    if edge.from_id == edge.to_id || map_index(m,edge.from_id) == std.u64.MAX || map_index(m,edge.to_id) == std.u64.MAX { return false }
+    if map_connected(m,edge.from_id,edge.to_id) { return false }
+    m.edges.push(move edge)
+    true
+}
+
+pub fn map_remove(mut m: MindMap, ids: [str]) {
+    let chosen = Set.new<str>()
+    for id in ids { let _ = chosen.insert(id.clone()) }
+    m.nodes.retain({ n => !chosen.contains(n.id) })
+    m.edges.retain({ e => !chosen.contains(e.from_id) && !chosen.contains(e.to_id) })
+}
+
+// Copy the induced subgraph. Its IDs are changed only when pasted.
+pub fn map_subset(m: MindMap, ids: [str]) -> MindMap {
+    let chosen = Set.new<str>()
+    for id in ids { let _ = chosen.insert(id.clone()) }
+    let result = MindMap {}
+    for n in m.nodes { if chosen.contains(n.id) { result.nodes.push(n.clone()) } }
+    for e in m.edges {
+        if chosen.contains(e.from_id) && chosen.contains(e.to_id) { result.edges.push(e.clone()) }
+    }
+    result
+}
+
+pub fn map_paste(mut m: MindMap, clip: MindMap, ids: [str], dx: i64, dy: i64) -> bool {
+    if clip.nodes.is_empty() || clip.nodes.len() != ids.len() { return false }
+    let new_ids = Set.new<str>()
+    let existing = map_indices(m)
+    for id in ids {
+        if id.is_empty() || existing.contains(id) || !new_ids.insert(id.clone()) { return false }
+    }
+    let index = map_indices(clip)
+    for i in 0..clip.nodes.len() {
+        let n = clip.nodes[i].clone()
+        n.id = ids[i].clone()
+        n.x += dx
+        n.y += dy
+        m.nodes.push(move n)
+    }
+    for e in clip.edges {
+        let a = index.lookup(e.from_id) ?? std.u64.MAX
+        let b = index.lookup(e.to_id) ?? std.u64.MAX
+        if a >= ids.len() || b >= ids.len() || a == b { continue }
+        m.edges.push(MapEdge { from_id: ids[a].clone(), to_id: ids[b].clone(), relation: e.relation.clone(), evidence: e.evidence.clone() })
+    }
+    true
+}
+
+// A folded node remains visible. Its outgoing descendants are hidden until
+// expansion. Traversal is iterative because users may link cycles/deep graphs.
+pub fn map_visible(m: MindMap) -> Vec<bool> {
+    let index = map_indices(m)
+    let outgoing = Vec.filled<Vec<u64>>(m.nodes.len(),[])
+    for e in m.edges {
+        let a = index.lookup(e.from_id) ?? std.u64.MAX
+        let b = index.lookup(e.to_id) ?? std.u64.MAX
+        if a < outgoing.len() && b < outgoing.len() { outgoing[a].push(b) }
+    }
+    let visible = Vec.filled<bool>(m.nodes.len(),true)
+    let roots = Vec.filled<bool>(m.nodes.len(),false)
+    for root in 0..m.nodes.len() {
+        if !m.nodes[root].collapsed || !visible[root] { continue }
+        roots[root] = true
+        let walked = Vec.filled<bool>(m.nodes.len(),false)
+        walked[root] = true
+        let agenda = outgoing[root].clone()
+        while !agenda.is_empty() {
+            let v = try { agenda.pop()? } catch { std.NotFound { .. } => break }
+            if walked[v] || roots[v] { continue }
+            walked[v] = true
+            visible[v] = false
+            for child in outgoing[v] { if !walked[child] { agenda.push(child) } }
+        }
+    }
+    visible
+}
+
+@derive(std.Json)
+pub struct MapCandidate {
+    pub title: str
+    pub kind: str
+    pub description: str
+    pub tags: str
+    pub relation: str
+    pub evidence: str
+}

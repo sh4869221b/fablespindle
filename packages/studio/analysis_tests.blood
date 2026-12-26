@@ -1,0 +1,87 @@
+namespace studio.analysis
+
+test "analysis validates classification, source quotes, Unicode offsets and selected extraction modes" {
+    let source = "港でミナはランタンを掲げた。"
+    let raw = r#"[{"category":"Character","name":"ミナ","key":"名前","value":"ミナ","classification":"Explicit","confidence":96,"evidence":"ミナはランタン"}]"#
+    let facts = validate("Character Only",raw,source,24,"c","run","test-model",12,true)?
+    assert facts.len() == 1
+    let fact = facts[0]
+    assert fact.start == 24+"港で".len()
+    assert source[fact.start-24..fact.end-24] == fact.evidence
+    assert fact.run_id == "run" && fact.model == "test-model" && fact.chapter_id == "c" && fact.decision == "未確認"
+    assert fact.classification == "Explicit" && fact.confidence == 96
+    let unavailable = validate("Character Only",raw.replace("ミナはランタン","存在しない引用"),source,0,"c","run","test-model",12,true)?
+    assert unavailable[0].classification == "Unknown" && unavailable[0].confidence == 0 && unavailable[0].evidence.is_empty()
+    let inferred = validate("Character Only",raw.replace("Explicit","Inferred"),source,0,"c","run","test-model",12,false)?
+    assert inferred[0].classification == "Inferred" && inferred[0].evidence.is_empty()
+    assert inferred[0].end > inferred[0].start
+    assert (try validate("World Only",raw,source,0,"c","run","test-model",12,true)).is_err()
+    assert (try validate("Character Only",raw.replace("96","101"),source,0,"c","run","test-model",12,true)).is_err()
+    assert (try validate("Character Only",raw.replace("\"名前\"","\"世界のルール\""),source,0,"c","run","test-model",12,true)).is_err()
+    assert grammar("Character Only").contains("Explicit")
+    assert !grammar("Character Only").contains("Location")
+    assert instruction("Plot Only","試験作品").contains("伏線")
+}
+
+priv fn example(category:str,name:str,key:str,value:str,chapter:str,run:str) -> studio.Fact {
+    studio.Fact { category:category.clone(),name:name.clone(),key:key.clone(),value:value.clone(),chapter_id:chapter.clone(),
+        run_id:run.clone(),model:"test-model",created:0,confidence:95,classification:"Explicit",start:3,end:9,evidence:"根拠" }
+}
+
+test "entity comparison distinguishes exact matches, additions, conflicts and uncertain aliases across chapters" {
+    let p = studio.Project { id:"p",title:"港",entities:[
+        studio.Entity { id:"hero",kind:"Character",name:"美奈",
+            fields:[studio.Field { key:"年齢",value:"20歳" },studio.Field { key:"別名",value:"ミナ" }] }
+    ] }
+    p.facts = [
+        example("Character","美奈","年齢","20歳","c1","first"),
+        example("Character","美奈","職業","案内人","c1","first"),
+        example("Character","美奈","年齢","21歳","c2","second"),
+        example("Location","岬","説明","灯台がある","c2","second"),
+        example("Character","ミナ","目的","船に乗る","c2","second"),
+        example("Character","ユキ","職業","医師","c1","third"),
+        example("Character","ユキ","職業","船員","c2","third")
+    ]
+    assert difference(p,0,75,"Review").status == "Match"
+    assert difference(p,1,75,"Review").status == "Updated"
+    assert difference(p,2,75,"Review").status == "Conflict"
+    assert difference(p,3,75,"Review").status == "New"
+    assert difference(p,4,75,"Review").status == "Uncertain"
+    let same = difference(p,4,75,"High Confidence")
+    assert same.status == "Updated" && same.candidate_id == "hero"
+    assert difference(p,4,99,"High Confidence").status == "Uncertain"
+    assert difference(p,5,75,"Review").status == "Conflict" && difference(p,6,75,"Review").status == "Conflict"
+    assert reconcile(p,"third",75,"Review").len() == 2
+    assert p.facts[0].decision == "未確認"
+}
+
+test "a hundred chapter results keep distinct evidence and restore state only through the chosen cutoff" {
+    let p = studio.Project { id:"p",title:"長編" }
+    for i in 0u64..100u64 {
+        let id = "c$i"
+        p.chapters.push(studio.Chapter { id:id.clone(),title:"第$i章",body:"灯台のそばに着いた。" })
+        let state = example("State","章","現在地","岬$i",id,"long-run")
+        state.decision = "採用"
+        p.facts.push(move state)
+        p.facts.push(example("Character","案内人","説明","灯台を案内する",id,"long-run"))
+    }
+    assert reconcile(p,"long-run",75,"Review").len() == 200
+    assert studio.get(state_at(p,"c20","long-run"),"現在地") == "岬20"
+    assert studio.get(state_at(p,"c99","long-run"),"現在地") == "岬99"
+    p.facts[40].decision = "却下"
+    assert studio.get(state_at(p,"c20","long-run"),"現在地") == "岬19"
+    assert p.chapters[99].body == "灯台のそばに着いた。"
+}
+
+test "different aliases for the same observed character reveal contradictory chapter facts" {
+    let p = studio.Project { id:"p",title:"港",facts:[
+        example("Character","美奈","別名","ミナ、ミー","c1","r"),
+        example("Character","ミナ","年齢","20歳","c1","r"),
+        example("Character","ミー","年齢","21歳","c2","r")
+    ] }
+    let results = reconcile(p,"r",75,"High Confidence")
+    assert results[1].canonical_name == "美奈" && results[2].canonical_name == "美奈"
+    assert results[1].status == "Conflict" && results[2].status == "Conflict"
+    p.facts.push(example("Character","ユキ","別名","ミナ","c3","r"))
+    assert canonical_name(p,p.facts[1],75) == "ミナ"
+}
