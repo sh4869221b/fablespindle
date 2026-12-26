@@ -1,0 +1,232 @@
+namespace app.paint
+
+@repr(C) @derive(Copy)
+priv struct Extents {
+    xb: f64 = 0.0, yb: f64 = 0.0, width: f64 = 0.0, height: f64 = 0.0, dx: f64 = 0.0, dy: f64 = 0.0
+}
+
+pub extern service Cairo {
+    fn surface(data: u64, format: i32, w: i32, h: i32, stride: i32) -> u64 = "cairo_image_surface_create_for_data"
+    fn drop_surface(surface: u64) = "cairo_surface_destroy"
+    fn flush(surface: u64) = "cairo_surface_flush"
+    fn create(surface: u64) -> u64 = "cairo_create"
+    fn destroy(cr: u64) = "cairo_destroy"
+    fn status(cr: u64) -> i32 = "cairo_status"
+    fn scale(cr: u64, x: f64, y: f64) = "cairo_scale"
+    fn color(cr: u64, red: f64, green: f64, blue: f64) = "cairo_set_source_rgb"
+    fn rect(cr: u64, x: f64, y: f64, w: f64, h: f64) = "cairo_rectangle"
+    fn fill(cr: u64) = "cairo_fill"
+    fn clip(cr: u64) = "cairo_clip"
+    fn save(cr: u64) = "cairo_save"
+    fn restore(cr: u64) = "cairo_restore"
+    fn font(cr: u64, family: std.ffi.CStr, slant: i32, weight: i32) = "cairo_select_font_face"
+    fn size(cr: u64, size: f64) = "cairo_set_font_size"
+    fn move_to(cr: u64, x: f64, y: f64) = "cairo_move_to"
+    fn text(cr: u64, text: std.ffi.CStr) = "cairo_show_text"
+    fn measure(cr: u64, text: std.ffi.CStr, mut dims: Extents) = "cairo_text_extents"
+}
+
+pub fn color(cr: u64, rgb: u32) needs { Cairo } {
+    Cairo.color(cr, (rgb >> 16).to_f64()/255.0, ((rgb >> 8) & 255).to_f64()/255.0, (rgb & 255).to_f64()/255.0)
+}
+
+pub fn box(cr: u64, x: f64, y: f64, w: f64, h: f64, rgb: u32) needs { Cairo } {
+    color(cr, rgb)
+    Cairo.rect(cr,x,y,w,h)
+    Cairo.fill(cr)
+}
+
+pub fn label(cr: u64, x: f64, y: f64, text: str, rgb: u32) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+    color(cr, rgb)
+    Cairo.move_to(cr, x, y)
+    Cairo.text(cr, std.ffi.CStr.from_str(text)?)
+}
+
+pub fn width(cr: u64, text: str) -> f64 needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+    let ext = Extents {}
+    Cairo.measure(cr, std.ffi.CStr.from_str(text)?, mut ext)
+    ext.dx
+}
+
+priv const BG: u32 = 0x171b21
+priv const PANEL: u32 = 0x1e232c
+priv const TEXT: u32 = 0xe5e3dc
+priv const MUTED: u32 = 0xa3afbd
+priv const RULE: u32 = 0x313945
+priv const GOLD: u32 = 0xf2c688
+priv const TEAL: u32 = 0x86d8cb
+
+priv fn sans(cr: u64, size: f64, bold: bool) needs { Cairo } {
+    Cairo.font(cr, c"Noto Sans CJK JP", 0, if bold { 1 } else { 0 })
+    Cairo.size(cr, size)
+}
+
+priv fn clipped(cr: u64, x: f64, y: f64, w: f64, h: f64) needs { Cairo } {
+    Cairo.save(cr)
+    Cairo.rect(cr,x,y,w,h)
+    Cairo.clip(cr)
+}
+
+priv fn chrome(cr: u64, l: app.layout.Layout, book: app.Book, w: f64, h: f64, focus: bool) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+    box(cr,0.0,0.0,w,h,BG)
+    box(cr,0.0,0.0,w,58.0,PANEL)
+    box(cr,0.0,57.0,w,1.0,RULE)
+    for i in 0u64..7u64 {
+        let d = if i < 4 { i } else { 6-i }
+        box(cr, 23.0+d.to_f64()*2.0,17.0+i.to_f64()*3.5,18.0-d.to_f64()*4.0,1.8,GOLD)
+    }
+    Cairo.font(cr,c"Noto Serif CJK JP",0,1)
+    Cairo.size(cr,19.0)
+    label(cr,52.0,36.0,"FableSpindle",TEXT)?
+    if l.side > 0.0 {
+        box(cr,0.0,58.0,l.side,h-96.0,0x1b2028)
+        box(cr,l.side-1.0,58.0,1.0,h-96.0,RULE)
+        sans(cr,13.0,true)
+        label(cr,24.0,96.0,"章一覧",MUTED)?
+        label(cr,l.side-48.0,96.0,"${book.chapters.len()}",MUTED)?
+        clipped(cr,0.0,110.0,l.side-16.0,h-170.0)
+        for i in 0..book.chapters.len() {
+            let y = 112.0 + i.to_f64()*46.0
+            if y > h-64.0 { break }
+            let active = book.current == i
+            if active {
+                box(cr,12.0,y,l.side-24.0,40.0,0x2a343d)
+                box(cr,12.0,y,3.0,40.0,TEAL)
+            }
+            sans(cr,12.0,false)
+            let num = if i < 9 { "0${i+1}" } else { "${i+1}" }
+            label(cr,26.0,y+25.0,num,if active { TEAL } else { MUTED })?
+            sans(cr,14.0,active)
+            label(cr,58.0,y+25.0,book.chapters[i].name,if active { TEXT } else { MUTED })?
+        }
+        Cairo.restore(cr)
+        if h > 400.0 {
+            sans(cr,12.0,false)
+            label(cr,24.0,h-108.0,"Ctrl + PageUp / PageDown",MUTED)?
+            label(cr,24.0,h-86.0,"章を切り替え",MUTED)?
+        }
+    }
+    if w > 620.0 {
+        sans(cr,13.0,false)
+        let title_x = std.num.max(224.0,l.side+24.0)
+        clipped(cr,title_x-2.0,8.0,w-title_x-240.0,40.0)
+        label(cr,title_x,35.0,book.chapters[book.current].name,MUTED)?
+        Cairo.restore(cr)
+    }
+    sans(cr,13.0,false)
+    label(cr,w-216.0,35.0,"検索   Ctrl F",MUTED)?
+    box(cr,w-122.0,12.0,1.0,32.0,RULE)
+    label(cr,w-102.0,35.0,"開く   Ctrl O",TEXT)?
+    box(cr,0.0,h-38.0,w,38.0,PANEL)
+    box(cr,0.0,h-38.0,w,1.0,RULE)
+    sans(cr,12.0,false)
+    box(cr,20.0,h-22.0,6.0,6.0,if focus { TEAL } else { MUTED })
+    let status = if !book.notice.is_empty() { book.notice.clone() }
+        else if !book.doc.preedit.is_empty() { "変換中" }
+        else { "試作版 ・ 変更はメモリ内のみ" }
+    label(cr,36.0,h-14.0,status,if book.notice.is_empty() { MUTED } else { GOLD })?
+    let row = l.rows[app.layout.row_at(l.rows,l.caret)]
+    let count = std.text.grapheme_count(book.doc.body)
+    let detail = if w >= 650.0 { "${row.paragraph} 行     $count 文字      ${l.font} px      Markdown" } else { "$count 文字" }
+    label(cr,w-22.0-width(cr,detail)?,h-14.0,detail,MUTED)?
+}
+
+priv fn lines(cr: u64, l: app.layout.Layout, doc: app.editor.Editor, focus: bool, h: f64) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+    let lo = app.editor.start(doc)
+    let hi = if doc.preedit.is_empty() { app.editor.end(doc) } else { lo + doc.preedit.len() }
+    let max_row = std.num.min(l.rows.len(),l.first+l.visible)
+    clipped(cr,l.side,l.top,l.width+l.left+50.0,h-l.top-40.0)
+    for idx in l.first..max_row {
+        let r = l.rows[idx]
+        let y = l.top + (idx-l.first).to_f64()*l.step
+        let baseline = y + l.font.to_f64()*1.28
+        if idx == 0 || l.rows[idx-1].paragraph != r.paragraph {
+            sans(cr,12.0,false)
+            let n = "${r.paragraph}"
+            label(cr,l.left-width(cr,n)?-24.0,baseline,n,if l.caret>=r.start && l.caret<=r.end { TEAL } else { 0x82909f })?
+        }
+        if lo < r.end && hi > r.start {
+            let x = app.layout.offset(l,r,lo)
+            let len = app.layout.offset(l,r,hi)-x
+            box(cr,x,y+2.0,len,l.step-3.0,if doc.preedit.is_empty() { 0x314b61 } else { 0x3d3931 })
+            if !doc.preedit.is_empty() { box(cr,x,baseline+4.0,len,1.5,GOLD) }
+        }
+        let heading = l.text[r.start..r.end].starts_with("#")
+        Cairo.font(cr,c"Noto Serif CJK JP",0,if heading { 1 } else { 0 })
+        Cairo.size(cr,l.font.to_f64())
+        let at = r.start
+        let x = l.left
+        while at < r.end {
+            let g = std.text.cluster_in(l.text,at,r.end)
+            if l.text.byte(at) == 9 { x = x + 4.0*l.col }
+            else {
+                let tint = if heading || (!doc.preedit.is_empty() && at>=lo && at<hi) { GOLD } else { TEXT }
+                label(cr,x,baseline,l.text[at..g.end],tint)?
+                x = x + g.width.to_f64()*l.col
+            }
+            at = g.end
+        }
+    }
+    if focus && l.cursor.y >= l.top && l.cursor.y < l.top + l.visible.to_f64()*l.step {
+        box(cr,l.cursor.x,l.cursor.y+4.0,2.0,l.step-7.0,TEAL)
+    }
+    Cairo.restore(cr)
+}
+
+priv fn prompt(cr: u64, book: app.Book, w: f64, mut point: app.layout.Point) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+    let x = std.num.max(14.0,w-540.0)
+    box(cr,x,64.0,w-x-14.0,58.0,RULE)
+    box(cr,x+1.0,65.0,w-x-16.0,56.0,PANEL)
+    sans(cr,14.0,true)
+    label(cr,x+14.0,98.0,if book.mode == .Search { "本文検索" } else { "ファイル" },TEAL)?
+    sans(cr,13.0,false)
+    label(cr,w-74.0,98.0,"Enter",MUTED)?
+    if book.mode == .Open {
+        let begin = (book.choice/4)*4
+        for i in begin..std.num.min(begin+4,book.choices.len()) {
+            let y = 122.0+(i-begin).to_f64()*34.0
+            let active = i == book.choice && book.field.body.is_empty()
+            box(cr,x,y,w-x-14.0,34.0,if active { 0x304449 } else { PANEL })
+            clipped(cr,x+10.0,y,w-x-34.0,34.0)
+            let name = std.path.file_name_in(std.path.host_flavor(),book.choices[i]) ?? book.choices[i].clone()
+            label(cr,x+16.0,y+23.0,name,if active { TEAL } else { TEXT })?
+            Cairo.restore(cr)
+        }
+    }
+    let text = app.layout.display(book.field)
+    let pos = app.layout.caret(book.field)
+    let ahead = width(cr,text[..pos])?
+    let origin = std.num.min(x+96.0,w-100.0-ahead)
+    clipped(cr,x+89.0,71.0,w-x-175.0,40.0)
+    if text.is_empty() {
+        label(cr,x+97.0,98.0,if book.mode == .Search { "検索する文字列" } else { "原稿のパス (.md / .txt)" },MUTED)?
+    } else {
+        label(cr,origin,98.0,text,TEXT)?
+    }
+    point.x = origin + ahead
+    point.y = 80.0
+    box(cr,point.x,80.0,1.5,22.0,TEAL)
+    Cairo.restore(cr)
+}
+
+pub fn draw(b: app.wire.Buffer, w: app.wire.Window, book: app.Book, mut l: app.layout.Layout, ctl: app.Controls) -> app.layout.Point needs { Cairo, std.mem.Arena } fails { app.wire.Protocol, std.Malformed } {
+    let width = w.width.to_f64()
+    let height = w.height.to_f64()
+    let surface = Cairo.surface(b.pixels, 1, b.width.to_i32(), b.height.to_i32(), (b.width*4).to_i32())
+    defer Cairo.drop_surface(surface)
+    let cr = Cairo.create(surface)
+    defer Cairo.destroy(cr)
+    Cairo.scale(cr, b.width.to_f64()/width, b.height.to_f64()/height)
+    app.layout.update(mut l,book.doc,width,height)
+    chrome(cr,l,book,width,height,ctl.focus)?
+    lines(cr,l,book.doc,ctl.focus && !ctl.ime.hidden && book.mode == .Body,height)?
+    if l.rows.len() > l.visible {
+        let unit = (height-128.0)/l.rows.len().to_f64()
+        box(cr,width-8.0,76.0+unit*l.first.to_f64(),3.0,unit*l.visible.to_f64(),MUTED)
+    }
+    let point = l.cursor
+    if book.mode != .Body { prompt(cr,book,width,mut point)? }
+    Cairo.flush(surface)
+    if Cairo.status(cr) != 0 { fail app.wire.Protocol { reason: "Cairo drawing failed" } }
+    point
+}

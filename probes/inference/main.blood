@@ -1,0 +1,87 @@
+namespace inference
+
+@derive(Show)
+struct ProbeError { message: str }
+
+// llama_model_load_from_file calls this static function synchronously with no borrowed state.
+@c_fn("fablespindle_progress")
+fn progress(value: f32, _data: u64) -> bool {
+    if value == 1.0 {
+        provide { std.sys.Host } { std.sys.Stdio.eprintln("load=100%") }
+    }
+    true
+}
+
+fn backend(name: str) -> Device needs { Llama, std.sys.Stdio } fails { ProbeError, std.Malformed } {
+    // Load just one GPU plugin. ggml also needs a CPU backend for host tensors.
+    // GGML checks the CPU feature set before accepting a specialized plugin.
+    let optimized = if std.cpu.has_avx512_vnni() {
+        Llama.load_backend(c"/usr/lib/ggml/libggml-cpu-zen4.so")
+    } else { Option<Registry>.None }
+    let engine = if optimized.is_some() { optimized } else {
+        Llama.load_backend(c"/usr/lib/ggml/libggml-cpu-x64.so")
+    }
+    let .Some(cpu) = engine else {
+        fail ProbeError { message: "CPU バックエンドを読み込めません" }
+    }
+    let reg: Option<Registry> = match name {
+        "cpu" => .Some(cpu),
+        "hip" => Llama.load_backend(c"/usr/lib/ggml/libggml-hip.so"),
+        "vulkan" => Llama.load_backend(c"/usr/lib/ggml/libggml-vulkan.so"),
+        _ => fail ProbeError { message: "cpu / hip / vulkan を指定してください" },
+    }
+    let .Some(selected) = reg else { fail ProbeError { message: "$name を読み込めません" } }
+    if Llama.device_count(selected) == 0 { fail ProbeError { message: "$name にデバイスがありません" } }
+    let dev = Llama.device(selected, 0)
+    if Llama.device_type(dev) != (if name == "cpu" { 0 } else { 1 }) {
+        fail ProbeError { message: "$name のデバイス種別が一致しません" }
+    }
+    std.sys.Stdio.eprintln("backend=${Llama.registry_name(selected).to_str()?} device=${Llama.device_name(dev).to_str()?}")
+    dev
+}
+
+fn check_vram(available: u64, file_size: u64) fails { ProbeError } {
+    // Conservative budget for the tested E2B setup: GGUF plus KV, compute and driver space.
+    let required = file_size + 1024 * 1024 * 1024
+    if available < required {
+        fail ProbeError { message: "GPU メモリー不足。空き ${available} B、試作の必要見積もり ${required} B" }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    provide { Llama, std.mem.Arena } {
+        try { run(std.os.args())?; 0 } catch {
+            ProbeError { message } => { std.sys.Stdio.eprintln(message); 1 },
+            _ => ?,
+        }
+    }
+}
+
+fn run(args: [str]) needs { Llama, std.mem.Arena, std.sys.Stdio, std.sys.Fs } fails { std.Malformed, std.sys.IoError, ProbeError } {
+    if args.len() != 2 { fail ProbeError { message: "inference cpu|hip|vulkan model.gguf" } }
+    let version = Llama.version().to_str()?
+    if version != "1.2.0-dev" { fail ProbeError { message: "未検証の libllama $version" } }
+    let dev = backend(args[0])?
+    Llama.backend_init()
+    defer Llama.backend_free()
+    let file_size = std.sys.Fs.stat(std.sys.Fs.resolve(args[1])?)?.len
+    std.sys.Stdio.eprintln("libllama=$version bytes=$file_size")
+    let gpu = args[0] != "cpu"
+    if gpu {
+        let free: u64 = 0
+        let total: u64 = 0
+        Llama.device_memory(dev, mut free, mut total)
+        std.sys.Stdio.eprintln("free=$free total=$total")
+        check_vram(free, file_size)?
+    }
+    let params = Llama.model_params()
+    params.split_mode = 0 // LLAMA_SPLIT_MODE_NONE
+    params.n_gpu_layers = if gpu { -1 } else { 0 }
+    params.progress_callback = Llama.on_load().raw()
+    let .Some(model) = Llama.load(std.ffi.CStr.from_str(args[1])?, move params) else {
+        fail ProbeError { message: "モデルを読み込めません" }
+    }
+    defer Llama.free_model(model)
+    if !generate(model, { n => n == 8 })? { fail ProbeError { message: "取消地点を確認できません" } }
+    let _ = generate(model, { _ => false })?
+}

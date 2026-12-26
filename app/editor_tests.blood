@@ -1,0 +1,103 @@
+namespace app.editor
+
+test "grapheme deletion and reversed multiline selection round trip" {
+    let e = new("が𠮷\n猫")
+    navigate(mut e, .Right, false)
+    assert e.cursor == "が".len()
+    erase(mut e, true)
+    assert e.body == "𠮷\n猫"
+    erase(mut e, false)
+    assert e.body == "\n猫"
+    undo(mut e)
+    navigate(mut e, .Finish, false)
+    navigate(mut e, .Left, true)
+    navigate(mut e, .Left, true)
+    assert selected(e) == "\n猫"
+    insert(mut e, "野")
+    assert e.body == "𠮷野"
+    undo(mut e)
+    assert selected(e) == "\n猫"
+    assert e.cursor == "𠮷".len()
+    redo(mut e)
+    assert e.body == "𠮷野"
+    undo(mut e)
+    insert(mut e, "！")
+    redo(mut e)
+    assert e.body == "𠮷！"
+}
+
+test "Japanese word and paragraph movement retain the selection anchor" {
+    let e = new("# 第一章\n\n海、空\n山")
+    navigate(mut e, .ParagraphDown, false)
+    navigate(mut e, .WordRight, true)
+    assert selected(e) == "海"
+    navigate(mut e, .End, true)
+    assert selected(e) == "海、空"
+    navigate(mut e, .WordLeft, false)
+    navigate(mut e, .Home, true)
+    assert selected(e) == "海、"
+    navigate(mut e, .ParagraphUp, false)
+    assert e.cursor == 0
+    navigate(mut e, .ParagraphDown, false)
+    navigate(mut e, .ParagraphDown, true)
+    assert selected(e) == "海、空\n"
+}
+
+test "IME preedit can be cancelled or committed once over a selection" {
+    let e = new("初稿")
+    select_all(mut e)
+    compose(mut e, "そうこう", 6)
+    assert e.preedit_cursor == "そう".len()
+    compose(mut e, "草稿", 3)
+    assert e.body == "初稿"
+    cancel(mut e)
+    assert selected(e) == "初稿"
+    compose(mut e, "草稿", 6)
+    commit(mut e, 0, 0, "草稿")
+    assert e.preedit.is_empty()
+    assert e.body == "草稿"
+    undo(mut e)
+    assert selected(e) == "初稿"
+    redo(mut e)
+    assert e.body == "草稿"
+}
+
+test "IME surrounding deletion and reconversion share a single history entry" {
+    let e = new("「朝日」")
+    place(mut e, "「朝".len(), false)
+    let n = "日".len()
+    assert reconvert(mut e, n, n)
+    compose(mut e, "あさひ", 9)
+    assert e.body == "「朝日」"
+    assert selected(e) == "朝日"
+    cancel(mut e)
+    assert e.cursor == "「朝".len()
+    assert e.cursor == e.anchor
+    commit(mut e, n, n, "旭")
+    assert e.body == "「旭」"
+    undo(mut e)
+    assert e.body == "「朝日」"
+    assert e.cursor == "「朝".len()
+    assert reconvert(mut e, n, n)
+    compose(mut e, "旭", n)
+    commit(mut e, 0, 0, "旭")
+    assert e.body == "「旭」"
+    undo(mut e)
+    assert e.body == "「朝日」"
+    commit(mut e, 1, 0, "！")
+    assert e.body == "「朝日」"
+}
+
+test "search selects successive matches and wraps without editing" {
+    let e = new("風と雲\n風")
+    assert find_next(mut e, "風")
+    assert start(e) == 0
+    assert find_next(mut e, "風")
+    assert end(e) == e.body.len()
+    assert !find_next(mut e, "鳥")
+    assert selected(e) == "風"
+    assert find_next(mut e, "風")
+    assert start(e) == 0
+    insert(mut e, "雨")
+    assert e.body == "雨と雲\n風"
+}

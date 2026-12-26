@@ -1,0 +1,50 @@
+name: Linux
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    env:
+      BLOOD_NO_VERDICT_CACHE: "1"
+      BLOOD_TOOLCHAIN_AUTO: "0"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libcairo2-dev libxkbcommon-dev libsystemd-dev
+      - name: Install Blood 0.0.23 and llama.cpp b13368
+        run: |
+          mkdir -p "$RUNNER_TEMP/blood" "$RUNNER_TEMP/llama"
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz |
+            tar -xz -C "$RUNNER_TEMP/blood"
+          curl -fsSL https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-x64.tar.gz |
+            tar -xz --strip-components=1 -C "$RUNNER_TEMP/llama"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+          echo "LIBRARY_PATH=$RUNNER_TEMP/llama" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/llama" >> "$GITHUB_ENV"
+      - name: Check and test without a display, model or GPU
+        run: |
+          blood pkg fetch
+          blood check
+          git diff --exit-code -- package.lock
+          blood --frozen test
+          blood --frozen lint
+      - name: Build Linux binaries
+        run: |
+          blood --frozen build app.main -o "$RUNNER_TEMP/fablespindle"
+          blood --frozen build inference.main -o "$RUNNER_TEMP/inference-probe"
+          blood --frozen build storage.main -o "$RUNNER_TEMP/storage-probe"
+      - name: Recover a synthetic manuscript after SIGKILL
+        run: |
+          db=$(mktemp -d)/work.db
+          status=0
+          "$RUNNER_TEMP/storage-probe" crash-write "$db" || status=$?
+          test "$status" -eq 137
+          "$RUNNER_TEMP/storage-probe" recover "$db"

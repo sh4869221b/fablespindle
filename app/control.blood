@@ -1,0 +1,138 @@
+namespace app
+
+pub struct Controls {
+    pub keyboard: u64 = 0
+    pub focus: bool = false
+    pub pointer: app.layout.Point = app.layout.Point { x: 0.0, y: 0.0 }
+    pub drag: bool = false
+    pub fullscreen: bool = false
+    pub ime: app.ime.Input = app.ime.Input {}
+}
+
+priv fn edit(mut e: app.editor.Editor, key: u32, ch: u32, ctrl: bool, shift: bool) {
+    if ctrl {
+        match key {
+            97 | 65 => app.editor.select_all(mut e),
+            122 | 90 => if shift { app.editor.redo(mut e) } else { app.editor.undo(mut e) },
+            121 | 89 => app.editor.redo(mut e),
+            65360 => app.editor.navigate(mut e,.Start,shift),
+            65367 => app.editor.navigate(mut e,.Finish,shift),
+            65361 => app.editor.navigate(mut e,.WordLeft,shift),
+            65363 => app.editor.navigate(mut e,.WordRight,shift),
+            65362 => app.editor.navigate(mut e,.ParagraphUp,shift),
+            65364 => app.editor.navigate(mut e,.ParagraphDown,shift),
+            _ => {}
+        }
+        return
+    }
+    match key {
+        65361 => app.editor.navigate(mut e,.Left,shift),
+        65363 => app.editor.navigate(mut e,.Right,shift),
+        65360 => app.editor.navigate(mut e,.Home,shift),
+        65367 => app.editor.navigate(mut e,.End,shift),
+        65288 => app.editor.erase(mut e,true),
+        65535 => app.editor.erase(mut e,false),
+        65293 | 65421 => app.editor.insert(mut e,"\n"),
+        65289 => app.editor.insert(mut e,"\t"),
+        _ => if ch >= 32 && ch != 127 { app.editor.insert(mut e, std.text.from_scalar(ch)) }
+    }
+}
+
+priv fn change(mut b: Book, mut l: app.layout.Layout, to: u64) needs { std.sys.Fs } {
+    switch(mut b,to)
+    l.first = 0
+    l.reveal = true
+}
+
+pub fn keypress(mut b: Book, mut l: app.layout.Layout, state: u64, code: u32) -> bool needs { app.keys.Xkb, std.sys.Fs } {
+    let key = app.keys.Xkb.symbol(state, code)
+    let ch = app.keys.Xkb.unicode(state, code)
+    let ctrl = app.keys.Xkb.active(state, c"Control", 8) > 0
+    let shift = app.keys.Xkb.active(state, c"Shift", 8) > 0
+    if key == 65505 || key == 65506 || key == 65507 || key == 65508 { return true }
+    if ctrl && key == 113 { return false }
+    l.reveal = true
+    b.notice = ""
+    if key == 65307 {
+        field(mut b,.Body)
+    } else if ctrl && key == 102 {
+        field(mut b,.Search)
+    } else if ctrl && key == 111 {
+        field(mut b,.Open)
+    } else if ctrl && (key == 43 || key == 61 || key == 45 || key == 48) {
+        if key == 48 { l.font = 20 }
+        else if key == 45 { l.font = std.num.max(14u32,l.font-2) }
+        else { l.font = std.num.min(40u32,l.font+2) }
+    } else if ctrl && (key == 65365 || key == 65366) {
+        let n = b.chapters.len()
+        let to = if key == 65365 { (b.current+n-1)%n } else { (b.current+1)%n }
+        change(mut b,mut l,to)
+    } else if b.mode != .Body {
+        if b.mode == .Open && !b.choices.is_empty() && (key == 65362 || key == 65364) {
+            let count = b.choices.len()
+            b.choice = if key == 65362 { (b.choice + count - 1)%count } else { (b.choice + 1)%count }
+            b.field = app.editor.new("")
+        } else if key == 65293 || key == 65421 { submit(mut b) }
+        else { edit(mut b.field,key,ch,ctrl,shift) }
+    } else if key == 65472 {
+        if !app.editor.find_next(mut b.doc,b.field.body) { b.notice = "見つかりません" }
+    } else if !ctrl && (key == 65362 || key == 65364) && !l.rows.is_empty() {
+        let pos = app.layout.vertical(l, b.doc.cursor, key == 65362)
+        app.editor.place(mut b.doc,pos,shift)
+    } else if key == 65365 || key == 65366 {
+        let delta = l.visible.to_i64()
+        app.layout.scroll(mut l, if key == 65365 { -delta } else { delta })
+    } else {
+        edit(mut b.doc,key,ch,ctrl,shift)
+    }
+    true
+}
+
+priv fn coords(e: app.wire.Event, offset: u64) -> app.layout.Point {
+    app.layout.Point {
+        x: app.wire.signed(app.wire.arg(e,offset)).to_f64()/256.0,
+        y: app.wire.signed(app.wire.arg(e,offset+1)).to_f64()/256.0
+    }
+}
+
+pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event) -> bool needs { app.wire.IO, std.sys.Fs } fails { std.os.Errno, app.wire.Protocol } {
+    if e.opcode == 0 {
+        ctl.pointer = coords(e,2)
+        app.wire.request(c,w.cursor,1,[app.wire.arg(e,0),9])?
+    } else if e.opcode == 1 { ctl.drag = false }
+    else if e.opcode == 2 {
+        ctl.pointer = coords(e,1)
+        if ctl.drag && !l.rows.is_empty() {
+            app.editor.place(mut b.doc,app.layout.hit(l,ctl.pointer.x,ctl.pointer.y),true)
+            return true
+        }
+    } else if e.opcode == 3 && app.wire.arg(e,2) == 272 {
+        ctl.drag = false
+        if app.wire.arg(e,3) == 0 { return false }
+        let pt = ctl.pointer
+        if pt.y < 58.0 {
+            if pt.x > w.width.to_f64()-122.0 { field(mut b,.Open) }
+            else if pt.x > w.width.to_f64()-230.0 { field(mut b,.Search) }
+        } else if b.mode == .Open && pt.x >= std.num.max(14.0,w.width.to_f64()-540.0) && pt.y >= 122.0 && pt.y < 260.0 {
+            let selected = (b.choice/4)*4 + ((pt.y-122.0)/34.0).to_u64()
+            if selected < b.choices.len() {
+                b.choice = selected
+                b.field = app.editor.new("")
+                submit(mut b)
+                l.reveal = true
+            }
+        } else if pt.x < l.side && pt.y >= 112.0 {
+            change(mut b,mut l,((pt.y-112.0)/46.0).to_u64())
+        } else if !l.rows.is_empty() && pt.x >= l.side && pt.y >= l.top && pt.y < w.height.to_f64()-38.0 {
+            field(mut b,.Body)
+            app.editor.place(mut b.doc,app.layout.hit(l,pt.x,pt.y),false)
+            ctl.drag = true
+        }
+        return true
+    } else if e.opcode == 4 && app.wire.arg(e,1) == 0 {
+        let delta = app.wire.signed(app.wire.arg(e,2))
+        if delta != 0 { app.layout.scroll(mut l, if delta < 0 { -3i64 } else { 3i64 }) }
+        return true
+    }
+    false
+}

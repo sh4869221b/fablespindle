@@ -1,0 +1,189 @@
+namespace app.wire
+
+// Linux 64-bit sendmsg/recvmsg. Wayland passes descriptors in order, independently
+// of where the corresponding message happens to split in the byte stream.
+@repr(C) @derive(Copy)
+priv struct Msg {
+    name: u64 = 0, name_len: u32 = 0,
+    iov: u64, count: u64 = 1,
+    control: u64, control_len: u64,
+    flags: i32 = 0
+}
+
+pub extern service Unix {
+    fn alloc(size: u64) -> u64 = "malloc"
+    fn free(ptr: u64) = "free"
+    fn copy_to(dst: u64, @ptr src: [u8], len: u64) -> u64 = "memcpy"
+    fn copy_from(@ptr mut dst: [u8], src: u64, len: u64) -> u64 = "memcpy"
+    fn send(fd: i32, @ptr src: [u8], len: u64, flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn sendmsg(fd: i32, msg: Msg, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg"
+    fn recvmsg(fd: i32, mut msg: Msg, flags: i32) -> i64 fails { std.os.Errno } = "recvmsg"
+    fn close(fd: i32) -> i32 = "close"
+    fn memfd(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
+    fn truncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate"
+    fn map(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
+    fn unmap(addr: u64, len: u64) -> i32 = "munmap"
+}
+
+pub bundle IO = { Unix, std.Unsafe }
+pub struct Protocol { pub reason: str }
+pub struct Connection {
+    socket: i32, scratch: u64,
+    queued: std.bytes.Bytes, pos: u64 = 0,
+    descriptors: Vec<i32> = [], next_id: u32 = 4, available: Vec<u32> = []
+}
+
+priv const CAP: u64 = 65536
+priv const CONTROL: u64 = 1040
+
+pub fn open(fd: i32) -> Connection needs { Unix } fails { Protocol } {
+    let scratch = Unix.alloc(16 + CONTROL + CAP)
+    if scratch == 0 { fail Protocol { reason: "Wayland buffer allocation" } }
+    Connection { socket: fd, scratch, queued: std.bytes.Bytes.new() }
+}
+
+pub fn close(c: Connection) needs { Unix } {
+    for fd in c.descriptors { let _ = Unix.close(fd) }
+    Unix.free(c.scratch)
+}
+
+priv fn message(c: Connection, size: u64, ancillary: u64) -> Msg needs { std.Unsafe } {
+    let io = std.ffi.MutPtr.from_raw<u64>(c.scratch)
+    io.write(c.scratch + 16 + CONTROL)
+    io.write_at(1, size)
+    Msg { iov: c.scratch, control: c.scratch + 16, control_len: ancillary }
+}
+
+pub fn send_fd(c: Connection, id: u32, opcode: u32, move body: std.bytes.Bytes, fd: i32) needs { IO } fails { std.os.Errno, Protocol } {
+    let len = body.len() + 8
+    if len >= CAP { fail Protocol { reason: "Wayland request too large" } }
+    let packet = std.bytes.Bytes.with_capacity(len)
+    packet.push_u32_le(id)
+    packet.push_u32_le((len.to_u32() << 16) | opcode)
+    packet.push_bytes(body.view_of())
+    let n = 0u64
+    if fd >= 0 {
+        let msg = message(c, len, 24)
+        let control = std.ffi.MutPtr.from_raw<u32>(msg.control)
+        control.write(20)
+        control.write_at(1, 0)
+        control.write_at(2, 1) // SOL_SOCKET
+        control.write_at(3, 1) // SCM_RIGHTS
+        control.write_at(4, fd.to_u32())
+        let _ = Unix.copy_to(c.scratch + 16 + CONTROL, packet.view_of(), len)
+        n = Unix.sendmsg(c.socket, msg, 0x4000)?.to_u64()
+    }
+    loop {
+        if n == len { break }
+        let sent = Unix.send(c.socket, packet.view_range(n, len), len - n, 0x4000)?
+        if sent == 0 { fail Protocol { reason: "Wayland disconnected" } }
+        n = n + sent.to_u64()
+    }
+}
+
+pub fn words(args: [u32]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for val in args { b.push_u32_le(val) }
+    b
+}
+
+pub fn string(mut b: std.bytes.Bytes, text: str) {
+    b.push_u32_le((text.len() + 1).to_u32())
+    b.push_str(text)
+    b.push_byte(0)
+    loop {
+        if b.len() % 4 == 0 { break }
+        b.push_byte(0)
+    }
+}
+
+pub fn request(c: Connection, id: u32, op: u32, args: [u32]) needs { IO } fails { std.os.Errno, Protocol } {
+    send_fd(c, id, op, words(args), -1)?
+}
+
+pub struct Event {
+    pub id: u32, pub opcode: u32, pub data: Vec<u8>
+}
+
+pub fn arg(e: Event, index: u64) -> u32 {
+    std.bytes.load_u32_le(e.data, index * 4)
+}
+
+pub fn text(e: Event, index: u64) -> str fails { std.Malformed, Protocol } {
+    let n = arg(e, index).to_u64()
+    if n == 0 { return "" }
+    let start = (index + 1) * 4
+    if start + n > e.data.len() || e.data[start + n - 1] != 0 { fail Protocol { reason: "Invalid Wayland string" } }
+    std.text.from_utf8_slice(e.data.view_of()[start..start+n-1])?
+}
+
+pub fn take_fd(mut c: Connection) -> i32 fails { Protocol } {
+    if c.descriptors.is_empty() { fail Protocol { reason: "Missing Wayland descriptor" } }
+    let fd = c.descriptors[0]
+    c.descriptors = c.descriptors.slice(1, c.descriptors.len())
+    fd
+}
+
+priv fn receive(mut c: Connection) needs { IO } fails { std.os.Errno, Protocol } {
+    let msg = message(c, CAP, CONTROL)
+    let n = Unix.recvmsg(c.socket, mut msg, 0x40000000)?.to_u64()
+    if n == 0 { fail Protocol { reason: "Wayland disconnected" } }
+    if (msg.flags & 8) != 0 { fail Protocol { reason: "Truncated Wayland descriptors" } }
+    if msg.control_len >= 16 {
+        let ptr = std.ffi.Ptr.from_raw<u32>(msg.control)
+        if ptr.read_at(2) == 1 && ptr.read_at(3) == 1 {
+            for i in 4u64..ptr.read().to_u64()/4 { c.descriptors.push(ptr.read_at(i).to_i32()) }
+        }
+    }
+    let buf = Vec.filled<u8>(n, 0)
+    let _ = Unix.copy_from(mut buf, c.scratch + 16 + CONTROL, n)
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(c.queued.view_range(c.pos, c.queued.len()))
+    rest.push_bytes(buf)
+    c.queued = rest
+    c.pos = 0
+}
+
+pub fn next(mut c: Connection) -> Event needs { IO } fails { std.os.Errno, Protocol } {
+    loop {
+        if c.queued.len() - c.pos >= 8 {
+            let head = std.bytes.load_u32_le(c.queued.view_of(), c.pos + 4)
+            let size = (head >> 16).to_u64()
+            if size < 8 || size % 4 != 0 { fail Protocol { reason: "Invalid Wayland header" } }
+            if size <= c.queued.len() - c.pos {
+                let id = std.bytes.load_u32_le(c.queued.view_of(), c.pos)
+                let data = Vec.new<u8>()
+                for b in c.queued.view_range(c.pos + 8, c.pos + size) { data.push(b) }
+                c.pos = c.pos + size
+                return Event { id, opcode: head & 65535, data }
+            }
+        }
+        receive(mut c)?
+    }
+}
+
+priv fn allocate(mut c: Connection) -> u32 {
+    if !c.available.is_empty() { return c.available.pop() ?? 0 }
+    let id = c.next_id
+    c.next_id = id + 1
+    id
+}
+
+pub fn display_event(mut c: Connection, e: Event) fails { Protocol, std.Malformed } {
+    if e.opcode == 1 {
+        c.available.push(arg(e, 0))
+    } else {
+        let reason = text(e, 2)?
+        fail Protocol { reason: "Wayland object ${arg(e,0)}: $reason" }
+    }
+}
+
+pub fn label(c: Connection, id: u32, op: u32, value: str) needs { IO } fails { std.os.Errno, Protocol } {
+    let body = std.bytes.Bytes.new()
+    string(mut body, value)
+    send_fd(c, id, op, move body, -1)?
+}
+
+pub fn signed(val: u32) -> i32 {
+    if val <= 2147483647 { val.to_i32() } else { (val.to_i64() - 4294967296i64).to_i32() }
+}

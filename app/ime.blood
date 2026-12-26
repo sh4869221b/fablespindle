@@ -1,0 +1,173 @@
+namespace app.ime
+
+pub struct Input {
+    pub active: bool = false
+    pub serial: u32 = 0
+    pub pending: Pending = Pending {}
+    pub notify: bool = false
+    pub external: bool = false
+    pub hidden: bool = false
+    pub just_deleted: bool = false
+    pub awaiting_done: bool = false
+}
+
+pub struct Pending {
+    pub commit: Option<str> = .None
+    pub preedit: str = ""
+    pub cursor: u32 = 0
+    pub before: u64 = 0
+    pub after: u64 = 0
+}
+
+priv fn position(p: Pending) -> u64 {
+    std.num.min(p.preedit.len(), p.cursor.to_u64())
+}
+
+priv fn apply(mut input: Input, mut doc: app.editor.Editor, p: Pending) {
+    let deleting = p.before > 0 || p.after > 0
+    let replacing = p.commit is .Some(value) && !value.is_empty()
+    if input.just_deleted && !deleting && (!p.preedit.is_empty() || replacing) {
+        app.editor.resume_conversion(mut doc)
+    }
+    input.just_deleted = false
+    if p.commit is .Some(text) && !text.is_empty() {
+        app.editor.commit(mut doc, p.before, p.after, text)
+    } else if deleting {
+        if p.preedit.is_empty() {
+            let old = doc.body.len()
+            app.editor.commit(mut doc,p.before,p.after,"")
+            input.just_deleted = doc.body.len() < old
+        } else if !app.editor.reconvert(mut doc, p.before, p.after) { return }
+    }
+    app.editor.compose(mut doc, p.preedit, position(p))
+}
+
+// Fcitx can echo the same preedit after a cursor rectangle update. Only send
+// new state in response to an actual change or a matching delayed acknowledgement.
+priv fn done(mut input: Input, mut doc: app.editor.Editor, serial: u32) -> bool {
+    let p = std.mem.replace(mut input.pending, Pending {})
+    if !input.active { return false }
+    let hidden = !p.preedit.is_empty() && p.cursor == std.u32.MAX
+    let changed = (p.commit is .Some(text) && !text.is_empty()) ||
+        p.before > 0 || p.after > 0 || p.preedit != doc.preedit ||
+        position(p) != doc.preedit_cursor || hidden != input.hidden
+    if changed {
+        apply(mut input,mut doc,p)
+        input.hidden = hidden
+        input.awaiting_done = serial != input.serial
+        input.notify = !input.awaiting_done
+    } else if input.awaiting_done && serial == input.serial {
+        input.notify = true
+        input.awaiting_done = false
+        return true
+    }
+    changed
+}
+
+pub fn event(c: app.wire.Connection, mut input: Input, mut doc: app.editor.Editor, e: app.wire.Event) -> bool needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno, std.Malformed } {
+    match e.opcode {
+        0 => {
+            input.active = true
+            input.notify = true
+            app.wire.request(c,e.id,1,[])? // enable
+            app.wire.request(c,e.id,5,[0x200,0])? // multiline, normal text
+            return true
+        },
+        1 => {
+            input.active = false
+            input.awaiting_done = false
+            input.just_deleted = false
+            input.pending = Pending {}
+            input.hidden = false
+            app.editor.cancel(mut doc)
+            return true
+        },
+        2 => {
+            input.pending.preedit = app.wire.text(e,0)?
+            input.pending.cursor = app.wire.arg(e,e.data.len()/4-2)
+        },
+        3 => { input.pending.commit = .Some(app.wire.text(e,0)?) },
+        4 => {
+            input.pending.before = app.wire.arg(e,0).to_u64()
+            input.pending.after = app.wire.arg(e,1).to_u64()
+        },
+        5 => return done(mut input,mut doc,app.wire.arg(e,0)),
+        _ => {}
+    }
+    false
+}
+
+// v3 limits the surrounding UTF-8 text to 4000 bytes including the selection.
+priv fn surrounding(doc: app.editor.Editor) -> (u64,u64) {
+    let lo = app.editor.start(doc)
+    let hi = app.editor.end(doc)
+    if hi-lo > 4000 { return (lo,lo) }
+    let room = (4000-(hi-lo))/2
+    let start = if lo <= room { 0 } else { doc.body.floor_char_boundary(lo-room) }
+    let end = doc.body.floor_char_boundary(std.num.min(start+4000,doc.body.len()))
+    if end < hi { (lo,hi) } else { (start,end) }
+}
+
+pub fn update(c: app.wire.Connection, id: u32, mut input: Input, doc: app.editor.Editor, x: u32, y: u32, height: u32) needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno } {
+    if !input.active || !input.notify { return }
+    let (lo,hi) = surrounding(doc)
+    let bytes = std.bytes.Bytes.new()
+    app.wire.string(mut bytes,doc.body[lo..hi])
+    bytes.push_u32_le((std.num.min(doc.cursor,hi)-lo).to_u32())
+    bytes.push_u32_le((std.num.min(doc.anchor,hi)-lo).to_u32())
+    app.wire.send_fd(c,id,3,move bytes,-1)?
+    if input.external { app.wire.request(c,id,4,[1])? }
+    app.wire.request(c,id,6,[x,y,2,height])?
+    app.wire.request(c,id,7,[])?
+    input.serial = input.serial+1
+    input.notify = false
+    input.external = false
+}
+
+test "v3 deletes and commits once, without sending preedit in the surrounding document" {
+    let s = ""
+    for _ in 0..1600 { s.push("灯台") }
+    let e = app.editor.new(s)
+    app.editor.place(mut e, 4500, false)
+    let (start,end) = surrounding(e)
+    assert start < e.cursor && end > e.cursor && end-start <= 4000
+    assert s.is_char_boundary(start) && s.is_char_boundary(end)
+    let input = Input {}
+    apply(mut input, mut e, Pending { preedit: "とうだい", cursor: 9, before: 6 })
+    assert e.body == s
+    apply(mut input, mut e, Pending { commit: .Some("東大") })
+    assert e.body[4494..4500] == "東大"
+    app.editor.undo(mut e)
+    assert e.body == s
+}
+
+test "Mozc reconversion across separate done events is a single undoable replacement" {
+    let doc = app.editor.new("日本語")
+    let input = Input {}
+    app.editor.navigate(mut doc,.Finish,false)
+    apply(mut input,mut doc,Pending { before: 9 })
+    apply(mut input,mut doc,Pending { preedit: "にほんご" })
+    assert doc.body == "日本語"
+    apply(mut input,mut doc,Pending { commit: .Some("ニホンゴ") })
+    assert doc.body == "ニホンゴ"
+    app.editor.undo(mut doc)
+    assert doc.body == "日本語"
+    app.editor.redo(mut doc)
+    assert doc.body == "ニホンゴ"
+}
+
+test "preedit echo stops after matching done without losing a delayed update" {
+    let input = Input { active: true, serial: 2 }
+    let doc = app.editor.new("")
+    input.pending = Pending { preedit: "に", cursor: 3 }
+    assert done(mut input,mut doc,1)
+    assert !input.notify
+    input.pending = Pending { preedit: "に", cursor: 3 }
+    assert done(mut input,mut doc,2)
+    assert input.notify
+    input.notify = false
+    input.pending = Pending { preedit: "に", cursor: 3 }
+    assert !done(mut input,mut doc,2)
+    assert !input.notify
+    assert doc.body.is_empty()
+}

@@ -1,0 +1,11 @@
+Package {
+    name: "app"
+    entry: "app.main"
+    ffi: Ffi {
+        symbols: [
+            "malloc", "free", "memcpy", "recvmsg", "sendmsg", "send", "close", "pipe2", "poll", "sd_bus_*", "strcmp",
+            "memfd_create", "ftruncate", "mmap", "munmap", "cairo_*", "xkb_*"
+        ]
+        linux: Link { libs: ["cairo", "xkbcommon", "systemd"] }
+    }
+}
