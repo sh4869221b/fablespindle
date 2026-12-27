@@ -213,23 +213,27 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
             if tick(mut b,mut l,models,disk) { w.dirty = true }
         }
         if b.work.quitting && b.work.pending == 0 && b.work.generation.current.is_none() && b.work.workers.is_empty() { break }
+        if changed { w.dirty = true }
+        let drawing = w.configured && w.dirty && w.frame == 0
+        if drawing && b.work.enabled { arrange(mut b,w) }
+        let editable = text_target(b)
+        // A layout change can hide the editor without a keyboard focus event.
+        let refocus = b.focus_changed || (ctl.ime.entered && ctl.ime.active != editable)
         // A pipe may deliver the paste several input events after Ctrl+V.
-        if b.focus_changed || (focused && !ctl.focus) || selection(b) != range {
+        if refocus || !editable || (focused && !ctl.focus) || selection(b) != range {
             app.wire.cancel_paste(mut board)
         }
-        if b.focus_changed {
+        if refocus {
             app.keys.stop(mut ctl.repeat)
-            app.ime.refocus(c,w.input,mut ctl.ime,text_target(b))?
+            app.ime.refocus(c,w.input,mut ctl.ime,editable)?
         }
         if changed {
             ctl.ime.notify = true
             ctl.ime.external = true
             ctl.ime.just_deleted = false
             ctl.ime.hidden = false
-            w.dirty = true
         }
-        if w.configured && w.dirty && w.frame == 0 {
-            if b.work.enabled { arrange(mut b,w) }
+        if drawing {
             accessible(mut a11y,ctl.focus,b)
             provide { std.mem.Arena } { redraw(mut c,mut w,mut ctl,b,mut l)? }
         }

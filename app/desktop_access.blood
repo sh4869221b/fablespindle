@@ -21,7 +21,7 @@ priv fn accessible(mut conn: app.a11y.Connection, focus: bool, b: Book) needs { 
         } else if widget.role == .Paper {
             app.a11y.process(mut conn,focus,b.doc.cursor,b.doc.body)
         } else { app.a11y.control(mut conn,focus,role,widget.name,0,widget.value) }
-    } else if manuscript(b) {
+    } else if manuscript(b) && text_target(b) {
         app.a11y.process(mut conn,focus,b.doc.cursor,b.doc.body)
     } else {
         app.a11y.control(mut conn,focus,app.a11y.ROLE_SPLIT_PANE,page_name(b.work.nav.page),0,"")

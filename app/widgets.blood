@@ -69,6 +69,10 @@ pub fn reset(mut f: Frame) {
 @derive(Copy)
 pub struct Display { pub light: bool, pub modal: bool }
 
+pub fn inspector_only(f:Frame) -> bool {
+    f.width < 900.0 && f.narrow_right
+}
+
 pub fn begin(mut f: Frame, width: f64, height: f64, display: Display) {
     f.items.clear()
     f.width = width
@@ -79,7 +83,7 @@ pub fn begin(mut f: Frame, width: f64, height: f64, display: Display) {
         else if f.narrow_left && !f.narrow_right { std.num.min(198.0,width) } else { 0.0 }
     let right = if width >= 900.0 { std.num.clamp(f.inspector,230.0,width-left-380.0) }
         else if f.narrow_right { std.num.min(320.0,width) } else { 0.0 }
-    let mid = if width < 900.0 && right > 0.0 { 0.0 } else { width-left-right }
+    let mid = if inspector_only(f) { 0.0 } else { width-left-right }
     let h = std.num.max(0.0,height-108.0)
     f.panes[0].clip = rect(0.0,0.0,width,height)
     f.panes[1].clip = rect(0.0,64.0,left,h)

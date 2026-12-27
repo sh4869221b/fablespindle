@@ -118,7 +118,7 @@ pub fn text_target(b: Book) -> bool {
         let f = b.work.frame
         return !app.ui.selectable(f,f.focus) || f.items[f.focus].action == "edit"
     }
-    if !manuscript(b) { return false }
+    if !manuscript(b) || app.ui.inspector_only(b.work.frame) { return false }
     let f = b.work.frame
     f.focus >= f.items.len() || f.items[f.focus].role == .Paper
 }

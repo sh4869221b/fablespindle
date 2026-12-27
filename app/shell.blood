@@ -217,6 +217,14 @@ priv fn arrange(mut b: Book, w: app.wire.Window) {
     if f.modal { overlay(mut f,b) }
     translate(mut f,b.work.settings)
     app.ui.finish(mut f)
+    if !f.modal && page == .Manuscript && app.ui.inspector_only(f) && f.focus == std.u64.MAX {
+        for i in 0..f.items.len() {
+            if f.items[i].area == .Right && app.ui.selectable(f,i) {
+                app.ui.focus(mut f,i)
+                break
+            }
+        }
+    }
     b.work.frame = move f
 }
 
