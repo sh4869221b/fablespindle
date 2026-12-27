@@ -49,9 +49,19 @@ priv fn write_work(mut s: AppState, disk: app.disk.Bus, backup: bool) {
 priv fn editor_for(mut b: Book, mut l: app.layout.Layout, n: u64) {
     b.work.nav.chapter = n
     b.work.project.current = n
-    b.doc = if n < b.work.project.chapters.len() { app.editor.new(b.work.project.chapters[n].body) }
-        else { app.editor.new("") }
-    if n < b.work.project.chapters.len() { app.editor.load_marks(mut b.doc,b.work.project.chapters[n].marks) }
+    if n < b.work.project.chapters.len() {
+        let chapter = b.work.project.chapters[n]
+        if b.editor_project != b.work.project.id || b.editor_chapter != chapter.id || b.doc.body != chapter.body {
+            b.doc = app.editor.new(chapter.body)
+        } else { app.editor.cancel(mut b.doc) }
+        b.editor_project = b.work.project.id.clone()
+        b.editor_chapter = chapter.id.clone()
+        app.editor.load_marks(mut b.doc,chapter.marks)
+    } else {
+        b.doc = app.editor.new("")
+        b.editor_project.clear()
+        b.editor_chapter.clear()
+    }
     b.work.chapter_counts = chapter_counts(b.doc.body)
     b.focus_changed = true
     l.first = 0
@@ -61,6 +71,8 @@ priv fn editor_for(mut b: Book, mut l: app.layout.Layout, n: u64) {
 }
 
 priv fn opened(mut b: Book, mut l: app.layout.Layout, move project: studio.Project) {
+    b.editor_project.clear()
+    b.editor_chapter.clear()
     b.work.project = move project
     map_reset(mut b.work)
     b.work.chronology = ChronologyState {}

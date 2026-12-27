@@ -1,0 +1,154 @@
+namespace app
+
+test "replacement uses the selected match and same chapter navigation preserves undo and redo" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let p = studio.Project {id:"p",title:"港",chapters:[
+            studio.Chapter {id:"c",title:"第一章",body:"海と海。"},
+            studio.Chapter {id:"d",title:"第二章",body:"山と海。"}
+        ]}
+        opened(mut b,mut l,p.clone())
+        go(mut b,.Manuscript)
+        app.editor.place(mut b.doc,0,false)
+        app.editor.place(mut b.doc,3,true)
+        assert chapter_action(mut b,mut l,Action {id:"replace"})?
+        assert chapter_action(mut b,mut l,Action {id:"apply"})?
+        assert b.doc.anchor == 0 && b.doc.cursor == 3
+        b.field = app.editor.new("山")
+        assert chapter_action(mut b,mut l,Action {id:"apply"})?
+        assert b.doc.body == "山と海。"
+        go(mut b,.Outline)
+        assert outline_action(mut b,mut l,Action {id:"outline_manuscript",index:0})?
+        assert chapter_action(mut b,mut l,Action {id:"undo"})?
+        assert b.doc.body == "海と海。"
+        assert chapter_action(mut b,mut l,Action {id:"redo"})?
+        assert b.doc.body == "山と海。"
+        b.work.search_jump = .Some(studio.Hit {project_id:"p",kind:"Manuscript",target_id:"c",label:"本文",detail:"海",query:"海"})
+        search_after_open(mut b,mut l)
+        assert app.editor.selected(b.doc) == "海"
+        assert chapter_action(mut b,mut l,Action {id:"undo"})?
+        assert b.doc.body == "海と海。"
+        assert chapter_action(mut b,mut l,Action {id:"repeat_search"})?
+        assert b.doc.anchor == 6 && app.editor.selected(b.doc) == "海"
+        assert chapter_action(mut b,mut l,Action {id:"replace"})?
+        b.field = app.editor.new("と")
+        assert chapter_action(mut b,mut l,Action {id:"apply"})?
+        assert b.doc.anchor == 3 && app.editor.selected(b.doc) == "と"
+        dismiss(mut b)
+        app.editor.place(mut b.doc,0,false)
+        assert chapter_action(mut b,mut l,Action {id:"search"})?
+        b.field = app.editor.new("海")
+        assert chapter_action(mut b,mut l,Action {id:"apply"})?
+        assert b.doc.anchor == 0 && app.editor.selected(b.doc) == "海"
+        app.editor.place(mut b.doc,0,false)
+        app.editor.insert(mut b.doc,"空と")
+        edited_chapter(mut b)
+        b.work.project.facts.push(studio.Fact {category:"State",name:"海",key:"所在",value:"港",chapter_id:"c",start:6,end:9,
+            evidence:"海",run_id:"run",model:"fake",created:0})
+        assert search_action(mut b,mut l,disk,Action {id:"planning-evidence"})?
+        assert app.editor.selected(b.doc) == "海"
+        assert chapter_action(mut b,mut l,Action {id:"undo"})?
+        assert b.doc.body == "海と海。"
+        app.editor.place(mut b.doc,0,false)
+        app.editor.place(mut b.doc,3,true)
+        app.editor.insert(mut b.doc,"山")
+        edited_chapter(mut b)
+        editor_for(mut b,mut l,1)
+        app.editor.undo(mut b.doc)
+        assert b.doc.body == "山と海。"
+        editor_for(mut b,mut l,0)
+        app.editor.insert(mut b.doc,"空")
+        edited_chapter(mut b)
+        let same = b.work.project.clone()
+        opened(mut b,mut l,move same)
+        app.editor.undo(mut b.doc)
+        assert b.doc.body == "空山と海。"
+        app.editor.insert(mut b.doc,"霧")
+        edited_chapter(mut b)
+        let other = b.work.project.clone()
+        other.id = "other"
+        opened(mut b,mut l,move other)
+        app.editor.undo(mut b.doc)
+        assert b.doc.body == "霧空山と海。"
+    }
+}
+
+test "automatic snapshots preserve chapter status and substantial adopted rewrites" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-protect-edit")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let db = store.open(root)?
+        let p = studio.Project {id:store.new_id()?,title:"港",chapters:[studio.Chapter {id:"c",title:"第一章",body:"海と海。",
+            status:"Draft",outline:[studio.Field {key:"目的",value:"灯を探す"}]}]}
+        store.save(db,p)?
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        opened(mut b,mut l,p.clone())
+        b.work.directory = store.project_dir(db,p.id)?
+        scope {
+            let files = fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            go(mut b,.Outline)
+            action(mut b,mut l,models,disk,Action {id:"outline_status",index:4})?
+            assert b.work.opening && b.work.project.chapters[0].status == "Draft"
+            pump(mut b,mut l,models,disk)?
+            assert b.work.project.chapters[0].status == "Review"
+            let snapshots = store.snapshots(db,p.id)?
+            assert snapshots.len() == 1 && store.restore(db,snapshots[0])?.chapters[0].status == "Draft"
+            go(mut b,.Manuscript)
+            action(mut b,mut l,models,disk,Action {id:"chapter_status"})?
+            action(mut b,mut l,models,disk,Action {id:"set_status",index:5})?
+            assert b.work.opening && b.work.project.chapters[0].status == "Review"
+            pump(mut b,mut l,models,disk)?
+            assert b.work.project.chapters[0].status == "Completed"
+            let snapshots = store.snapshots(db,p.id)?
+            assert snapshots.len() == 2
+            let restored = false
+            for path in snapshots {
+                if store.restore(db,path)?.chapters[0].status == "Review" { restored = true }
+            }
+            assert restored
+            let large = "波が打ち寄せた。".repeat(100)
+            let candidate = Run {record:studio.Generation {id:store.new_id()?,project_id:p.id.clone(),chapter_id:"c",operation:"推敲",status:"確認中",output:large.clone()},
+                source:"海",start:0,end:3,rewrite:true,extension:true,revisions:[Revision {start:0,end:3,replacement:large.clone()}]}
+            b.work.generation.review = .Some(candidate.clone())
+            action(mut b,mut l,models,disk,Action {id:"reject"})?
+            assert b.doc.body == "海と海。" && !b.work.opening
+            let small = candidate.clone()
+            small.record.id = store.new_id()?
+            small.revisions = [Revision {start:0,end:0,replacement:large.clone(),selected:false},Revision {start:0,end:3,replacement:"山"}]
+            b.work.generation.review = .Some(move small)
+            action(mut b,mut l,models,disk,Action {id:"accept-selected"})?
+            assert b.doc.body == "山と海。" && !b.work.opening
+            idle_disk(mut b,mut l,disk)?
+            assert store.snapshots(db,p.id)?.len() == 2
+            candidate.record.id = store.new_id()?
+            candidate.source = "山"
+            b.work.generation.review = .Some(move candidate)
+            action(mut b,mut l,models,disk,Action {id:"accept-selected"})?
+            assert b.work.opening && b.doc.body == "山と海。"
+            pump(mut b,mut l,models,disk)?
+            assert b.doc.body == "${large}と海。"
+            let snapshots = store.snapshots(db,p.id)?
+            assert snapshots.len() == 3
+            restored = false
+            for path in snapshots {
+                let before = store.restore(db,path)?
+                if before.chapters[0].body == "山と海。" {
+                    assert studio.get(before.chapters[0].outline,"目的") == "灯を探す"
+                    restored = true
+                }
+            }
+            assert restored
+        }
+    }
+}
