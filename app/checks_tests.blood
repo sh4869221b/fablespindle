@@ -34,6 +34,8 @@ test "normal consistency and detailed review retain manuscripts on failure and p
             pump(mut b,mut l,models,disk)?
             assert b.work.model.loaded.is_none()
             assert b.work.jobs[0].status=="Completed"
+            assert b.work.project.check_scope.contains("未実施")
+            assert studio.get(b.work.jobs[0].options,"本文照合") == b.work.project.check_scope
             assert b.work.project.findings.len()==1 && b.work.project.findings[0].type=="Repetition"
             action(mut b,mut l,models,disk,Action {id:"checks-select",index:0})?
             let frame = app.ui.Frame {}
@@ -90,6 +92,7 @@ test "normal consistency and detailed review retain manuscripts on failure and p
             let _ = tick(mut b,mut l,models,disk)
             pump(mut b,mut l,models,disk)?
             assert b.work.jobs[1].status=="Completed"
+            assert studio.get(b.work.jobs[1].options,"本文照合").contains("未実施")
             assert b.work.project.findings.len()==2 && b.work.project.findings[1].type=="Grammar"
             assert b.work.project.chapters[0].body==doc
             assert b.work.project.chapters[0].status=="Completed"

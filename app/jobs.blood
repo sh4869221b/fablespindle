@@ -75,6 +75,11 @@ priv fn job_actions(mut f:app.ui.Frame,j:studio.Job,mut side:f64) {
     paragraph(mut f,.Right,mut side,"${job_label(j.status)}  ·  ${job_stage_label(j)}")
     if !j.error.is_empty() { paragraph(mut f,.Right,mut side,j.error) }
     paragraph(mut f,.Right,mut side,studio.get(j.options,"全体結果"))
+    let coverage = studio.get(j.options,"本文照合")
+    if !coverage.is_empty() {
+        caption(mut f,.Right,mut side,"静的検査の指摘  ${studio.get(j.options,"静的検査")}")
+        paragraph(mut f,.Right,mut side,coverage)
+    }
     paragraph(mut f,.Right,mut side,studio.get(j.options,"出力先"))
     if !j.model.is_empty() { paragraph(mut f,.Right,mut side,j.model) }
     if j.status == "Pending" { button(mut f,.Right,mut side,"先に開始","job-start",true) }

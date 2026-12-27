@@ -136,7 +136,8 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             store.update_jobs(s,[job.clone()],[])?
             if job.stage == "整合性検査" {
                 let next = job.clone()
-                let findings = studio.checks.inspect(project)
+                let (findings,coverage) = studio.checks.inspect_with_scope(project)
+                project.check_scope = coverage.clone()
                 for prior in mut project.findings { prior.previous=true }
                 studio.checks.collect(mut project.findings,findings)
                 next.chapters.clear()
@@ -147,6 +148,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
                 next.attempts = 0
                 next.status = "Pending"
                 studio.set(mut next.options,"静的検査","${findings.len()}件")
+                studio.set(mut next.options,"本文照合",coverage)
                 if next.target == "Static" || next.chapters.is_empty() {
                     if next.kind == "Batch" { next.stage = "一括出力" }
                     else { next.stage = "検査完了"; next.status = "Completed" }

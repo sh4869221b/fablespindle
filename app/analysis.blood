@@ -19,7 +19,7 @@ priv fn analysis_run_options(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         pair(mut f,.Center,mut y,("前の章","analysis-prev-chapter"),("次の章","analysis-next-chapter"))
         if s.analysis.mode == "Selection Analysis" {
             row(mut f,.Center,mut y,36.0,card_item(.Primary,"選択範囲を解析","","analysis-start",2))
-            button(mut f,.Center,mut y,"原稿へ戻って範囲を選択","analysis-manuscript-page",false)
+            button(mut f,.Center,mut y,"原稿へ戻って範囲を選択","analysis-selection-page",false)
             caption(mut f,.Center,mut y,"原稿で本文を選択してから、選択範囲の解析を実行できます。")
         } else if s.analysis.mode == "Story State Only" {
             row(mut f,.Center,mut y,36.0,card_item(.Primary,"先頭から指定章まで状態を解析","","analysis-start",3))

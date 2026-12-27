@@ -122,6 +122,7 @@ pub struct Project {
     pub map: MindMap = MindMap {}
     pub facts: Vec<Fact> = []
     pub findings: Vec<studio.chronology.Issue> = []
+    pub check_scope:str = ""
     pub foreshadowing: Vec<studio.chronology.Thread> = []
     pub chronology_reviews: Vec<studio.chronology.ReviewDecision> = []
 }

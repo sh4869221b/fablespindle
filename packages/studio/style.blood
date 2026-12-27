@@ -79,7 +79,6 @@ priv fn ends_any(text:str,patterns:[str]) -> bool {
 
 priv fn narration_markers(mut c:Counts,text:str,known:[str]) {
     if one_of(text,["私は","私が","私の","僕は","僕が","僕の","俺は","俺が","俺の","わたしは","ぼくは","おれは","I ","I'm"," my "]) { c.first += 1 }
-    if one_of(text,["彼は","彼が","彼の","彼女は","彼女が","彼女の","彼ら","少年は","少女は","男は","女は","he ","she ","He ","She "]) { c.third += 1 }
     if one_of(text,known) { c.named_subjects += 1 }
     if one_of(text,["光","影","色","風","音","声","匂い","香り","冷た","暖か","肌","景色"]) { c.sensory += 1 }
     if one_of(text,["走","歩","掴","開","戻","進","登","降","飛","投","立ち","振り返"]) { c.action += 1 }
@@ -91,7 +90,16 @@ priv fn classify_ending(mut c:Counts,text:str) {
     if ends_any(value,["です","ます","でした","ました","ません","ございました","でしょう"]) {
         c.polite += 1
     } else if ends_any(value,["だ","である","だった","であった","た","る","ない","ず"]) { c.plain += 1 }
-    if ends_any(value,["た","だ","でした","ました"]) { c.past += 1 }
+    if value.ends_with("た") { c.past += 1 }
+    else if value.ends_with("んだ") {
+        // 読んだ has an inflected kanji stem. Kana-only endings can also
+        // be explanatory (行くんだ), so leave those unclassified.
+        let at = value.len()-"んだ".len()
+        if at > 0 && kanji(std.text.decode_char(value,value.floor_char_boundary(at-1)).c) { c.past += 1 }
+        else { c.other_end += 1 }
+    }
+    else if value.ends_with("いだ") || value == "だ" { c.other_end += 1 }
+    else if value.ends_with("だ") { c.nonpast += 1 }
     else if ends_any(value,["ない","ません","ず"]) { c.negative += 1 }
     else if ends_any(value,["る","う","く","す","む","ぬ","ぶ","います","です","ます","である"]) { c.nonpast += 1 }
     else { c.other_end += 1 }
@@ -123,9 +131,12 @@ priv fn decimal_point(text:str,at:u64) -> bool {
     previous >= 48 && previous <= 57 && next >= 48 && next <= 57
 }
 
+priv fn kanji(c:u32) -> bool {
+    (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) || (c >= 0x20000 && c <= 0x323af)
+}
+
 priv fn script_count(mut metrics:Metrics,c:u32) -> u32 {
-    if (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
-        (c >= 0x20000 && c <= 0x323af) { metrics.kanji_characters += 1; return 1 }
+    if kanji(c) { metrics.kanji_characters += 1; return 1 }
     else if c >= 0x3041 && c <= 0x309f { metrics.hiragana_characters += 1 }
     else if (c >= 0x30a0 && c <= 0x30ff) || (c >= 0xff66 && c <= 0xff9d) { metrics.katakana_characters += 1; return 2 }
     else if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
@@ -144,6 +155,7 @@ priv fn record_word(mut metrics:Metrics,mut distinct:Set<str>,move text:str,kind
 
 priv fn scan_line(mut scan:Scan,mut distinct:Set<str>,names:Map<u32,Vec<str>>,line:str) {
     let at = 0u64
+    let third_end = 0u64
     let dialogue_last = false
     let word_start = 0u64
     let word_kind = 0u32
@@ -181,6 +193,15 @@ priv fn scan_line(mut scan:Scan,mut distinct:Set<str>,names:Map<u32,Vec<str>>,li
         } else if !opening && !closing && !quote {
             scan.has_content = true
             if !dialogue {
+                if at >= third_end {
+                    for pattern in ["彼は","彼が","彼の","彼女は","彼女が","彼女の","彼ら","少年は","少女は","男は","女は","he ","she ","He ","She "] {
+                        if line[at..].starts_with(pattern) {
+                            scan.counts.third += 1
+                            third_end = at+pattern.len()
+                            break
+                        }
+                    }
+                }
                 if names.get_view(c) is .Some(known) { narration_markers(mut scan.counts,line[at..],known[..]) }
                 else { narration_markers(mut scan.counts,line[at..],[]) }
             }

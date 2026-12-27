@@ -143,19 +143,28 @@ fn stored_value(p:studio.Project,f:studio.Fact) -> (str,str) {
     ("Story Bible",studio.get(entity.fields,f.key))
 }
 
-fn fact_issues(p:studio.Project,mut results:Vec<studio.chronology.Issue>) {
+fn fact_issues(p:studio.Project,mut results:Vec<studio.chronology.Issue>) -> str {
     let seen = Set.new<str>()
+    let checked = Vec.filled<u64>(p.chapters.len(),0)
+    let missing = Vec.filled<u64>(p.chapters.len(),0)
+    let changed = Vec.filled<u64>(p.chapters.len(),0)
+    let count = 0u64
+    let prior = results.len()
     for i in 0..p.facts.len() {
         let fact = p.facts[i]
         if !studio.chronology.active(fact) || fact.classification != "Explicit" || fact.confidence < 75 ||
-            fact.evidence.is_empty() || !known(fact.value) {continue}
+            !known(fact.value) {continue}
         let n = studio.chronology.chapter_index(p,fact.chapter_id)
         if n >= p.chapters.len() {continue}
         let c = p.chapters[n]
+        if fact.evidence.is_empty() {missing[n]+=1;continue}
         if fact.start >= fact.end || fact.end > c.body.len() || !c.body.is_char_boundary(fact.start) ||
-            !c.body.is_char_boundary(fact.end) || c.body[fact.start..fact.end] != fact.evidence {continue}
+            !c.body.is_char_boundary(fact.end) || c.body[fact.start..fact.end] != fact.evidence {changed[n]+=1;continue}
         let (kind,stored) = stored_value(p,fact)
-        if !known(stored) || stored.trim() == fact.value.trim() {continue}
+        if !known(stored) {continue}
+        checked[n]+=1
+        count+=1
+        if stored.trim() == fact.value.trim() {continue}
         let parts:Vec<str> = [kind.clone(),fact.name.clone(),fact.key.clone(),fact.value.clone(),fact.chapter_id.clone(),"${fact.start}"]
         let identity = std.json.encode(parts)
         if !seen.insert(identity) {continue}
@@ -169,9 +178,26 @@ fn fact_issues(p:studio.Project,mut results:Vec<studio.chronology.Issue>) {
         finding.confidence = fact.confidence
         results.push(move finding)
     }
+    let summary = if count == 0 { "本文と設定の照合は未実施です。" }
+        else { "本文と設定の照合  ${count}件  ·  不一致${results.len()-prior}件" }
+    let omitted = false
+    for n in 0..p.chapters.len() {
+        let c = p.chapters[n]
+        if c.body.trim().is_empty() || (checked[n] > 0 && missing[n] == 0 && changed[n] == 0) {continue}
+        omitted = true
+        summary.push("\n第${n+1}章  ${c.title}  ·  ")
+        if checked[n] > 0 {summary.push("${checked[n]}件照合  ·  ")}
+        if missing[n] > 0 {summary.push("引用未保存${missing[n]}件  ")}
+        if changed[n] > 0 {summary.push("原文不一致${changed[n]}件  ")}
+        if missing[n] == 0 && changed[n] == 0 {
+            summary.push(if c.analyzed { "照合可能な引用・設定なし" } else { "未解析または改稿後のため未照合" })
+        }
+    }
+    if omitted {summary.push("\n明記・確度75%以上で原文に一致する引用と保存設定が必要です。本文解析または詳細レビューで確認してください。")}
+    summary
 }
 
-pub fn inspect(p:studio.Project) -> Vec<studio.chronology.Issue> {
+pub fn inspect_with_scope(p:studio.Project) -> (Vec<studio.chronology.Issue>,str) {
     let results = studio.chronology.issues(p)
     for finding in mut results {
         if finding.fact_index < p.facts.len() {
@@ -181,7 +207,12 @@ pub fn inspect(p:studio.Project) -> Vec<studio.chronology.Issue> {
             finding.confidence = fact.confidence
         }
     }
-    fact_issues(p,mut results)
+    let scope_text = fact_issues(p,mut results)
     for c in p.chapters {prose_issues(c,mut results)}
+    (results,scope_text)
+}
+
+pub fn inspect(p:studio.Project) -> Vec<studio.chronology.Issue> {
+    let (results,_) = inspect_with_scope(p)
     results
 }
