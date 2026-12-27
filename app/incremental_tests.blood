@@ -69,6 +69,46 @@ test "incremental analysis retires an emptied chapter without a model and keeps 
     }
 }
 
+test "incremental analysis keeps tracking an adopted citation skipped by a later extraction" {
+    provide {std.sys.Host} {
+        let p = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"c1",title:"朝",body:"港のミナ"}],
+            facts:[fact_for_test("Character","ミナ","職業","案内人","Explicit")]}
+        apply_analysis_fact(mut p,0,75,"",false)?
+        let j = studio.Job {id:"next",project_id:"p",operation:"再解析",target:"Full Analysis"}
+        studio.analysis.replace_sources(mut p,j,0)
+        assert p.facts[0].superseded && p.facts[0].review_run.is_empty()
+        p.chapters[0].body = ""
+        assert changed_chapters(p) == ["c1"]
+        j.id = "empty"
+        studio.analysis.replace_sources(mut p,j,0)
+        assert p.facts[0].review_run == "empty" && p.facts[0].source_decision == "未確認"
+        assert p.facts[0].decision == "採用" && studio.get(p.entities[0].fields,"職業") == "案内人"
+    }
+}
+
+test "incremental analysis activates new aliases and conflicting values only after the final pass" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project = studio.Project {id:"p",title:"港",chapters:[
+            studio.Chapter {id:"c1",title:"朝",body:"港のミナは20歳。",analyzed:true},
+            studio.Chapter {id:"c2",title:"夜",body:"美奈の別名はミナ。ミナは21歳。"}],
+            facts:[fact_for_test("Character","ミナ","年齢","20歳","Explicit")]}
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:12288,quantization:""})
+        let j = analysis_job(b,"Full Analysis",4)?
+        let (run,_) = analysis_request(b.work,b.work.project,j)?
+        run.record.output = r#"[{"category":"Character","name":"美奈","key":"別名","value":"ミナ","classification":"Explicit","confidence":95,"evidence":"美奈の別名はミナ。"},{"category":"Character","name":"ミナ","key":"年齢","value":"21歳","classification":"Explicit","confidence":95,"evidence":"ミナは21歳。"}]"#
+        let _ = analysis_result(mut b.work.project,mut j,run,b.work.settings)?
+        let partial = studio.analysis.difference(b.work.project,0,75,"Review")
+        assert partial.canonical_name == "ミナ" && partial.status == "New"
+        let (summary,_) = analysis_request(b.work,b.work.project,j)?
+        summary.record.output = "[]"
+        let _ = analysis_result(mut b.work.project,mut j,summary,b.work.settings)?
+        let current = studio.analysis.difference(b.work.project,0,75,"Review")
+        assert current.canonical_name == "美奈" && current.status == "Conflict"
+    }
+}
+
 test "incremental analysis checks every source of a consolidated summary" {
     for stored in [false,true] {
         let s = AppState {project:studio.Project {id:"p",title:"港",chapters:[

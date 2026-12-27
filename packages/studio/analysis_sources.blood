@@ -39,6 +39,13 @@ priv fn missing_quotes(p:studio.Project,index:u64,body:str) -> Vec<u64> {
     missing
 }
 
+// Retiring an extraction does not detach an adopted setting from its quote.
+// Keep watching that source until a disappearance has been reported.
+pub fn track_source(f:studio.Fact) -> bool {
+    !f.superseded || f.source_decision == "再解析待ち" ||
+        (f.decision == "採用" && f.review_run.is_empty() && f.detached_from.is_empty())
+}
+
 // Replace only after every pass in this chapter succeeds. The original
 // decision and indices remain available in history and in section references.
 pub fn replace_sources(mut p:studio.Project,j:studio.Job,chapter:u64) {
@@ -47,7 +54,7 @@ pub fn replace_sources(mut p:studio.Project,j:studio.Job,chapter:u64) {
     for i in 0..p.facts.len() {
         let prior = p.facts[i]
         if prior.chapter_id != c.id || prior.run_id == j.id || !covered.contains(prior.category) ||
-            (prior.superseded && prior.source_decision != "再解析待ち") { continue }
+            !track_source(prior) { continue }
         if j.end > 0 && !(prior.end > prior.start && prior.start >= j.start && prior.end <= j.end) { continue }
         let review = j.end == 0 && prior.detached_from.is_empty() && prior.decision != "却下" &&
             prior.decision != "修正済み" && prior.decision != "区間根拠" &&

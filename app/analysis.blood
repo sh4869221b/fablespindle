@@ -125,6 +125,7 @@ priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
             let change = if d.missing.is_empty() { "根拠を再確認" } else { "原文引用が消失" }
             badge = "$change · ${fact.source_decision}"
         }
+        else if fact.source_decision == "解析途中" { badge = "解析途中" }
         else if fact.superseded { badge = "以前の解析 · $badge" }
         let row = card_item(.Item,"${fact.name} · ${fact.key}",
             "$badge / ${fact.classification} ${fact.confidence}% / ${fact.value}","analysis-select",i)
