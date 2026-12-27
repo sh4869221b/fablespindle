@@ -130,15 +130,22 @@ priv fn chronology_review_inspector(mut f:app.ui.Frame,s:AppState,mut side:f64) 
 }
 
 priv fn chronology_open_fact(mut b:Book,index:u64) {
-    if index >= b.work.project.facts.len() { return }
+    if index >= b.work.project.facts.len() || b.work.project.facts[index].decision == "区間根拠" {
+        notice(mut b.work,"指定した解析候補が見つかりません",true)
+        return
+    }
     let fact = b.work.project.facts[index]
     go(mut b,.Analyze)
+    b.work.style.visible = false
+    b.work.analysis.updates_only = false
+    b.work.analysis.show_checks = false
     b.work.analysis.run = fact.run_id.clone()
     b.work.analysis.category = fact.category.clone()
     b.work.analysis.selected = index
     b.work.analysis.show_setup = false
     b.work.analysis.show_runs = false
     b.work.analysis.checked.clear()
+    if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true }
 }
 
 pub fn chronology_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool needs {std.sys.Clock,std.sys.Random} fails {store.Error} {

@@ -317,6 +317,9 @@ priv fn threads_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
             } else { "新規伏線を登録" }
             dialog(mut b,"confirm","伏線候補を確認して登録",cmd.id,checked)
             b.work.confirm_text = "$destination します。\n${fact.value}\n${fact.classification}・確度 ${fact.confidence}%\n${fact.evidence}"
+            if studio.chronology.thread_candidate_label(fact) == "Possibly Unresolved" {
+                b.work.confirm_text.push("\n未回収の可能性を示す根拠です。導入・展開・回収章や管理状態は変更しません。")
+            }
         },
         "thread-review-fact" => chronology_open_fact(mut b,checked),
         "thread-delete" => {
@@ -334,9 +337,14 @@ priv fn threads_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         "thread-entity" => {
             if cmd.index < b.work.project.entities.len() {
                 let page = if b.work.project.entities[cmd.index].kind == "Event" { Page.Timeline } else { Page.Characters }
+                if page == .Timeline {
+                    b.work.chronology.review = std.u64.MAX
+                    b.work.chronology.timeline_filter.clear()
+                    b.work.chronology.timeline_scene.clear()
+                }
                 go(mut b,page)
                 b.work.nav.entity = cmd.index
-            }
+            } else { notice(mut b.work,"指定した設定が見つかりません",true) }
         },
         _ => return false
     }
