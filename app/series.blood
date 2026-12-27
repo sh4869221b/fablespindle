@@ -235,7 +235,11 @@ priv fn launch_production(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool
         if !selected.is_empty() { j.model = selected }
         if j.model.is_empty() { j.model = b.work.settings.default_model.clone() }
     } else { j.model = job_model(b.work,j) }
-    if b.work.model.loaded.is_none() && j.model.is_empty() { fail store.Error { message:"先にモデルを選んでください" } }
+    if b.work.model.loaded.is_none() && j.model.is_empty() {
+        if series || (for c in b.work.project.chapters {
+            if j.chapters.contains(c.id) && !c.body.trim().is_empty() { break true }
+        } else { false }) { fail store.Error { message:"先にモデルを選んでください" } }
+    }
     if !b.work.nav.dialog.is_empty() { dismiss(mut b) }
     if b.work.dirty { save(mut b.work,disk) }
     b.work.selected_job = j.id.clone()

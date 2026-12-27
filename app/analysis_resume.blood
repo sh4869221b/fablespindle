@@ -24,7 +24,10 @@ priv fn reset_changed_analysis(mut w:Work) -> bool {
         studio.set(mut w.job.options,"レビュー段階","0")
     } else {
         for fact in mut w.project.facts {
-            if fact.chapter_id == w.job.chapter_id && fact.run_id == w.job.id { fact.superseded = true }
+            if fact.chapter_id == w.job.chapter_id && fact.run_id == w.job.id {
+                fact.superseded = true
+                if fact.source_decision == "解析途中" { fact.source_decision = "" }
+            }
         }
         w.project.chapters[n].analyzed = false
         studio.set(mut w.job.options,"抽出段階","0")

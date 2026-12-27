@@ -73,13 +73,18 @@ priv fn comparison_for(s:AppState,index:u64) -> Option<studio.analysis.Differenc
     .None
 }
 
+priv fn in_analysis_run(f:studio.Fact,run:str) -> bool {
+    run.is_empty() || f.run_id == run || f.review_run == run
+}
+
 priv fn analysis_visible(s:AppState,index:u64) -> bool {
     if index >= s.project.facts.len() { return false }
     let f = s.project.facts[index]
     if f.decision == "区間根拠" { return false }
-    if s.analysis.updates_only && (f.superseded || studio.analysis.entity_kind(f.category).is_empty() || f.decision != "未確認") { return false }
+    if s.analysis.updates_only && f.review_run.is_empty() &&
+        (f.superseded || studio.analysis.entity_kind(f.category).is_empty() || f.decision != "未確認") { return false }
     (s.analysis.category.is_empty() || f.category == s.analysis.category) &&
-        (s.analysis.run.is_empty() || f.run_id == s.analysis.run)
+        in_analysis_run(f,s.analysis.run)
 }
 
 priv fn analysis_selected(s:AppState) -> u64 {
@@ -98,21 +103,9 @@ priv fn analysis_mutable(s:AppState) fails {store.Error} {
     }
 }
 
-priv fn cited_text_matches(body:str,f:studio.Fact) -> bool {
-    f.end > f.start && !f.evidence.is_empty() && f.end <= body.len() && body.is_char_boundary(f.start) && body.is_char_boundary(f.end) &&
-        body[f.start..f.end] == f.evidence
-}
-
 priv fn evidence_current(p:studio.Project,f:studio.Fact) -> bool {
     let n = outline_find(p,f.chapter_id)
-    if n >= p.chapters.len() { return false }
-    let body = p.chapters[n].body
-    for index in f.parts {
-        if index >= p.facts.len() { return false }
-        let original = p.facts[index]
-        if original.chapter_id != f.chapter_id || original.run_id != f.run_id || !cited_text_matches(body,original) { return false }
-    }
-    (!f.parts.is_empty() && f.end == 0) || cited_text_matches(body,f)
+    n < p.chapters.len() && studio.analysis.citations_match(p,p.chapters[n].body,f)
 }
 priv fn register_appearance(mut p:studio.Project,index:u64,chapter_id:str,generated:bool=false) {
     let n = outline_find(p,chapter_id)
@@ -136,7 +129,7 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
     needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
     if index >= p.facts.len() { fail store.Error { message:"解析候補が見つかりません" } }
     let f = p.facts[index].clone()
-    if f.superseded && (f.category == "Summary" || f.category == "State" || f.category == "Foreshadowing") {
+    if f.superseded || !f.detached_from.is_empty() {
         fail store.Error { message:"以前の原稿の候補です。現在の本文から作り直してください" }
     }
     if f.decision == "修正済み" { fail store.Error { message:"修正後の候補を選択してください" } }
@@ -349,9 +342,17 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         let categories = studio.analysis.categories()
         b.work.analysis.category = if cmd.index > 0 && cmd.index <= categories.len() { categories[cmd.index-1].clone() } else { "" }
         b.work.analysis.checked.clear()
-    } else if cmd.id == "analysis-run" {
-        b.work.analysis.run = if cmd.index < b.work.project.facts.len() { b.work.project.facts[cmd.index].run_id.clone() } else { "" }
+    } else if cmd.id == "analysis-run" || cmd.id == "analysis-review-run" {
+        b.work.analysis.run = if cmd.index >= b.work.project.facts.len() { "" }
+            else if cmd.id == "analysis-review-run" { b.work.project.facts[cmd.index].review_run.clone() }
+            else { b.work.project.facts[cmd.index].run_id.clone() }
         b.work.analysis.checked.clear()
+    } else if cmd.id == "analysis-keep-setting" || cmd.id == "analysis-revise-setting" {
+        analysis_mutable(b.work)?
+        let i = analysis_selected(b.work)
+        if i >= b.work.project.facts.len() || b.work.project.facts[i].review_run.is_empty() { return true }
+        b.work.project.facts[i].source_decision = if cmd.id == "analysis-keep-setting" { "維持" } else { "見直し" }
+        modified(mut b.work)
     } else if cmd.id == "analysis-select" || cmd.id == "analysis-check" {
         if !analysis_visible(b.work,cmd.index) { return true }
         b.work.analysis.selected = cmd.index
@@ -373,6 +374,7 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         let i = analysis_selected(b.work)
         if i >= b.work.project.facts.len() { return true }
         let f = b.work.project.facts[i]
+        if f.superseded || !f.detached_from.is_empty() { return true }
         if f.decision == "採用" || f.decision == "修正済み" {
             fail store.Error { message:"採用済み・修正前の履歴は既存設定から確認してください" }
         }

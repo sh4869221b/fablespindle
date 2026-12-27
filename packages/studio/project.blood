@@ -90,7 +90,10 @@ pub fn revised_chapter(mut p:Project,n:u64) {
     for f in p.chapters[n].summary { p.chapters[n].stale_summary.push(f.key.clone()) }
     for f in p.chapters[n].state { p.chapters[n].stale_state.push(f.key.clone()) }
     for f in mut p.facts {
-        if f.chapter_id == id && (f.category == "Summary" || f.category == "State" || f.category == "Foreshadowing") { f.superseded = true }
+        if f.chapter_id == id && !f.superseded && (f.category == "Summary" || f.category == "State" || f.category == "Foreshadowing") {
+            f.source_decision = "再解析待ち"
+            f.superseded = true
+        }
     }
 }
 

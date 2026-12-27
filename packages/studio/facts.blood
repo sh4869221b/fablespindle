@@ -18,6 +18,8 @@ pub struct Fact {
     pub created:i64
     pub decision:str = "未確認"
     pub superseded:bool = false
+    pub review_run:str = ""
+    pub source_decision:str = ""
     pub entity_id:str = ""
     pub relation_target_id:str = ""
     pub segment_start:u64 = std.u64.MAX

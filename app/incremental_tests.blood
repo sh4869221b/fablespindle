@@ -1,0 +1,192 @@
+namespace app
+
+test "incremental analysis retires an emptied chapter without a model and keeps the decision and setting" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-empty-chapter")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let db = store.open(root)?
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled = true
+        let l = app.layout.Layout {}
+        let p = studio.Project {id:store.new_id()?,title:"港",chapters:[
+            studio.Chapter {id:"c1",title:"朝",body:"港のミナ",analyzed:true},
+            studio.Chapter {id:"c2",title:"昼",body:"港のミナも働く。",analyzed:true},
+            studio.Chapter {id:"blank",title:"未執筆"}],
+            facts:[fact_for_test("Character","ミナ","職業","案内人","Explicit")]}
+        apply_analysis_fact(mut p,0,75,"",false)?
+        let other = p.facts[0].clone()
+        other.chapter_id = "c2"
+        p.facts.push(move other)
+        store.save(db,p)?
+        scope {
+            let files = fork { provide {std.mem.Arena} { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            send_disk(mut b.work,disk,.Open(p.id.clone()))
+            idle_disk(mut b,mut l,disk)?
+            b.doc.body = ""
+            edited_chapter(mut b)
+            go(mut b,.Analyze)
+            let frame = app.ui.Frame {}
+            app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+            let y = 20.0
+            let side = 20.0
+            analysis_view(mut frame,b.work,mut y,mut side)
+            assert (for item in frame.items { if item.action == "analysis-changed" { break true } } else { false })
+            action(mut b,mut l,models,disk,Action {id:"analysis-changed"})?
+            pump(mut b,mut l,models,disk)?
+            assert b.work.jobs.len() == 1 && b.work.jobs[0].status == "Completed" && b.work.jobs[0].total == 1
+            assert b.work.model.loaded.is_none() && store.history(db,p.id)?.is_empty()
+            assert b.work.project.chapters[0].analyzed && !b.work.project.chapters[2].analyzed
+            assert changed_chapters(b.work.project).is_empty() && b.work.project.facts.len() == 2
+            assert b.work.project.facts[0].superseded && !b.work.project.facts[1].superseded
+            assert b.work.project.facts[0].review_run == b.work.analysis.run
+            assert analysis_visible(b.work,0) && !analysis_visible(b.work,1) && analysis_bulk_indices(b.work,false).is_empty()
+            let .Some(d) = comparison_for(b.work,0) else { assert false; return }
+            assert d.missing.len() == 1 && d.missing[0] == 0 && d.remaining.len() == 1 && d.remaining[0] == 1
+            assert d.previous == "案内人"
+            app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+            analysis_evidence(mut frame,b.work,mut side)
+            assert (for item in frame.items { if item.action == "planning-evidence" && item.index == 1 { break true } } else { false })
+            assert (for item in frame.items { if item.action == "planning-follow" && item.index == 0 { break true } } else { false })
+            assert analysis_action(mut b,mut l,Action {id:"analysis-keep-setting"})?
+            assert analysis_action(mut b,mut l,Action {id:"analysis-run",index:0})?
+            assert b.work.analysis.run == "r" && analysis_visible(b.work,1)
+            save(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+        }
+        let saved = store.load(db,p.id)?
+        assert saved.chapters[0].body.is_empty() && saved.facts[0].source_decision == "維持"
+        assert saved.facts[0].decision == "採用" && saved.facts[0].evidence == "港のミナ"
+        assert studio.get(saved.entities[0].fields,"職業") == "案内人"
+    }
+}
+
+test "incremental analysis keeps tracking an adopted citation skipped by a later extraction" {
+    provide {std.sys.Host} {
+        let p = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"c1",title:"朝",body:"港のミナ"}],
+            facts:[fact_for_test("Character","ミナ","職業","案内人","Explicit")]}
+        apply_analysis_fact(mut p,0,75,"",false)?
+        let j = studio.Job {id:"next",project_id:"p",operation:"再解析",target:"Full Analysis"}
+        studio.analysis.replace_sources(mut p,j,0)
+        assert p.facts[0].superseded && p.facts[0].review_run.is_empty()
+        p.chapters[0].body = ""
+        assert changed_chapters(p) == ["c1"]
+        j.id = "empty"
+        studio.analysis.replace_sources(mut p,j,0)
+        assert p.facts[0].review_run == "empty" && p.facts[0].source_decision == "未確認"
+        assert p.facts[0].decision == "採用" && studio.get(p.entities[0].fields,"職業") == "案内人"
+    }
+}
+
+test "incremental analysis activates new aliases and conflicting values only after the final pass" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project = studio.Project {id:"p",title:"港",chapters:[
+            studio.Chapter {id:"c1",title:"朝",body:"港のミナは20歳。",analyzed:true},
+            studio.Chapter {id:"c2",title:"夜",body:"美奈の別名はミナ。ミナは21歳。"}],
+            facts:[fact_for_test("Character","ミナ","年齢","20歳","Explicit")]}
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:12288,quantization:""})
+        let j = analysis_job(b,"Full Analysis",4)?
+        let (run,_) = analysis_request(b.work,b.work.project,j)?
+        run.record.output = r#"[{"category":"Character","name":"美奈","key":"別名","value":"ミナ","classification":"Explicit","confidence":95,"evidence":"美奈の別名はミナ。"},{"category":"Character","name":"ミナ","key":"年齢","value":"21歳","classification":"Explicit","confidence":95,"evidence":"ミナは21歳。"}]"#
+        let _ = analysis_result(mut b.work.project,mut j,run,b.work.settings)?
+        let partial = studio.analysis.difference(b.work.project,0,75,"Review")
+        assert partial.canonical_name == "ミナ" && partial.status == "New"
+        let (summary,_) = analysis_request(b.work,b.work.project,j)?
+        summary.record.output = "[]"
+        let _ = analysis_result(mut b.work.project,mut j,summary,b.work.settings)?
+        let current = studio.analysis.difference(b.work.project,0,75,"Review")
+        assert current.canonical_name == "美奈" && current.status == "Conflict"
+    }
+}
+
+test "incremental analysis checks every source of a consolidated summary" {
+    for stored in [false,true] {
+        let s = AppState {project:studio.Project {id:"p",title:"港",chapters:[
+            studio.Chapter {id:"c",title:"朝",body:"船が出る。港に着く。",analyzed:true}]}}
+        for run in ["old","new"] {
+            if run == "new" {
+                studio.revised_chapter(mut s.project,0)
+                s.project.chapters[0].body = "船が発つ。港に着く。"
+            }
+            for (offset,quote,value) in [(0u64,if run == "old" { "船が出る。" } else { "船が発つ。" },"出発"),
+                ("船が出る。".len(),"港に着く。","到着")] {
+                s.project.facts.push(studio.Fact {chapter_id:"c",run_id:run.clone(),category:"Summary",key:"要約",name:"章",
+                    segment_start:offset,start:offset,end:offset+quote.len(),value:value.clone(),model:"fake",created:1,
+                    classification:"Explicit",evidence:if stored || run == "new" { quote.clone() } else { "" }})
+            }
+            studio.analysis.consolidate_chapter(mut s.project,run,"c")
+        }
+        let j = studio.Job {id:"new",project_id:"p",operation:"再解析",target:"Reconstruct Project"}
+        studio.analysis.replace_sources(mut s.project,j,0)
+        assert s.project.facts[2].review_run == "new" && s.project.facts[2].source_decision == "未確認"
+        let changes = compare_analysis(s.project,s.settings)
+        let d = changes.items[0]
+        assert d.missing.is_empty() == !stored && d.remaining.len() == 1 && d.remaining[0] == 5
+        let frame = app.ui.Frame {}
+        app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+        let side = 20.0
+        source_review(mut frame,s,mut side,d)
+        let links = Vec.new<u64>()
+        for item in frame.items { if item.action == "planning-evidence" { links.push(item.index) } }
+        assert links == [3u64,4u64]
+        s.project.chapters[0].body = "船が発つ。夜になる。"
+        assert compare_analysis(s.project,s.settings).items[0].remaining.is_empty()
+    }
+}
+
+test "incremental analysis distinguishes a lost quote from moved and unstored evidence" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project = studio.Project {id:"p",title:"港",chapters:[
+            studio.Chapter {id:"c1",title:"朝",body:"港のミナは20歳。",analyzed:true},
+            studio.Chapter {id:"c2",title:"夜",body:"20歳、21歳",analyzed:true}]}
+        let moved = fact_for_test("Character","ミナ","名前","ミナ","Explicit")
+        let age = fact_for_test("Character","ミナ","年齢","20歳","Explicit")
+        age.evidence = "20歳"
+        age.start = "港のミナは".len()
+        age.end = age.start+age.evidence.len()
+        let support = age.clone()
+        support.chapter_id = "c2"
+        support.start = 0
+        support.end = support.evidence.len()
+        let rejected = support.clone()
+        rejected.decision = "却下"
+        let different = support.clone()
+        different.value = "21歳"
+        different.evidence = "21歳"
+        different.start = "20歳、".len()
+        different.end = different.start+different.evidence.len()
+        let off = age.clone()
+        off.evidence = ""
+        let summary = age.clone()
+        summary.category = "Summary"
+        summary.key = "要約"
+        b.work.project.facts = [age,moved,off,support,rejected,summary,different]
+        studio.revised_chapter(mut b.work.project,0)
+        b.work.project.chapters[0].body = "夜、港のミナが船に乗る。"
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:12288,quantization:""})
+        let j = analysis_job(b,"Reconstruct Project",4)?
+        while j.status != "Completed" {
+            let (run,_) = analysis_request(b.work,b.work.project,j)?
+            run.record.output = "[]"
+            b.work.analysis.comparison = advance_work(mut b.work.project,mut j,run,b.work.settings)?
+        }
+        let facts = b.work.project.facts
+        assert facts[0].review_run == j.id && facts[1].review_run.is_empty() && facts[1].superseded
+        assert facts[2].review_run == j.id && facts[5].review_run == j.id
+        let items = b.work.analysis.comparison.items
+        assert items[0].missing.len() == 1 && items[0].remaining.len() == 1 && items[0].remaining[0] == 3
+        assert items[2].missing.is_empty() && items[5].missing.len() == 1
+    }
+}

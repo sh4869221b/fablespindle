@@ -223,7 +223,8 @@ priv fn dispatch_next(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,di
         save(mut b.work,disk)
         return true
     }
-    if j.stage != "一括出力" && j.stage != "整合性検査" && !load_for_job(mut b.work,models,j)? { return true }
+    // Standalone analysis can retire an emptied chapter without a model.
+    if j.kind != "Analyze" && j.stage != "一括出力" && j.stage != "整合性検査" && !load_for_job(mut b.work,models,j)? { return true }
     if !worker_job(j) {
         if !j.chapter_id.is_empty() {
             let n = outline_find(b.work.project,j.chapter_id)
@@ -277,6 +278,18 @@ priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
             s.committing.push(w.job.id.clone())
             send_disk(mut s,disk,.Checkpoint {project:w.project.clone(),job:w.job.clone(),runs:[]})
             continue
+        }
+        if w.job.kind == "Analyze" {
+            let n = outline_find(w.project,w.job.chapter_id)
+            if w.job.end == 0 && n < w.project.chapters.len() && w.project.chapters[n].body.trim().is_empty() {
+                s.committing.push(w.job.id.clone())
+                send_disk(mut s,disk,.AnalyzeEmpty {project:move w.project,job:move w.job,chapter:n,prefs:s.settings.clone()})
+                continue
+            }
+            let loaded = try { load_for_job(mut s,models,w.job)? } catch {
+                store.Error {message} => { fail_job(mut s,disk,w.job,message); continue }
+            }
+            if !loaded { s.working.push(move w); continue }
         }
         let (run,opts) = try { step_request(s,w.project,w.job)? } catch {
             store.Error {message} => { fail_job(mut s,disk,w.job,message); continue }
