@@ -1,0 +1,92 @@
+namespace studio.chronology
+
+test "timeline moves one slot even when a third event shares its destination rank" {
+    let p = studio.Project {id:"p",title:"港",entities:[
+        timeline_example("a","出発","","1","第3日","通常"),
+        timeline_example("b","到着","","2","第1日","通常"),
+        timeline_example("c","寄港","","2","第2日","通常")
+    ]}
+    assert move_event(mut p,0,false,12)
+    assert events(p,"Story","","") == [1u64,0u64,2u64]
+    assert event_date(p.entities[0]) == "第3日" && event_date(p.entities[2]) == "第2日"
+}
+
+test "timeline refuses an impossible move without saving conflicting ranks" {
+    for predecessor in [true,false] {
+        let p = studio.Project {id:"p",title:"港",entities:[
+            timeline_example("a","出発","","1","","通常"),
+            timeline_example("b","到着","","2","","通常"),
+            timeline_example("c","寄港","","3","","通常")
+        ]}
+        if predecessor { studio.set(mut p.entities[1].fields,"先行イベント","a") }
+        else { studio.set(mut p.entities[0].fields,"後続イベント","到着") }
+        assert !move_event(mut p,1,true,12) && !move_event(mut p,0,false,12)
+        assert event_rank(p.entities[0]) == 1 && event_rank(p.entities[1]) == 2
+        assert p.entities[0].updated == 0 && p.entities[1].updated == 0
+        assert timeline_issues(p).is_empty()
+        assert move_event(mut p,2,true,13)
+        assert events(p,"Story","","") == [0u64,2u64,1u64]
+    }
+}
+
+test "timeline distinguishes an unspecified clock from midnight in both calendars" {
+    for (day,previous) in [("第2日","1日目"),("2026年12月2日","2026-12-01")] {
+        let p = studio.Project {id:"p",title:"旅",chapters:[
+            studio.Chapter {id:"a",title:"朝"},studio.Chapter {id:"b",title:"同日"}
+        ],entities:[
+            timeline_example("a","出発","a","1","$day 10:00","通常"),
+            timeline_example("b","到着","b","2",day,"通常")
+        ]}
+        studio.set(mut p.entities[1].fields,"先行イベント","a")
+        assert timeline_issues(p).is_empty()
+        studio.set(mut p.entities[0].fields,"順序","")
+        studio.set(mut p.entities[1].fields,"順序","")
+        assert timeline_issues(p).is_empty()
+        assert events(p,"Date","","")[0] == 0
+        studio.set(mut p.entities[1].fields,"時間","00:00")
+        let midnight = timeline_issues(p)
+        assert (for item in midnight { if item.description.contains("先行イベント") && item.description.contains("日時") { break true } } else { false })
+        assert (for item in midnight { if item.description.contains("本文登場順") { break true } } else { false })
+        assert events(p,"Date","","")[0] == 1
+        studio.set(mut p.entities[1].fields,"時間","")
+        studio.set(mut p.entities[1].fields,"日時",previous)
+        assert (for item in timeline_issues(p) { if item.description.contains("本文登場順") { break true } } else { false })
+        studio.set(mut p.entities[0].fields,"順序","1")
+        studio.set(mut p.entities[1].fields,"順序","2")
+        assert (for item in timeline_issues(p) { if item.description.contains("物語順") && item.description.contains("日時") { break true } } else { false })
+    }
+}
+
+test "timeline orders explicit event references before filtering and reports conflicts" {
+    let p = studio.Project {id:"p",title:"航海",chapters:[
+        studio.Chapter {id:"c1",title:"港"},studio.Chapter {id:"c2",title:"船"}
+    ],entities:[
+        timeline_example("arrival","到着","c1","","","通常"),
+        timeline_example("departure","出発","c2","","","通常"),
+        timeline_example("middle","航海","c2","","","並行")
+    ]}
+    studio.set(mut p.entities[0].fields,"先行イベント","航海")
+    studio.set(mut p.entities[1].fields,"後続イベント","middle")
+    let story:Vec<u64> = [1,2,0]
+    let text_order:Vec<u64> = [0,1,2]
+    let visible:Vec<u64> = [1,0]
+    assert events(p,"Story","","") == story
+    assert events(p,"Story","","通常") == visible
+    assert events(p,"Text","","") == text_order
+    assert events(p,"Date","","") == text_order
+    assert timeline_issues(p).is_empty()
+    studio.set(mut p.entities[0].fields,"日時","第1日")
+    studio.set(mut p.entities[2].fields,"日時","第2日")
+    studio.set(mut p.entities[1].fields,"順序","3")
+    studio.set(mut p.entities[2].fields,"順序","2")
+    let conflicts = timeline_issues(p)
+    assert (for item in conflicts { if item.description.contains("先行イベント") && item.description.contains("日時") &&
+        item.description.contains("第1日") && item.description.contains("第2日") { break true } } else { false })
+    assert (for item in conflicts { if item.description.contains("後続イベント") && item.description.contains("物語順") &&
+        item.description.contains("3") && item.description.contains("2") { break true } } else { false })
+    studio.set(mut p.entities[2].fields,"先行イベント","arrival、未登録")
+    let unresolved = timeline_issues(p)
+    assert (for item in unresolved { if item.description.contains("循環") { break true } } else { false })
+    assert (for item in unresolved { if item.description.contains("未登録") { break true } } else { false })
+    assert events(p,"Story","","").len() == 3
+}
