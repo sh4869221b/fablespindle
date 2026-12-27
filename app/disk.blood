@@ -34,7 +34,7 @@ pub enum Reply {
     JobReady { project:studio.Project, job:studio.Job },
     JobSaved { job:studio.Job, project:studio.Project, runs:Vec<studio.Generation> },
     BatchCreated { id:str,jobs:Vec<studio.Job>,works:Vec<studio.Project> },
-    JobError { id:str, message:str },
+    JobError { id:str, message:str, runs:Vec<studio.Generation> },
     Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project> },
     Opened { project: studio.Project, directory: str, history: Vec<studio.Generation>, recovery: Option<studio.Project>, works: Vec<studio.Project> },
     Rescue { project:studio.Project, message:str },
@@ -212,6 +212,24 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
     }
 }
 
+// The failed checkpoint has rolled back. Save only the completed attempts,
+// never the unpublished chapter or the job's proposed next stage.
+priv fn checkpoint_failed(s:store.ProjectStore,job:studio.Job,runs:[studio.Generation],message:str) -> Reply
+    needs {std.sys.Fs,std.sys.Clock} {
+    let attempts = Vec.new<studio.Generation>()
+    let detail = message.clone()
+    for result in runs {
+        if result.project_id != job.project_id || result.job_id != job.id { continue }
+        let g = result.clone()
+        g.status = "保存失敗：$message"
+        try { store.record(s,g)? } catch {
+            store.Error {message:reason} => { detail.push("\n$reason") }
+        }
+        attempts.push(move g)
+    }
+    .JobError {id:job.id.clone(),message:move detail,runs:move attempts}
+}
+
 // All SQLite and manuscript I/O runs serially here, including the final flush.
 pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, std.mem.Arena } {
     let .Ok(first) = try b.commands.recv() else { return }
@@ -225,8 +243,8 @@ pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random,
                 let .Ok(command) = try b.commands.recv() else { break }
                 let reply = try { execute(s,root,command)? } catch {
                     store.Error { message } => match command {
-                        .BeginJob(j) | .Publish(j) | .BatchExport(j) => Reply.JobError { id:j.id.clone(),message },
-                        .Checkpoint { job,.. } => Reply.JobError { id:job.id.clone(),message },
+                        .BeginJob(j) | .Publish(j) | .BatchExport(j) => Reply.JobError { id:j.id.clone(),message,runs:[] },
+                        .Checkpoint { job,runs,.. } => checkpoint_failed(s,job,runs,message),
                         _ => Reply.Failed { message, saving:command is .Save { .. } | .Archive { .. } | .Draft(_) }
                     }
                 }

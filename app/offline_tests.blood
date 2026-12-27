@@ -29,12 +29,12 @@ pub fn answer(b:Bus,mut engine:inference.Engine,script:str) needs { inference.Na
 
 namespace app
 
-priv fn idle_disk(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus) needs { std.tasks.Tasks,std.sys.Clock } fails { std.tasks.Cancelled } {
+priv fn idle_disk(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,expected_error:bool=false) needs { std.tasks.Tasks,std.sys.Clock } fails { std.tasks.Cancelled } {
     let deadline = std.perf.now_ns()+15_000_000_000
     while b.work.pending != 0 && std.perf.now_ns() < deadline {
         if !replies(mut b,mut l,disk) { std.tasks.sleep(std.time.millis(1))? }
     }
-    assert b.work.pending == 0 && !b.work.error
+    assert b.work.pending == 0 && b.work.error == expected_error
 }
 
 priv fn response(kind:studio.ai.Kind) -> str {
