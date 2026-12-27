@@ -1,5 +1,105 @@
 namespace store
 
+test "Backup snapshot and duplicate preserve selected EPUB images independently" {
+    provide {std.sys.Host,ImportArchive,std.mem.Arena} {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-backup-images")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(std.path.join(tmp.path(),"works"))?
+        let png = std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?
+        let jpeg = std.text.from_hex("ffd8ffe000104a46494600010100000100010000ffdb004300080606070605080707070909080a0c140d0c0b0b0c1912130f141d1a1f1e1d1a1c1c20242e2720222c231c1c2837292c30313434341f27393d38323c2e333432ffdb0043010909090c0b0c180d0d1832211c213232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232ffc00011080001000103012200021101031101ffc4001500010100000000000000000000000000000007ffc40014100100000000000000000000000000000000ffc4001501010100000000000000000000000000000507ffc40014110100000000000000000000000000000000ffda000c03010002110311003f008e00b88c7fffd9")?
+        let cover = std.path.join(tmp.path(),"表紙.png")
+        let front = std.path.join(tmp.path(),"口絵.jpg")
+        std.sys.Fs.write(cover,png)?
+        std.sys.Fs.write(front,jpeg)?
+        let p = studio.Project {id:new_id()?,title:"港の手紙",chapters:[studio.Chapter {id:"chapter",title:"朝",body:"海が見える。"}],
+            meta:[studio.Field {key:"EPUB 表紙",value:cover.clone()},studio.Field {key:"EPUB 口絵",value:front.clone()}]}
+        save(s,p)?
+        let directory = project_dir(s,p.id)?
+        let existing = "images/backup-cover.png"
+        std.sys.Fs.write(std.path.join(directory,existing),png)?
+        let archived = backup(s,p.id)?
+        let snapped = snapshot(s,p.id)?
+        let copied = duplicate(s,p.id)?
+        std.sys.Fs.rename(cover,std.path.join(tmp.path(),"移動した表紙.png"))?
+        std.sys.Fs.rename(front,std.path.join(tmp.path(),"移動した口絵.jpg"))?
+        let restored = restore(s,archived)?
+        let from_snapshot = restore(s,snapped)?
+        for work in [copied,restored,from_snapshot] {
+            let path = project_dir(s,work.id)?
+            let loaded = load(s,work.id)?
+            assert studio.get(loaded.meta,"EPUB 表紙").starts_with(path)
+            assert studio.get(loaded.meta,"EPUB 口絵").starts_with(path)
+            assert studio.get(loaded.meta,"EPUB 表紙") != std.path.join(path,existing)
+            assert std.bytes.eq(std.sys.Fs.read(std.path.join(path,existing))?,png)
+            let files = read_zip_import(publish_epub(s,work.id)?)?
+            assert std.bytes.eq(files[epub_file(files,"EPUB/cover.png")?].bytes,png)
+            assert std.bytes.eq(files[epub_file(files,"EPUB/frontispiece.jpg")?].bytes,jpeg)
+        }
+        assert (try backup(s,p.id)).is_err()
+        assert (try snapshot(s,p.id)).is_err()
+        assert (try duplicate(s,p.id)).is_err()
+        assert snapshots(s,p.id)?.len()==1
+        assert list(s)?.len()==4
+        assert studio.get(load(s,p.id)?.meta,"EPUB 表紙")==cover
+        studio.set(mut p.meta,"EPUB 表紙",std.path.join(directory,existing))
+        studio.set(mut p.meta,"EPUB 口絵","")
+        save(s,p)?
+        for work in [duplicate(s,p.id)?,restore(s,backup(s,p.id)?)?] {
+            let loaded = load(s,work.id)?
+            assert studio.get(loaded.meta,"EPUB 表紙")==std.path.join(project_dir(s,work.id)?,existing)
+            assert studio.get(loaded.meta,"EPUB 口絵").is_empty()
+            let files = read_zip_import(publish_epub(s,work.id)?)?
+            assert std.bytes.eq(files[epub_file(files,"EPUB/cover.png")?].bytes,png)
+            assert !(try epub_file(files,"EPUB/frontispiece.jpg")).is_ok()
+        }
+    }
+}
+
+test "Backup restore and duplicate remap generation sources while preserving analysis and quotations" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-backup-sources")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let id = new_id()?
+        let map = studio.Generation {id:new_id()?,project_id:id.clone(),operation:"深掘り",prompt:"マップ生成",output:"提案",status:"Succeeded",created:1}
+        let review = studio.Generation {id:new_id()?,project_id:id.clone(),operation:"詳細レビュー・文章",prompt:"詳細レビュー",output:"指摘",status:"Succeeded",created:2}
+        let analysis = studio.Generation {id:new_id()?,project_id:id.clone(),operation:"Character",job_id:"analysis-job",status:"Succeeded",created:3}
+        let quote = "引用 ${review.id}"
+        let fact = studio.Fact {category:"Character",name:"旅人",key:"名前",value:"旅人",chapter_id:"chapter",start:0,end:quote.len(),evidence:quote.clone(),run_id:analysis.job_id.clone(),model:"Test",created:3}
+        let derived = studio.chronology.Issue {severity:"Warning",type:"Character",description:"解析の指摘",suggested_fix:"照合",chapter_id:"chapter",start:0,end:quote.len(),evidence:quote.clone(),fact_index:0,source_run:analysis.job_id.clone()}
+        let ai = studio.chronology.Issue {severity:"Warning",type:"Review",description:"詳細レビュー指摘",suggested_fix:"確認",chapter_id:"chapter",start:0,end:quote.len(),evidence:quote.clone(),source_run:review.id.clone(),confidence:90,decision:"採用"}
+        let p = studio.Project {id,title:"合成作品",chapters:[studio.Chapter {id:"chapter",title:"章",body:quote.clone()}],
+            map:studio.MindMap {nodes:[studio.MapNode {id:"idea",title:"提案",origin:"AI 深掘り · 生成履歴 ${map.id}",evidence:quote.clone()},
+                studio.MapNode {id:"manual",title:"手入力",origin:"手入力 ${map.id}"}]},facts:[fact],findings:[ai,derived]}
+        save(s,p)?
+        for generation in [map.clone(),review.clone(),analysis.clone()] { record(s,generation)? }
+        let before = std.json.encode(load(s,p.id)?)
+        let history_before = std.json.encode(history(s,p.id)?)
+        let restored = restore(s,backup(s,p.id)?)?
+        let copied = duplicate(s,p.id)?
+        let reopened = open(tmp.path())?
+        for work in [restored,copied] {
+            let loaded = load(reopened,work.id)?
+            let runs = history(reopened,work.id)?
+            assert runs.len()==3 && runs[0].id!=map.id && runs[1].id!=review.id && runs[2].id!=analysis.id
+            for generation in runs { assert generation.project_id==work.id }
+            assert runs[0].prompt==map.prompt && runs[0].output==map.output
+            assert runs[1].prompt==review.prompt && runs[1].output==review.output
+            assert loaded.map.nodes[0].origin=="AI 深掘り · 生成履歴 ${runs[0].id}"
+            assert loaded.map.nodes[0].evidence==quote
+            assert loaded.map.nodes[1].origin==p.map.nodes[1].origin
+            assert loaded.findings[0].source_run==runs[1].id
+            assert loaded.findings[0].evidence==quote && loaded.findings[0].start==0 && loaded.findings[0].end==quote.len()
+            assert loaded.findings[0].decision=="採用" && loaded.findings[0].confidence==90
+            assert std.json.encode(loaded.findings[1])==std.json.encode(p.findings[1])
+            assert std.json.encode(loaded.facts)==std.json.encode(p.facts)
+            assert loaded.chapters[0].body==quote
+        }
+        assert std.json.encode(load(reopened,p.id)?)==before
+        assert std.json.encode(history(reopened,p.id)?)==history_before
+    }
+}
+
 test "Project Package restores production data, Unicode assets and the original ID without exporting local settings" {
     provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
         let tmp = std.test.TempDir.with_prefix("fablespindle-package")?
