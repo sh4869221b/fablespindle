@@ -6,15 +6,30 @@ pub enum Request {
     ConfigureVision(str),
     Unload,
     Generate { prompt: str, options: inference.Options },
+    GenerateSemantic(GroupInput),
+    Semantic(SemanticInput),
     GenerateGroup(Vec<GroupInput>)
 }
 
-pub struct GroupInput { pub prompt:str, pub options:inference.Options }
+pub struct SemanticInput {
+    pub root:str
+    pub project:studio.Project
+    pub model:str
+    pub query:str
+    pub chapter:u64 = std.u64.MAX
+}
+
+pub struct GroupInput {
+    pub prompt:str
+    pub options:inference.Options
+    pub semantic:Option<SemanticInput> = .None
+}
 pub struct GroupResult {
     pub output:str = ""
     pub stats:inference.Stats = inference.Stats {}
     pub failure:Option<inference.Error> = .None
     pub done:bool = false
+    pub semantic_context:str = ""
 }
 
 pub struct Inspection { pub path: str, pub info: inference.Capabilities, pub bytes: u64 }
@@ -29,6 +44,9 @@ pub enum Update {
     GroupToken { index:u64, text:str, stats:inference.Stats },
     GroupDone { index:u64, stats:inference.Stats, failure:Option<inference.Error> },
     GroupFinished,
+    SemanticProgress {done:u64,total:u64,reused:u64,updated:u64},
+    SemanticFinished {hits:Vec<studio.semantic.Hit>,cancelled:bool},
+    SemanticContext {index:u64,text:str},
     Failed { error: inference.Error, stats: inference.Stats, loaded: Option<inference.Capabilities> }
 }
 
@@ -61,7 +79,7 @@ pub fn shutdown(b: Bus) {
 }
 
 @derive(Copy,Eq)
-pub enum Status { Empty, Inspecting, Loading, Ready, Generating, Stopping, Unloading, Failed }
+pub enum Status { Empty, Inspecting, Loading, Ready, Generating, Searching, Stopping, Unloading, Failed }
 
 pub struct Manager {
     pub status: Status = .Empty
@@ -72,10 +90,17 @@ pub struct Manager {
     pub output: str = ""
     pub failure: Option<inference.Error> = .None
     pub group:Vec<GroupResult> = []
+    pub semantic_hits:Vec<studio.semantic.Hit> = []
+    pub semantic_context:str = ""
+    pub semantic_done:u64 = 0
+    pub semantic_total:u64 = 0
+    pub semantic_reused:u64 = 0
+    pub semantic_updated:u64 = 0
+    pub semantic_cancelled:bool = false
 }
 
 pub fn busy(m: Manager) -> bool {
-    m.status is .Inspecting | .Loading | .Unloading | .Generating | .Stopping
+    m.status is .Inspecting | .Loading | .Unloading | .Generating | .Searching | .Stopping
 }
 
 pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
@@ -84,7 +109,8 @@ pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
         .Load { .. } | .ConfigureVision(_) => Status.Loading,
         .Inspect(_) => Status.Inspecting,
         .Unload => Status.Unloading,
-        .Generate { .. } | .GenerateGroup(_) => Status.Generating
+        .Generate { .. } | .GenerateGroup(_) | .GenerateSemantic(_) => Status.Generating,
+        .Semantic(_) => Status.Searching
     }
     if status == .Generating && m.loaded.is_none() { return false }
     if request is .ConfigureVision(_) && m.loaded.is_none() { return false }
@@ -100,6 +126,15 @@ pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
     b.slot_stops.store(0u32,.Release)
     if b.requests.try_send(move request).is_err() { return false }
     m.group.clear()
+    m.semantic_context=""
+    m.semantic_done=0
+    m.semantic_total=0
+    m.semantic_reused=0
+    m.semantic_updated=0
+    if status==.Searching {
+        m.semantic_hits.clear()
+        m.semantic_cancelled=false
+    }
     for _ in 0..size { m.group.push(GroupResult {}) }
     m.status = status
     m.failure = .None
@@ -142,7 +177,7 @@ priv fn group_totals(mut m:Manager) {
 }
 
 pub fn stop(b: Bus, mut m: Manager) {
-    if m.status == .Generating {
+    if m.status == .Generating || m.status == .Searching {
         b.stop.store(true,.Release)
         m.status = .Stopping
     }
@@ -191,6 +226,21 @@ pub fn poll(b: Bus, mut m: Manager) -> bool {
                 }
             },
             .GroupFinished => { m.status = .Ready },
+            .SemanticProgress {done,total,reused,updated} => {
+                m.semantic_done=done
+                m.semantic_total=total
+                m.semantic_reused=reused
+                m.semantic_updated=updated
+            },
+            .SemanticFinished {hits,cancelled} => {
+                m.semantic_hits=move hits
+                m.semantic_cancelled=cancelled
+                m.status=if m.loaded.is_some() {.Ready} else {.Empty}
+            },
+            .SemanticContext {index,text} => {
+                if m.group.is_empty() {m.semantic_context=move text}
+                else if index<m.group.len() {m.group[index].semantic_context=move text}
+            },
             .Failed { error, stats, loaded } => {
                 if m.status != .Inspecting { m.stats = move stats }
                 m.loaded = move loaded
@@ -208,7 +258,8 @@ priv fn group_done(b:Bus,index:u64,stats:inference.Stats,move failure:Option<inf
 
 // The model is owned once by this worker. Advance a token (or prefill block)
 // from each live session in order so no context shares its KV or sampler.
-priv fn execute_group(b:Bus,mut engine:inference.Engine,inputs:[GroupInput]) -> Update needs {inference.Native} {
+priv fn execute_group(b:Bus,mut engine:inference.Engine,inputs:[GroupInput]) -> Update
+    needs {inference.Native,std.sys.Fs,std.sys.Clock,std.sys.Stdio} {
     let count = inputs.len()
     let info = inference.live_capabilities(engine)
     let allowed = if info is .Some(loaded) { inference.concurrency(loaded,"4",group_context(inputs),"Balanced") } else { 0u64 }
@@ -220,13 +271,32 @@ priv fn execute_group(b:Bus,mut engine:inference.Engine,inputs:[GroupInput]) -> 
     }
     let active = [false;4]
     let deadlines = [0u64;4]
+    let prompts=Vec.new<Option<str>>()
+    // Complete the embedding requests before any generation context becomes
+    // active. Each slot receives only its own work's search results.
     for index in 0..count {
+        if group_stopped(b,index) {
+            prompts.push(.None)
+            group_done(b,index,inference.Stats {cancelled:true},.None)
+            continue
+        }
+        match try semantic_prompt(b,mut engine,inputs[index],index) {
+            .Ok(prompt)=>prompts.push(.Some(prompt.clone())),
+            .Err(error)=>{
+                prompts.push(.None)
+                if group_stopped(b,index) {group_done(b,index,inference.Stats {cancelled:true},.None)}
+                else {group_done(b,index,inference.Stats {},.Some(error.clone()))}
+            }
+        }
+    }
+    for index in 0..count {
+        let .Some(prompt)=prompts[index] else {continue}
         if group_stopped(b,index) {
             group_done(b,index,inference.Stats {cancelled:true},.None)
             continue
         }
         let input = inputs[index]
-        let result = try inference.begin_slot(mut engine,index,input.prompt,input.options)
+        let result = try inference.begin_slot(mut engine,index,prompt,input.options)
         match move result {
             .Ok(_) => {
                 active[index] = true
@@ -280,7 +350,7 @@ priv fn execute_group(b:Bus,mut engine:inference.Engine,inputs:[GroupInput]) -> 
 }
 
 priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Update
-    needs { std.sys.Fs, std.sys.Stdio, inference.Native } fails { inference.Error } {
+    needs { std.sys.Fs,std.sys.Clock, std.sys.Stdio, inference.Native } fails { inference.Error } {
     match request {
         .Inspect(path) => {
             let bytes = try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.len } catch {
@@ -304,9 +374,33 @@ priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Updat
             .Unloaded
         },
         .GenerateGroup(inputs) => execute_group(b,mut engine,inputs),
-        .Generate { prompt, options } => {
+        .Generate { prompt, options } => execute_one(b,mut engine,GroupInput {prompt:prompt.clone(),options:options.clone()})?,
+        .GenerateSemantic(input) => execute_one(b,mut engine,input)?,
+        .Semantic(input) => {
+            let result=try search_embeddings(b,mut engine,input,0)
+            match move result {
+                .Ok(hits)=>.SemanticFinished {hits:move hits,cancelled:false},
+                .Err(error)=>{
+                    if group_stopped(b,0) {.SemanticFinished {hits:[],cancelled:true}}
+                    else {.Failed {error:move error,stats:inference.Stats {},loaded:inference.live_capabilities(engine)}}
+                }
+            }
+        }
+    }
+}
+
+priv fn execute_one(b:Bus,mut engine:inference.Engine,input:GroupInput) -> Update
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Stdio,inference.Native} fails {inference.Error} {
+            let prompt = try { semantic_prompt(b,mut engine,input,0)? } catch {
+                inference.Error {message,kind} => {
+                    if group_stopped(b,0) {return .Finished(inference.Stats {cancelled:true})}
+                    return .Failed {error:inference.Error {message,kind},stats:inference.Stats {},
+                        loaded:inference.live_capabilities(engine)}
+                }
+            }
+            if group_stopped(b,0) {return .Finished(inference.Stats {cancelled:true})}
             let deadline = std.perf.now_ns()+300_000_000_000
-            let opts = options.clone()
+            let opts = input.options.clone()
             inference.prepare_media(mut engine,mut opts)?
             try { inference.begin(mut engine,prompt,opts)? } catch {
                 inference.Error { message, kind } => return .Failed {
@@ -336,11 +430,9 @@ priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Updat
             }
             if inference.live_capabilities(engine) is .Some(info) { let _ = b.updates.send(.Memory(move info)) }
             .Finished(inference.stats(engine))
-        }
-    }
 }
 
-pub fn run(b: Bus) needs { std.sys.Fs, std.sys.Stdio, inference.Native } {
+pub fn run(b: Bus) needs { std.sys.Fs,std.sys.Clock, std.sys.Stdio, inference.Native } {
     let engine = inference.new()
     defer inference.close(mut engine)
     loop {

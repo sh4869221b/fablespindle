@@ -110,6 +110,7 @@ priv fn library_preview(mut f: app.ui.Frame, s: AppState, mut side: f64, index: 
 priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
     if s.nav.page == .Library {
         button(mut f,.Center,mut y,"TXT・Markdown・EPUB を取り込む…","import_text",false)
+        button(mut f,.Center,mut y,"Project Package を取り込む…","import_text",false)
         if s.library.is_empty() {
             heading(mut f,.Center,mut y,"物語の始まり")
             paragraph(mut f,.Center,mut y,"新しい作品を作って、アイデアや原稿をここから育てましょう。")

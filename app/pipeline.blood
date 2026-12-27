@@ -68,10 +68,14 @@ priv fn fail_job(mut s:AppState,disk:app.disk.Bus,j:studio.Job,message:str) {
 }
 
 priv fn load_for_job(mut s:AppState,models:app.model.Bus,j:studio.Job) -> bool fails {store.Error} {
-    if s.model.loaded.is_some() && j.model.is_empty() { return true }
+    let requested = job_model(s,j)
+    if s.model.loaded.is_some() && requested.is_empty() { return true }
     for i in 0..s.settings.registered.len() {
         let model = s.settings.registered[i]
-        if model.path != j.model { continue }
+        if model.path != requested { continue }
+        if !profile_supported(model,studio.profiles.purpose(j)) {
+            fail store.Error {message:"未対応のモデルです。モデル画面で用途と対応するモデルを確認してください"}
+        }
         let device = device_index(s.settings,model.backend)
         if s.model.loaded is .Some(info) && info.backend == model.backend && info.device_index == device && s.loaded_path == model.path { return true }
         let path = model.path.clone()
@@ -258,12 +262,15 @@ priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
             continue
         }
         let prompt = "${run.record.prompt}\n\n${run.record.context}"
-        inputs.push(app.model.GroupInput {prompt,options:move opts})
+        let semantic = semantic_input(s,w.project,run,opts)
+        inputs.push(app.model.GroupInput {prompt,options:move opts,semantic})
         s.workers.push(move run)
         s.working.push(move w)
     }
     if inputs.is_empty() { return }
-    let ok = if inputs.len() == 1 {
+    let ok = if inputs.len() == 1 && inputs[0].semantic.is_some() {
+        app.model.submit(models,mut s.model,.GenerateSemantic(inputs[0].clone()))
+    } else if inputs.len() == 1 {
         app.model.submit(models,mut s.model,.Generate {prompt:inputs[0].prompt.clone(),options:inputs[0].options.clone()})
     } else { app.model.submit_group(models,mut s.model,move inputs) }
     if !ok {

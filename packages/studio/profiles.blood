@@ -1,0 +1,49 @@
+namespace studio.profiles
+
+pub fn uses() -> Vec<str> {
+    ["発想・企画","マップ","人物","世界設定","プロット","章構成","執筆","章要約","状態更新","解析・抽出","推敲","レビュー","整合性","画像","一括制作"]
+}
+
+pub fn purpose(j:studio.Job) -> str {
+    match j.kind {
+        "Map" => "マップ", "Vision" => "画像", "Rewrite" => "推敲",
+        _ => match j.stage {
+            "企画" | "作品情報" => "発想・企画",
+            "人物" | "人物関係" => "人物",
+            "設定" => "世界設定",
+            "プロット" | "章構成" | "章要約" => j.stage.clone(),
+            "物語状態" => "状態更新",
+            "詳細レビュー" => if studio.get(j.options,"レビュー段階") == "1" { "整合性" } else { "レビュー" },
+            "本文解析" => if j.target == "Review Novel" { "レビュー" } else { "解析・抽出" },
+            _ => "執筆"
+        }
+    }
+}
+
+pub fn model_key(use:str) -> str {
+    if use == "解析・抽出" { "Analysis Model" } else { "Model / $use" }
+}
+
+pub fn assigned(p:studio.Settings,use:str) -> str { studio.get(p.options,model_key(use)) }
+
+pub fn prompt(p:studio.Settings,use:str) -> str {
+    let active = studio.get(p.options,"Prompt / $use")
+    if active.is_empty() { return "" }
+    for rule in p.prompts {
+        if rule.purpose == use && rule.name == active { return rule.text.clone() }
+    }
+    ""
+}
+
+pub fn instructions(p:studio.Settings,j:studio.Job) -> str {
+    let use = purpose(j)
+    let extra = prompt(p,use)
+    let result = ""
+    if !extra.is_empty() { result.push("\n【$use の追加方針】\n$extra") }
+    if j.kind == "Batch" {
+        let overall = prompt(p,"一括制作")
+        if !overall.is_empty() { result.push("\n【一括制作の追加方針】\n$overall") }
+    }
+    if !result.is_empty() { result.push("\n指定された出力形式と原文照合の条件は必ず維持してください。") }
+    result
+}

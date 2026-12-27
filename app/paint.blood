@@ -177,13 +177,17 @@ priv fn lines(cr: u64, l: app.layout.Layout, doc: app.editor.Editor, focus: bool
         Cairo.size(cr,l.font.to_f64())
         let at = r.start
         let x = l.left
+        let ink = if heading { p.gold } else { p.ink }
+        color(cr,ink)
         while at < r.end {
             let g = std.text.cluster_in(l.text,at,r.end)
             if l.text.byte(at) == 9 { x = x + 4.0*l.col }
             else {
                 let tint = if heading || (!doc.preedit.is_empty() && at>=lo && at<hi) { p.gold } else { p.ink }
                 if x+l.font.to_f64() >= l.left+l.horizontal && x <= l.left+l.horizontal+l.width {
-                    label(cr,x,baseline,l.text[at..g.end],tint)?
+                    if tint != ink { ink = tint; color(cr,ink) }
+                    Cairo.move_to(cr,x,baseline)
+                    Cairo.text(cr,std.ffi.CStr.from_str(l.text[at..g.end])?)
                 }
                 x = x + g.width.to_f64()*l.col
             }

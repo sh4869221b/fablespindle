@@ -23,8 +23,13 @@ priv fn progress_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
 
 priv fn generation_settings(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     heading(mut f,.Right,mut side,"単章生成")
-    if s.model.loaded is .Some(info) {
-        row(mut f,.Right,mut side,56.0,card_item(.Item,info.model_name,info.backend,"models",0))
+    if can_generate(s,"執筆") || can_generate(s,"推敲") {
+        if s.model.loaded is .Some(info) {
+            row(mut f,.Right,mut side,56.0,card_item(.Item,info.model_name,info.backend,"models",0))
+        }
+        if !studio.profiles.assigned(s.settings,"執筆").is_empty() {
+            caption(mut f,.Right,mut side,"執筆  ·  ${profile_name(s.settings,"執筆")}")
+        }
         if s.generation.current.is_none() {
             button(mut f,.Right,mut side,"この章を生成    Ctrl G","generate",true)
             pair(mut f,.Right,mut side,("連続章生成","series"),("全編生成","series-all"))

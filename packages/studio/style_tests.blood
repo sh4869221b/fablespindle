@@ -1,0 +1,50 @@
+namespace studio.style
+
+test "writing style measures Japanese narrative and quoted speech without counting Markdown headings or fences" {
+    let p = studio.Project {id:"p",title:"岬",chapters:[
+        studio.Chapter {id:"a",title:"朝",body:"# 見出し\n私は海を見た。\n「私は行く」\n風の音を聞いた。\n```\nコードは分析外\n```",updated:1},
+        studio.Chapter {id:"b",title:"昼",body:"澪は歩いた。葵が走った。値は3.14です。",updated:2}
+    ],entities:[
+        studio.Entity {id:"m",kind:"Character",name:"澪"},
+        studio.Entity {id:"a",kind:"Character",name:"葵"}
+    ]}
+    let first = analyze(p,"a")
+    assert first.metrics.characters == 21
+    assert first.metrics.sentence_count == 3
+    assert first.metrics.dialogue_characters == 6 && first.metrics.narration_characters == 15
+    assert first.metrics.average_sentence == 7.0
+    assert studio.get(first.fields,"人称") == "一人称"
+    assert studio.get(first.fields,"文体") == "常体（だ・である調）"
+    assert studio.get(first.fields,"文末傾向") == "過去形の文末が多い"
+    assert studio.get(first.fields,"語彙傾向").contains("異なり率")
+    let second = analyze(p,"b")
+    assert second.metrics.sentence_count == 3
+    assert studio.get(second.fields,"人称") == "三人称"
+    assert second.metrics.lexical_runs >= second.metrics.lexical_types
+    let whole = analyze(p,"")
+    assert whole.sources.len() == 2
+    assert whole.metrics.characters == first.metrics.characters+second.metrics.characters
+    assert whole.metrics.dialogue_percent+whole.metrics.narration_percent > 99.9
+}
+
+test "writing style draft is separate from selected reusable profile and checks changed chapters" {
+    let p = studio.Project {id:"p",title:"岬",chapters:[
+        studio.Chapter {id:"a",title:"原稿",body:"私は波の音を聞いた。",updated:1}
+    ]}
+    let measured = analyze(p,"")
+    p.style_draft = .Some(measured.clone())
+    assert instruction(p).is_empty()
+    let approved = measured.clone()
+    approved.id = "selected"
+    studio.set(mut approved.fields,"視点","語り手の主観")
+    p.style_profiles.push(move approved)
+    p.style_selected = "selected"
+    assert field(p,"人称") == "一人称"
+    assert instruction(p).contains("語り手の主観")
+    assert current(p,measured)
+    p.chapters[0].updated = 2
+    assert !current(p,measured)
+    let restored = std.json.decode<studio.Project>(std.json.encode(p))?
+    assert restored.style_profiles.len() == 1 && restored.style_draft.is_some()
+    assert field(restored,"人称") == "一人称"
+}

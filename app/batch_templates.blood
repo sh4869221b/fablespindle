@@ -1,0 +1,56 @@
+namespace app
+
+priv fn template_list(mut f:app.ui.Frame,p:studio.Settings,mut y:f64) {
+    if p.batch_templates.is_empty() {
+        paragraph(mut f,.Overlay,mut y,"まだテンプレートがありません。一括制作の条件を保存しておくと別の制作に使えます。")
+    }
+    for i in 0..p.batch_templates.len() {
+        let t = p.batch_templates[i]
+        let mode = studio.get(t.fields,"モード")
+        let count = studio.get(t.fields,"作品数")
+        let chapters = studio.get(t.fields,"章数")
+        row(mut f,.Overlay,mut y,56.0,card_item(.Item,t.name,"$mode　$count 作品 · 各 $chapters 章","template-pick",i))
+    }
+}
+
+priv fn template_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool fails {store.Error} {
+    if cmd.id == "template-save" {
+        let name = studio.get(batch_options(b.work),"一括制作名")
+        input(mut b,"制作条件のテンプレート名","template-name",0,name)
+        return true
+    }
+    if cmd.id == "template-list" { dialog(mut b,"batch-templates","制作条件を選択","",0); return true }
+    if cmd.id == "template-pick" {
+        if cmd.index >= b.work.settings.batch_templates.len() { return true }
+        b.work.batch_fields = b.work.settings.batch_templates[cmd.index].fields.clone()
+        b.work.batch_config = true
+        dismiss(mut b)
+        notice(mut b.work,"条件を読み込みました。編集後に新しい一括制作を開始できます",false)
+        return true
+    }
+    let overwrite = cmd.id == "confirm" && b.work.nav.key == "template-replace"
+    if !overwrite && !(cmd.id == "apply" && b.work.nav.key == "template-name") { return false }
+    if b.work.pending > 0 { fail store.Error {message:"保存の完了をお待ちください"} }
+    let name = if overwrite { b.choices[0].clone() } else { b.field.body.trim() }
+    if name.is_empty() { fail store.Error {message:"テンプレート名を入力してください"} }
+    let options = batch_options(b.work)
+    let _ = try {studio.batch.configure(options)?} catch {studio.batch.Invalid {message} => fail store.Error {message}}
+    let fields = studio.batch.defaults(b.work.settings)
+    for f in mut fields { f.value = studio.get(options,f.key) }
+    for key in ["共有元","EPUB 文字組み"] { studio.set(mut fields,key,studio.get(options,key)) }
+    let p = b.work.settings.clone()
+    if !overwrite {
+        for t in p.batch_templates {
+            if t.name != name { continue }
+            b.choices = [name.clone()]
+            b.work.confirm_text = "「$name」の制作条件を置き換えます。進行中のジョブや作成済みの作品は変更しません。"
+            dialog(mut b,"confirm","テンプレートを更新","template-replace",0)
+            return true
+        }
+    }
+    p.batch_templates.retain({ t => t.name != name })
+    p.batch_templates.push(studio.BatchTemplate {name,fields})
+    dismiss(mut b)
+    send_disk(mut b.work,disk,.Settings(move p))
+    true
+}

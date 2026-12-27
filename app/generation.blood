@@ -17,6 +17,10 @@ priv fn generation_defaults() -> Vec<str> {
 
 priv fn generation_value(s:AppState, k:u64) -> str {
     let key = generation_keys()[k].clone()
+    if k >= 5 && k <= 7 {
+        let chosen = studio.style.field(s.project,key)
+        if !chosen.is_empty() { return chosen }
+    }
     if k == 4 && s.nav.chapter < s.project.chapters.len() {
         let count = studio.get(s.project.chapters[s.nav.chapter].outline,key)
         if !count.is_empty() && count != "なし" { return count }
@@ -134,6 +138,8 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     } else if kind is .Some(k) {
         structured_instruction(s,k,operation,multiple,id)
     } else { chapter_instruction(s,j) }
+    if kind.is_none() && j.kind != "Map" { instruction.push(studio.style.instruction(s.project)) }
+    instruction.push(studio.profiles.instructions(s.settings,j))
     if j.kind == "Derivative" { instruction.push("\n${derivative_brief(s,j.target)}") }
     let system = option_value(s.project,"System Prompt","あなたは日本語の小説制作を支援します。作品の既存設定と指示を守ってください。")
     instruction = "$system\n$instruction"
@@ -162,7 +168,9 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     if !extra.is_empty() { instruction.push("\n追記  $extra") }
     if j.kind == "Map" && info.structured { options.grammar = studio.map_ai.grammar(operation) }
     let target = if operation == "章構成を生成" { s.project.chapters.len() } else { index }
-    let context = try { studio.context.build(s.project,target,operation,instruction,options.context,options.max_tokens)? } catch {
+    let limit = if kind is .Some(.Summary) | .Some(.State) { options.context }
+        else { semantic_context_limit(s,options.context,options.max_tokens,instruction) }
+    let context = try { studio.context.build(s.project,target,operation,instruction,limit,options.max_tokens)? } catch {
         studio.context.TooLong { message } => fail store.Error { message }
     }
     if info.structured && kind is .Some(k) {

@@ -1,0 +1,137 @@
+namespace inference
+
+// The embedding encoder is CPU-only and independent of the active
+// generation model; both use the worker's single llama.cpp backend lifetime.
+struct Embedding {
+    model:Model
+    context:Context
+    batch:Batch
+    key:str
+    dimensions:u64
+    limit:u32
+}
+
+fn close_embedding(mut engine:Engine) needs {Native} {
+    if engine.embedding is .Some(e) {
+        Llama.free_batch(e.batch)
+        Llama.free_context(e.context)
+        Llama.free_model(e.model)
+    }
+    engine.embedding = .None
+}
+
+pub fn prepare_embedding(mut engine:Engine,path:str) -> str needs {Native,std.sys.Fs,std.sys.Stdio} fails {Error} {
+    if any_active(engine) {fail Error {kind:.Busy,message:"現在の生成終了後に意味検索を実行してください"}}
+    try {
+        if Llama.version().to_str()?!="1.2.0-dev" {
+            fail Error {kind:.Model,message:"未検証の libllama"}
+        }
+        let full = std.sys.Fs.resolve(path)?
+        let file = std.sys.Fs.stat(full)?
+        if file.kind != .File {fail Error {kind:.Model,message:"埋め込み用のローカル GGUF を指定してください"}}
+        // File information is part of the vector cache identity. Reload and
+        // regenerate cached vectors if the selected GGUF has been replaced.
+        let key = "$full\n${file.len}\n${file.modified.ns}\n${file.changed.ns}"
+        if engine.embedding is .Some(e) && e.key == key {return key}
+        let info = inspect(full)?
+        if info.architecture != "bert" {
+            fail Error {kind:.Unsupported,message:"意味検索は検証済みの E5/BERT エンコーダーに対応します"}
+        }
+        let .Some(gguf) = Llama.gguf_open(std.ffi.CStr.from_str(full)?,GgufParams {}) else {
+            fail Error {kind:.Model,message:"埋め込みモデルの情報を取得できません"}
+        }
+        defer Llama.gguf_free(gguf)
+        let basename = std.text.lower(gguf_text(gguf,c"general.basename")?)
+        let name = std.text.lower(gguf_text(gguf,c"general.name")?)
+        if (!basename.contains("e5") && !name.contains("e5")) ||
+            (gguf_number(gguf,c"bert.pooling_type")? ?? 0u32) != 1 || info.context < 500 {
+            fail Error {kind:.Unsupported,message:"E5 の mean pooling 対応 GGUF を指定してください"}
+        }
+        let _ = backend("cpu",0,false)?
+        if !engine.initialized {Llama.backend_init();engine.initialized=true}
+        close_embedding(mut engine)
+        let params = Llama.model_params()
+        params.progress_callback=Llama.quiet_load().raw()
+        params.n_gpu_layers=0
+        let devices = Llama.alloc(8)
+        if devices==0 {fail Error {kind:.Memory,message:"埋め込みモデルのデバイス情報を確保できません"}}
+        defer Llama.free(devices)
+        std.ffi.MutPtr.from_raw<u64>(devices).write(0)
+        params.devices=devices
+        let .Some(model) = Llama.load(std.ffi.CStr.from_str(full)?,move params) else {
+            fail Error {kind:.Model,message:"埋め込みモデルをロードできません"}
+        }
+        let retained = false
+        defer if !retained {Llama.free_model(model)}
+        if Llama.has_encoder(model) && Llama.has_decoder(model) {
+            fail Error {kind:.Unsupported,message:"埋め込み用エンコーダーではありません"}
+        }
+        let params_ctx = Llama.context_params()
+        let limit = std.num.min(512u32,info.context)
+        params_ctx.n_ctx=limit
+        params_ctx.n_batch=limit
+        params_ctx.n_ubatch=limit
+        params_ctx.n_threads=8
+        params_ctx.n_threads_batch=8
+        params_ctx.embeddings=true
+        params_ctx.pooling_type=1
+        params_ctx.attention_type=1
+        let .Some(context) = Llama.context(model,move params_ctx) else {
+            fail Error {kind:.Memory,message:"埋め込み用コンテキストを確保できません"}
+        }
+        defer if !retained {Llama.free_context(context)}
+        if Llama.pooling(context)!=1 {fail Error {kind:.Unsupported,message:"mean pooling を設定できません"}}
+        let .Some(batch) = Llama.batch(context) else {
+            fail Error {kind:.Memory,message:"埋め込み用バッチを確保できません"}
+        }
+        defer if !retained {Llama.free_batch(batch)}
+        let dimensions = Llama.model_embedding_out(model)
+        if dimensions<=0 || dimensions>4096 {fail Error {kind:.Unsupported,message:"埋め込みの次元数が未対応です"}}
+        engine.embedding=.Some(Embedding {model,context,batch,key:key.clone(),dimensions:dimensions.to_u64(),limit})
+        retained=true
+        key
+    } catch {
+        Error {message,kind}=>fail Error {message,kind},
+        ProbeError {message,..}=>fail Error {kind:.Model,message},
+        std.sys.IoError {..}=>fail Error {kind:.Model,message:"埋め込み用 GGUF を読み込めません"},
+        std.Malformed {..}=>fail Error {kind:.Corrupt,message:"埋め込みモデルの情報が不正です"}
+    }
+}
+
+pub fn embed(engine:Engine,text:str,query:bool) -> Vec<f32> needs {Native} fails {Error} {
+    let .Some(e) = engine.embedding else {fail Error {kind:.Model,message:"埋め込みモデルをロードしてください"}}
+    let input = if query {"query: $text"} else {"passage: $text"}
+    let tokens = Vec.filled<i32>(e.limit.to_u64(),0)
+    let size = Llama.tokenize(Llama.vocab(e.model),input,input.len().to_i32(),mut tokens,e.limit.to_i32(),true,false)
+    if size<=0 || size>e.limit.to_i32() {
+        fail Error {kind:.Context,message:"意味検索の入力がエンコーダーの上限を超えています"}
+    }
+    let memory = Llama.memory(e.context)
+    if memory!=0 {Llama.clear_memory(memory,true)}
+    Llama.clear(e.batch)
+    for i in 0..size.to_u64() {
+        let at = Llama.add(e.batch,0,tokens[i])
+        if at<0 || !Llama.set_pos(e.batch,at,[i.to_i32()]) || !Llama.output_embedding(e.batch,at,true) {
+            fail Error {kind:.Generation,message:"埋め込み用入力を設定できません"}
+        }
+    }
+    if Llama.process(e.context,0,e.batch)!=0 {
+        fail Error {kind:.Generation,message:"埋め込みの計算に失敗しました"}
+    }
+    Llama.synchronize(e.context)
+    let address = Llama.embedding_row(e.context,0)
+    if address==0 {fail Error {kind:.Generation,message:"埋め込み結果を取得できません"}}
+    let ptr = std.ffi.MutPtr.from_raw<f32>(address)
+    let vector = Vec.new<f32>()
+    let squared = 0.0f64
+    for i in 0..e.dimensions {
+        let value = ptr.read_at(i)
+        if !std.f32.is_finite(value) {fail Error {kind:.Generation,message:"埋め込み結果が不正です"}}
+        squared+=value.to_f64()*value.to_f64()
+        vector.push(value)
+    }
+    if squared<=0.0 {fail Error {kind:.Generation,message:"有効な埋め込み結果がありません"}}
+    let norm = std.f64.sqrt(squared)
+    for i in 0..vector.len() {vector[i]=(vector[i].to_f64()/norm).to_f32()}
+    vector
+}

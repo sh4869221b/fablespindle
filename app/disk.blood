@@ -4,6 +4,7 @@ pub enum Request {
     Start,
     Search(str),
     Import(str),
+    AnalyzeStyle {project_id:str,chapter_id:str},
     UpdateJobs { changed:Vec<studio.Job>,removed:Vec<str> },
     BeginJob(studio.Job),
     CreateBatch(studio.batch.Plan),
@@ -27,6 +28,7 @@ pub enum Request {
 }
 
 pub enum Reply {
+    StyleAnalyzed {project_id:str,draft:studio.style.Profile},
     Found { query:str,hits:Vec<studio.Hit> },
     JobReady { project:studio.Project, job:studio.Job },
     JobSaved { job:studio.Job, project:studio.Project, runs:Vec<studio.Generation> },
@@ -86,6 +88,10 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, std.mem.Arena } fails { store.Error } {
     match cmd {
         .Search(query) => .Found { query:query.clone(),hits:store.search(s,query)? },
+        .AnalyzeStyle {project_id,chapter_id} => {
+            let p = store.load(s,project_id)?
+            .StyleAnalyzed {project_id:project_id.clone(),draft:studio.style.analyze(p,chapter_id)}
+        },
         .Import(path) => open_work(s,store.import_source(s,path)?)?,
         .UpdateJobs { changed,removed } => { store.update_jobs(s,changed,removed)?; .Recorded },
         .CreateBatch(plan) => {
@@ -120,8 +126,13 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             } else { .JobReady { project,job:job.clone() } }
         },
         .Checkpoint { project,job,runs } => {
-            store.checkpoint(s,project,job,runs)?
-            .JobSaved { job:job.clone(), project:project.clone(), runs:runs.clone() }
+            let updated = project.clone()
+            if job.target == "Reconstruct Project" && job.stage != "本文解析" && !runs.is_empty() &&
+                runs[0].operation == studio.analysis.mode_label("Foreshadowing Details") {
+                updated.style_draft = .Some(studio.style.analyze(updated,""))
+            }
+            store.checkpoint(s,updated,job,runs)?
+            .JobSaved { job:job.clone(), project:move updated, runs:runs.clone() }
         },
         .Start => .Started { jobs:store.recover_jobs(s)?,root:root.clone(), prefs:store.settings(s)?, works:store.list(s)? },
         .Derive {parent,relation,plot,record} => {
@@ -157,7 +168,8 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
                 let p = store.load(s,job.project_id)?
                 let directory = std.path.join(store.project_dir(s,job.project_id)?,"exports")
                 provide { std.mem.Arena } { app.map_export(p,directory,job.stage)? }
-            } else { store.publish_named(s,job.project_id,job.stage,studio.get(job.options,"接頭辞"))? }
+            } else if job.stage == "package" { store.export_package(s,job.project_id)? }
+            else { store.publish_named(s,job.project_id,job.stage,studio.get(job.options,"接頭辞"))? }
             let done = job.clone()
             done.status = "Completed"
             done.cursor = 1

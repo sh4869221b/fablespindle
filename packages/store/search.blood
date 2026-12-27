@@ -7,13 +7,14 @@ pub fn search(s:ProjectStore,query:str) -> Vec<studio.Hit> needs { std.sys.Fs,st
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             let hits = Vec.new<studio.Hit>()
             for row in sql.query_as<ProjectRow>("SELECT id,directory,data FROM projects ORDER BY id", [])? {
-                let p = load_project(row,false)?
+                let rows = chapter_rows(row.id)?
+                let p = decode_project(row,rows,false)?
                 for hit in studio.search_metadata(p,term) { hits.push(hit.clone()) }
                 // Read one saved revision at a time. This keeps chapter bodies
                 // out of the library catalogue and the result set.
-                for chapter_row in sql.query_as<ChapterRow>("SELECT id,file,data FROM chapters WHERE project_id=? ORDER BY position", [sql.text(row.id)])? {
-                    let chapter = std.json.decode<studio.Chapter>(chapter_row.data)?
-                    let body = std.sys.Fs.read_text(chapter_path(row.directory,chapter_row.file))?
+                for i in 0..rows.len() {
+                    let chapter = p.chapters[i]
+                    let body = std.sys.Fs.read_text(chapter_path(row.directory,rows[i].file))?
                     let target = studio.SearchTarget { kind:"Manuscript",id:chapter.id.clone(),label:"本文 · ${chapter.title}" }
                     studio.match_text(mut hits,row.id,target,body,term)
                 }

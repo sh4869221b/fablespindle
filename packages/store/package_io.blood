@@ -1,0 +1,282 @@
+namespace store
+
+priv const PACKAGE_MIME:str = "application/vnd.fablespindle.project+zip"
+
+@derive(std.Json)
+priv struct ProjectPackage {
+    version:u32
+    project:studio.Project
+}
+
+priv fn package_material(path:str) -> bool {
+    import_archive_path(path) && (path.starts_with("assets/") || path.starts_with("images/"))
+}
+
+priv fn package_clean_fields(mut p:studio.Project) {
+    // Local model selection and batch execution cannot travel with a
+    // standalone work. Analysis candidates retain their recorded model name.
+    p.meta.retain({f => f.key != "モデル" && f.key != "使用モデル" &&
+        f.key != "Batch ID" && f.key != "一括制作名" && f.key != "作品番号" && f.key != "共有元"})
+    p.meta.retain({f => f.key != "EPUB 素材フォルダー" || f.value == "assets/epub"})
+}
+
+priv fn package_reference(mut p:studio.Project,key:str,path:str) {
+    p.meta.retain({field => field.key != key})
+    if !path.is_empty() { studio.set(mut p.meta,key,path) }
+}
+
+priv fn package_add(mut zip:EpubZip,name:str,data:[u8]) fails {Error} {
+    if zip.count >= 10000 || data.len()>134217728 || zip.bytes.len()+data.len()+name.len()+30>536870912 {
+        fail Error {message:"Project Package のサイズまたは項目数が上限を超えています"}
+    }
+    add_epub_entry(mut zip,name,data)?
+}
+
+priv fn package_assets(mut zip:EpubZip,mut names:Set<str>,directory:str,relative:str)
+    needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+    let current = std.path.join(directory,relative)
+    expect_kind(current,.Dir)?
+    let listing = std.sys.Fs.list_lossless(current)?
+    if !listing.invalid.is_empty() { fail Error {message:"Project Package に保存できない素材ファイル名があります"} }
+    for entry in listing.entries {
+        let file = "$relative/${entry.name}"
+        if !package_material(file) { fail Error {message:"Project Package に保存できない素材パスがあります"} }
+        let path = std.path.join(directory,file)
+        let info = std.sys.Fs.lstat(path)?
+        if info.kind == .Dir {
+            package_assets(mut zip,mut names,directory,file)?
+        } else if info.kind == .File {
+            if info.len>134217728 { fail Error {message:"Project Package の素材が128MiBを超えています"} }
+            package_add(mut zip,file,std.sys.Fs.read(path)?)?
+            let _ = names.insert(file)
+        } else { fail Error {message:"Project Package の素材には通常のファイルとディレクトリのみ使用できます"} }
+    }
+}
+
+priv fn package_image_extension(bytes:[u8]) -> str {
+    if bytes.len()>=8 && std.bytes.eq(bytes[..8],[137u8,80u8,78u8,71u8,13u8,10u8,26u8,10u8]) { return "png" }
+    if bytes.len()>=3 && std.bytes.eq(bytes[..3],[255u8,216u8,255u8]) { return "jpg" }
+    ""
+}
+
+priv fn package_name_taken(names:Set<str>,name:str) -> bool {
+    for existing in names.items_view() {
+        if existing == name || existing.starts_with("$name/") { return true }
+    }
+    false
+}
+
+priv fn package_image(mut zip:EpubZip,mut names:Set<str>,directory:str,path:str,tag:str) -> str
+    needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+    if path.is_empty() { return "" }
+    let source = if package_material(path) { std.path.join(directory,path) } else {
+        if !std.path.is_abs(path) { fail Error {message:"表紙・口絵の画像パスが不正です"} }
+        path.clone()
+    }
+    expect_kind(source,.File)?
+    if std.sys.Fs.lstat(source)?.len>134217728 { fail Error {message:"Project Package の画像が128MiBを超えています"} }
+    let data = std.sys.Fs.read(source)?
+    let ext = package_image_extension(data)
+    if ext.is_empty() { fail Error {message:"Project Package の表紙・口絵には PNG または JPEG を指定してください"} }
+    let root = std.sys.Fs.resolve(directory)?
+    let actual = std.sys.Fs.resolve(source)?
+    let prefix = "$root/"
+    if actual.starts_with(prefix) {
+        let relative = actual[prefix.len()..].clone()
+        if package_material(relative) && names.contains(relative) { return relative }
+    }
+    // The user explicitly selected an external cover or frontispiece.
+    // Include its image data under a package-relative name, not its
+    // previous machine's path.
+    let i = 1u64
+    let relative = "images/package-$tag.$ext"
+    while package_name_taken(names,relative) {
+        i += 1
+        relative = "images/package-$tag-$i.$ext"
+    }
+    package_add(mut zip,relative,data)?
+    let _ = names.insert(relative.clone())
+    relative
+}
+
+pub fn export_package(s:ProjectStore,id:str) -> str
+    needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let p = load(s,id)?
+    let directory = project_dir(s,id)?
+    let zip = EpubZip {}
+    let names = Set.new<str>()
+    try {
+        package_add(mut zip,"mimetype",std.bytes.of_str(PACKAGE_MIME))?
+        for folder in ["assets","images"] { package_assets(mut zip,mut names,directory,folder)? }
+        let cover = package_image(mut zip,mut names,directory,studio.get(p.meta,"EPUB 表紙"),"cover")?
+        let front = package_image(mut zip,mut names,directory,studio.get(p.meta,"EPUB 口絵"),"frontispiece")?
+        package_reference(mut p,"EPUB 表紙",cover)
+        package_reference(mut p,"EPUB 口絵",front)
+        package_clean_fields(mut p)
+        for i in 0..p.chapters.len() {
+            package_add(mut zip,"manuscript/${i+1}.md",std.bytes.of_str(p.chapters[i].body))?
+            p.chapters[i].body = ""
+        }
+        package_add(mut zip,"project.json",std.bytes.of_str(std.json.encode(ProjectPackage {version:1,project:p.clone()})))?
+        let bytes = finish_epub(move zip)?
+        let destination = export_destination(s,p,"fspkg","")?
+        std.sys.Fs.write_durable(destination,bytes,.Stable)?
+        destination
+    } catch {
+        Error {message} => fail Error {message},
+        std.sys.IoError {path,kind} => fail Error {message:"Project Package を書き出せませんでした: $path $kind"}
+    }
+}
+
+priv fn package_required(index:Map<str,u64>,name:str) -> u64 fails {Error} {
+    index.get_cloned(name) ?? fail Error {message:"Project Package に必要な項目がありません: $name"}
+}
+
+priv fn package_body(data:[u8]) -> str fails {Error} {
+    try {
+        let text = std.text.from_utf8_slice(data)?
+        if text.contains("\0") { fail Error {message:"Project Package の原稿に使用できない文字があります"} }
+        text
+    } catch {
+        Error {message} => fail Error {message},
+        std.Malformed {..} => fail Error {message:"Project Package の原稿がUTF-8ではありません"}
+    }
+}
+
+priv fn package_load_chapters(mut p:studio.Project,index:Map<str,u64>,files:[ImportedFile]) fails {Error} {
+    let expected = Set.new<str>()
+    for name in ["mimetype","project.json"] { let _ = expected.insert(name.clone()) }
+    for i in 0..p.chapters.len() {
+        let name = "manuscript/${i+1}.md"
+        let at = package_required(index,name)?
+        if !p.chapters[i].body.is_empty() { fail Error {message:"Project Package 内で原稿が重複しています"} }
+        p.chapters[i].body = package_body(files[at].bytes)?
+        let _ = expected.insert(name)
+    }
+    for file in files {
+        if !expected.contains(file.path) && !package_material(file.path) {
+            fail Error {message:"Project Package に未対応のファイルがあります"}
+        }
+    }
+}
+
+priv fn package_validate(p:studio.Project,index:Map<str,u64>,files:[ImportedFile]) fails {Error} {
+    if !(try std.Uuid.parse(p.id)).is_ok() { fail Error {message:"Project Package の作品IDが不正です"} }
+    let ids = Set.new<str>()
+    for c in p.chapters {
+        if c.id.is_empty() || !ids.insert(c.id.clone()) { fail Error {message:"Project Package の章IDが不正です"} }
+        let marks = Set.new<str>()
+        for m in c.marks {
+            if m.id.is_empty() || !marks.insert(m.id.clone()) || m.start > m.end || m.end > c.body.len() ||
+                c.body.floor_char_boundary(m.start) != m.start || c.body.floor_char_boundary(m.end) != m.end {
+                fail Error {message:"Project Package の原稿の目印が不正です"}
+            }
+        }
+    }
+    let entities = Set.new<str>()
+    for entity in p.entities {
+        if entity.id.is_empty() || !entities.insert(entity.id.clone()) { fail Error {message:"Project Package の設定IDが不正です"} }
+    }
+    for entity in p.entities {
+        for link in entity.links {
+            if !entities.contains(link.target) { fail Error {message:"Project Package の関連設定が見つかりません"} }
+        }
+    }
+    let nodes = Set.new<str>()
+    for node in p.map.nodes {
+        if node.id.is_empty() || !nodes.insert(node.id.clone()) { fail Error {message:"Project Package のマインドマップが不正です"} }
+    }
+    for edge in p.map.edges {
+        if !nodes.contains(edge.from_id) || !nodes.contains(edge.to_id) {
+            fail Error {message:"Project Package のマインドマップに参照先のない関係があります"}
+        }
+    }
+    for field in p.meta {
+        if field.key != "EPUB 表紙" && field.key != "EPUB 口絵" { continue }
+        if field.value.is_empty() { continue }
+        if !package_material(field.value) { fail Error {message:"Project Package の画像参照は同梱素材である必要があります"} }
+        let at = package_required(index,field.value)?
+        if package_image_extension(files[at].bytes).is_empty() { fail Error {message:"Project Package の同梱画像が不正です"} }
+    }
+}
+
+priv fn package_restore_materials(files:[ImportedFile],directory:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+    let parents = Set.new<str>()
+    for file in files {
+        if !package_material(file.path) { continue }
+        let path = std.path.join(directory,file.path)
+        if std.path.parent_view(path) is .Some(parent) {
+            std.sys.Fs.make_dir_all(parent.clone())?
+            let at:str = parent.to_owned()
+            while at != directory {
+                let _ = parents.insert(at.clone())
+                let .Some(next) = std.path.parent_view(at) else { break }
+                at = next.to_owned()
+            }
+        }
+        std.sys.Fs.write_durable(path,file.bytes,.Stable)?
+    }
+    for path in parents.items_view() { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))? }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(directory))?
+}
+
+priv fn package_id_used(s:ProjectStore,id:str) -> bool needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    try {
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            sql.scalar_opt<i64>("SELECT 1 FROM projects WHERE id=?",[sql.text(id)])?.is_some()
+        }
+    } catch {
+        _ => fail Error {message:"Project Package の作品IDを確認できません"}
+    }
+}
+
+pub fn import_package(s:ProjectStore,path:str) -> studio.Project
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,ImportArchive,std.mem.Arena} fails {Error} {
+    let files = read_zip_import(path)?
+    let index = Map.new<str,u64>()
+    for i in 0..files.len() { let _ = index.insert(files[i].path.clone(),i) }
+    let mime = package_required(index,"mimetype")?
+    if !std.bytes.eq(files[mime].bytes,std.bytes.of_str(PACKAGE_MIME)) { fail Error {message:"FableSpindle Project Package を指定してください"} }
+    let metadata = package_required(index,"project.json")?
+    let data = try { std.json.decode<ProjectPackage>(package_body(files[metadata].bytes)?)? } catch {
+        Error {message} => fail Error {message},
+        std.json.Bad {..} => fail Error {message:"Project Package の作品情報が不正です"}
+    }
+    if data.version != 1 { fail Error {message:"Project Package のバージョンが未対応です"} }
+    let p = data.project.clone()
+    package_load_chapters(mut p,index,files)?
+    package_validate(p,index,files)?
+    package_clean_fields(mut p)
+    let original = p.id.clone()
+    let projects = settings(s)?.projects
+    try {
+        if package_id_used(s,p.id)? || std.sys.Fs.exists(std.path.join(projects,p.id))? {
+            p.id = new_id()?
+            studio.set(mut p.meta,"Package 元作品ID",original)
+        }
+        let directory = std.path.join(projects,p.id)
+        if package_id_used(s,p.id)? { fail Error {message:"Project Package の作品IDが既に使用されています"} }
+        std.sys.Fs.create_dir(directory)?
+        package_restore_materials(files,directory)?
+        for key in ["EPUB 表紙","EPUB 口絵"] {
+            let relative = studio.get(p.meta,key)
+            if !relative.is_empty() { package_reference(mut p,key,std.path.join(directory,relative)) }
+            else { package_reference(mut p,key,"") }
+        }
+        p.opened = 0
+        // Publish the project with its original chapter and entity IDs
+        // only after material files are safely in the newly created folder.
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            if sql.scalar_opt<i64>("SELECT 1 FROM projects WHERE id=?",[sql.text(p.id)])?.is_some() {
+                fail Error {message:"Project Package の作品IDが既に使用されています"}
+            }
+            save_project(s,p,[],.None)?
+        }
+        p
+    } catch {
+        Error {message} => fail Error {message},
+        std.sys.IoError {path:failed_path,kind} => fail Error {message:"Project Package を取り込めませんでした: $failed_path $kind"},
+        _ => fail Error {message:"Project Package の作品を保存できませんでした"}
+    }
+}

@@ -22,6 +22,7 @@ pub struct Layout {
     pub preedit_end: u64 = 0
     pub replaced_end: u64 = 0
     pub rows: Vec<Row> = []
+    pub wrap_columns: u64 = 0
     pub first: u64 = 0
     pub visible: u64 = 1
     pub left: f64 = 0.0
@@ -177,11 +178,16 @@ pub fn page(mut l: Layout, doc: app.editor.Editor, r: app.ui.Rect, prefs: studio
 
 priv fn compose_rows(mut l: Layout, doc: app.editor.Editor, wrapping: bool) {
     l.caret = caret(doc)
-    l.text = display(doc)
+    let text = display(doc)
     l.preedit_start = app.editor.start(doc)
     l.preedit_end = l.preedit_start + doc.preedit.len()
     l.replaced_end = if doc.preedit.is_empty() { l.preedit_start } else { app.editor.end(doc) }
-    l.rows = wrap(l.text,if wrapping { std.num.max(1.0,l.width/l.col).to_u64() } else { std.u64.MAX })
+    let columns = if wrapping { std.num.max(1.0,l.width/l.col).to_u64() } else { std.u64.MAX }
+    if l.wrap_columns != columns || l.text != text {
+        l.text = move text
+        l.rows = wrap(l.text,columns)
+        l.wrap_columns = columns
+    }
     let idx = row_at(l.rows,l.caret)
     if wrapping { l.horizontal = 0.0 }
     else {

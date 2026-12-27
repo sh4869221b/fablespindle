@@ -277,6 +277,14 @@ priv fn dispatch_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,job:s
         if index >= s.project.chapters.len() { fail store.Error { message:"対象の章が削除されています" } }
         if index != s.nav.chapter { fail store.Error { message:"対象の章に移動して再開してください" } }
     }
+    if studio.job_index(s.jobs,j.id) == s.jobs.len() {
+        j.model = job_model(s,j)
+        if !j.model.is_empty() && !load_for_job(mut s,models,j)? {
+            s.selected_job = j.id.clone()
+            remember_job(mut s,disk,j)
+            return
+        }
+    }
     j.attempts += 1
     j.status = "Running"
     j.error = ""
@@ -290,8 +298,12 @@ priv fn dispatch_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,job:s
         s.model.stats = inference.Stats {}
         s.model.output = repair
         studio.set(mut j.options,"JSON修復","")
-    } else if !app.model.submit(models,mut s.model,.Generate { prompt,options:move opts }) {
-        fail store.Error { message:"生成を開始できません" }
+    } else {
+        let lookup = semantic_input(s,s.project,run,opts)
+        let request = if lookup.is_some() {
+            app.model.Request.GenerateSemantic(app.model.GroupInput {prompt,options:move opts,semantic:move lookup})
+        } else { app.model.Request.Generate {prompt,options:move opts} }
+        if !app.model.submit(models,mut s.model,move request) { fail store.Error { message:"生成を開始できません" } }
     }
     j.generation_id = run.record.id.clone()
     s.running = j.id.clone()

@@ -37,7 +37,7 @@ pub fn defaults(prefs:studio.Settings) -> Vec<studio.Field> {
             "作品数" => "Default Novel Count", "並行度" => "Concurrency",
             "再試行回数" => "Failed Retry Count", _ => k.clone()
         }
-        if k == "モデル" { studio.set(mut fields,k,prefs.default_model) }
+        if k == "モデル" { studio.set(mut fields,k,value(prefs.options,studio.profiles.model_key("一括制作"),prefs.default_model)) }
         else { studio.set(mut fields,k,value(prefs.options,setting,values[i])) }
     }
     for key in finishes() {

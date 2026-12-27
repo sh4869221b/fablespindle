@@ -25,6 +25,8 @@ pub fn search_range(source:str,query:str) -> Option<(u64,u64)> {
     let direct = source.find(query) ?? source.len()
     if direct < source.len() { return .Some((direct,direct+query.len())) }
     let folded_query = std.text.lower(query)
+    // A kana or kanji search cannot gain a match by folding the whole chapter.
+    if folded_query == std.text.upper(query) { return .None }
     let folded = std.text.lower(source)
     let at = folded.find(folded_query) ?? return .None
     let end = at+folded_query.len()

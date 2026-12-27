@@ -1,0 +1,364 @@
+namespace studio.style
+
+@derive(std.Json)
+pub struct SourceChapter {
+    pub id:str
+    pub title:str
+    pub updated:i64
+    pub characters:u64
+}
+
+@derive(std.Json)
+pub struct Metrics {
+    pub characters:u64 = 0
+    pub sentence_count:u64 = 0
+    pub average_sentence:f64 = 0.0
+    pub dialogue_characters:u64 = 0
+    pub narration_characters:u64 = 0
+    pub short_sentences:u64 = 0
+    pub long_sentences:u64 = 0
+    pub kanji_characters:u64 = 0
+    pub katakana_characters:u64 = 0
+    pub hiragana_characters:u64 = 0
+    pub alphabet_characters:u64 = 0
+    pub lexical_runs:u64 = 0
+    pub lexical_types:u64 = 0
+    pub dialogue_percent:f64 = 0.0
+    pub narration_percent:f64 = 0.0
+    pub evidence:Vec<studio.Field> = []
+}
+
+@derive(std.Json)
+pub struct Profile {
+    pub id:str = ""
+    pub title:str = "文体候補"
+    pub scope:str = ""
+    pub sources:Vec<SourceChapter> = []
+    pub metrics:Metrics = Metrics {}
+    pub fields:Vec<studio.Field> = []
+    pub created:i64 = 0
+}
+
+pub fn keys() -> Vec<str> {
+    ["人称","視点","文体","語彙傾向","描写傾向","テンポ","文末傾向"]
+}
+
+priv struct Counts {
+    first:u64 = 0,
+    third:u64 = 0,
+    named_subjects:u64 = 0,
+    polite:u64 = 0,
+    plain:u64 = 0,
+    past:u64 = 0,
+    nonpast:u64 = 0,
+    negative:u64 = 0,
+    other_end:u64 = 0,
+    sensory:u64 = 0,
+    action:u64 = 0,
+    thought:u64 = 0
+}
+
+priv struct Scan {
+    metrics:Metrics = Metrics {},
+    counts:Counts = Counts {},
+    quotes:u64 = 0,
+    english_quote:bool = false,
+    sentence:u64 = 0,
+    has_content:bool = false
+}
+
+priv fn one_of(text:str,patterns:[str]) -> bool {
+    for pattern in patterns { if text.starts_with(pattern) { return true } }
+    false
+}
+
+priv fn ends_any(text:str,patterns:[str]) -> bool {
+    for pattern in patterns { if text.ends_with(pattern) { return true } }
+    false
+}
+
+priv fn narration_markers(mut c:Counts,text:str,known:[str]) {
+    if one_of(text,["私は","私が","私の","僕は","僕が","僕の","俺は","俺が","俺の","わたしは","ぼくは","おれは","I ","I'm"," my "]) { c.first += 1 }
+    if one_of(text,["彼は","彼が","彼の","彼女は","彼女が","彼女の","彼ら","少年は","少女は","男は","女は","he ","she ","He ","She "]) { c.third += 1 }
+    if one_of(text,known) { c.named_subjects += 1 }
+    if one_of(text,["光","影","色","風","音","声","匂い","香り","冷た","暖か","肌","景色"]) { c.sensory += 1 }
+    if one_of(text,["走","歩","掴","開","戻","進","登","降","飛","投","立ち","振り返"]) { c.action += 1 }
+    if one_of(text,["思う","思った","考え","感じ","記憶","心","気づ","悟","恐れ","期待","疑問"]) { c.thought += 1 }
+}
+
+priv fn classify_ending(mut c:Counts,text:str) {
+    let value = text.trim()
+    if ends_any(value,["です","ます","でした","ました","ません","ございました","でしょう"]) {
+        c.polite += 1
+    } else if ends_any(value,["だ","である","だった","であった","た","る","ない","ず"]) { c.plain += 1 }
+    if ends_any(value,["た","だ","でした","ました"]) { c.past += 1 }
+    else if ends_any(value,["ない","ません","ず"]) { c.negative += 1 }
+    else if ends_any(value,["る","う","く","す","む","ぬ","ぶ","います","です","ます","である"]) { c.nonpast += 1 }
+    else { c.other_end += 1 }
+}
+
+priv fn sentence_end(mut scan:Scan,ending:str,dialogue:bool) {
+    if scan.has_content {
+        scan.metrics.sentence_count += 1
+        if scan.sentence <= 25 { scan.metrics.short_sentences += 1 }
+        if scan.sentence >= 70 { scan.metrics.long_sentences += 1 }
+        if !dialogue { classify_ending(mut scan.counts,ending) }
+    }
+    scan.sentence = 0
+    scan.has_content = false
+}
+
+priv fn is_space(c:u32) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 13 || c == 0x3000 || c == 0x00a0
+}
+
+priv fn is_terminal(c:u32) -> bool {
+    c == 0x3002 || c == 0xff01 || c == 0xff1f || c == 33 || c == 63 || c == 46
+}
+
+priv fn decimal_point(text:str,at:u64) -> bool {
+    if at == 0 || at+1 >= text.len() { return false }
+    let previous = std.text.decode_char(text,text.floor_char_boundary(at-1)).c
+    let next = std.text.decode_char(text,at+1).c
+    previous >= 48 && previous <= 57 && next >= 48 && next <= 57
+}
+
+priv fn script_count(mut metrics:Metrics,c:u32) -> u32 {
+    if (c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0x9fff) ||
+        (c >= 0x20000 && c <= 0x323af) { metrics.kanji_characters += 1; return 1 }
+    else if c >= 0x3041 && c <= 0x309f { metrics.hiragana_characters += 1 }
+    else if (c >= 0x30a0 && c <= 0x30ff) || (c >= 0xff66 && c <= 0xff9d) { metrics.katakana_characters += 1; return 2 }
+    else if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+        (c >= 0xff21 && c <= 0xff3a) || (c >= 0xff41 && c <= 0xff5a) { metrics.alphabet_characters += 1; return 3 }
+    0
+}
+
+// Count contiguous kanji, katakana and alphabetic spellings as vocabulary
+// cues. Japanese morphological words are not assumed by this measurement.
+priv fn record_word(mut metrics:Metrics,mut distinct:Set<str>,move text:str,kind:u32) {
+    if kind == 0 || text.is_empty() || text.len() > 60 { return }
+    metrics.lexical_runs += 1
+    let key = if kind == 3 { std.text.lower(text) } else { move text }
+    let _ = distinct.insert(key)
+}
+
+priv fn scan_line(mut scan:Scan,mut distinct:Set<str>,names:Map<u32,Vec<str>>,line:str) {
+    let at = 0u64
+    let dialogue_last = false
+    let word_start = 0u64
+    let word_kind = 0u32
+    while at < line.len() {
+        let decoded = std.text.decode_char(line,at)
+        let c:u32 = decoded.c
+        if is_space(c) {
+            if word_kind != 0 {
+                if at-word_start <= 60 { record_word(mut scan.metrics,mut distinct,line[word_start..at].clone(),word_kind) }
+                word_kind = 0
+            }
+            at += decoded.len
+            continue
+        }
+        let opening = c == 0x300c || c == 0x300e || c == 0x201c
+        let closing = c == 0x300d || c == 0x300f || c == 0x201d
+        let quote = c == 34
+        let before = scan.quotes > 0 || scan.english_quote
+        if opening { scan.quotes += 1 }
+        else if quote { scan.english_quote = !scan.english_quote }
+        let dialogue = before || scan.quotes > 0 || scan.english_quote
+        if closing && scan.quotes > 0 { scan.quotes -= 1 }
+        scan.metrics.characters += 1
+        scan.sentence += 1
+        if dialogue { scan.metrics.dialogue_characters += 1 } else { scan.metrics.narration_characters += 1 }
+        let kind = script_count(mut scan.metrics,c)
+        if kind != word_kind {
+            if word_kind != 0 && at-word_start <= 60 { record_word(mut scan.metrics,mut distinct,line[word_start..at].clone(),word_kind) }
+            word_start = at
+            word_kind = kind
+        }
+        let terminal = is_terminal(c) && !(c == 46 && decimal_point(line,at))
+        if terminal {
+            sentence_end(mut scan,line[..at],dialogue)
+        } else if !opening && !closing && !quote {
+            scan.has_content = true
+            if !dialogue {
+                if names.get_view(c) is .Some(known) { narration_markers(mut scan.counts,line[at..],known[..]) }
+                else { narration_markers(mut scan.counts,line[at..],[]) }
+            }
+            dialogue_last = dialogue
+        }
+        at += decoded.len
+    }
+    if word_kind != 0 && at-word_start <= 60 { record_word(mut scan.metrics,mut distinct,line[word_start..at].clone(),word_kind) }
+    sentence_end(mut scan,line,dialogue_last)
+}
+
+priv fn markdown_heading(line:str) -> bool {
+    let i = 0u64
+    while i < line.len() && i < 6 && std.text.decode_char(line,i).c == 35 { i += 1 }
+    i > 0 && i < line.len() && std.text.decode_char(line,i).c == 32
+}
+
+priv fn scan_chapter(mut scan:Scan,mut distinct:Set<str>,names:Map<u32,Vec<str>>,body:str) {
+    scan.quotes = 0
+    scan.english_quote = false
+    let fenced = false
+    for line in body.split("\n") {
+        let stripped = line.trim()
+        if stripped.starts_with("```") || stripped.starts_with("~~~") { fenced = !fenced; continue }
+        if fenced || markdown_heading(stripped) { continue }
+        scan_line(mut scan,mut distinct,names,line)
+    }
+}
+
+priv fn names_for_analysis(p:studio.Project) -> Map<u32,Vec<str>> {
+    let names = Set.new<str>()
+    for entity in p.entities {
+        if entity.kind == "Character" { let _ = names.insert(entity.name.clone()) }
+    }
+    for fact in p.facts {
+        if fact.category == "Character" && studio.chronology.active(fact) && fact.classification == "Explicit" {
+            let _ = names.insert(fact.name.clone())
+        }
+    }
+    let markers = Map.new<u32,Vec<str>>()
+    for name in names.items_view() {
+        if name.is_empty() || name.len() > 72 || name == "作品" || name == "章" { continue }
+        let c:u32 = std.text.decode_char(name,0).c
+        let values:Vec<str> = markers.get_cloned(c) ?? []
+        values.push("${name}は")
+        values.push("${name}が")
+        markers.insert(c,values)
+    }
+    markers
+}
+
+pub fn percentage(count:u64,total:u64) -> f64 {
+    if total == 0 { 0.0 } else { count.to_f64()*100.0/total.to_f64() }
+}
+
+pub fn decimal(value:f64) -> str {
+    let scaled = (std.num.max(0.0,value)*10.0+0.5).to_u64()
+    "${scaled/10}.${scaled%10}"
+}
+
+priv fn inferred_fields(scan:Scan) -> Vec<studio.Field> {
+    let c = scan.counts
+    let m = scan.metrics
+    let fields = Vec.new<studio.Field>()
+    let person = if c.first == 0 && c.third == 0 && c.named_subjects == 0 { "未判定" }
+        else if c.first > c.third*2 { "一人称" }
+        else if c.third > c.first*2 || (c.first == 0 && c.named_subjects > 0) { "三人称" }
+        else { "未判定" }
+    studio.set(mut fields,"人称",person)
+    let pov = if person == "一人称" { "語り手の主観を通す視点" }
+        else if person == "三人称" && c.thought > 0 { "人物の内面に寄った三人称視点" }
+        else if person == "三人称" { "外から行動や情景を描く三人称視点" }
+        else { "未判定" }
+    studio.set(mut fields,"視点",pov)
+    let tone = if c.polite > c.plain { "敬体（です・ます調）" }
+        else if c.plain > c.polite { "常体（だ・である調）" }
+        else { "未判定" }
+    studio.set(mut fields,"文体",tone)
+    let kanji = decimal(percentage(m.kanji_characters,m.characters))
+    let hiragana = decimal(percentage(m.hiragana_characters,m.characters))
+    let katakana = decimal(percentage(m.katakana_characters,m.characters))
+    let alphabet = decimal(percentage(m.alphabet_characters,m.characters))
+    let diversity = decimal(percentage(m.lexical_types,m.lexical_runs))
+    studio.set(mut fields,"語彙傾向","漢字$kanji%・ひらがな$hiragana%・カタカナ$katakana%・アルファベット$alphabet%、表記列の異なり率$diversity%")
+    let description = if c.sensory == 0 && c.action == 0 && c.thought == 0 { "未判定" }
+        else if c.sensory > c.action && c.sensory > c.thought { "感覚・情景の描写が多い" }
+        else if c.action > c.sensory && c.action > c.thought { "動作・行動の描写が多い" }
+        else if c.thought > c.sensory && c.thought > c.action { "内面・認識の描写が多い" }
+        else { "情景・動作・内面の描写を組み合わせる" }
+    studio.set(mut fields,"描写傾向",description)
+    let pacing = if m.sentence_count == 0 { "未判定" }
+        else if m.average_sentence <= 25.0 && m.short_sentences > m.long_sentences { "短文中心でテンポが速い" }
+        else if m.average_sentence >= 55.0 && m.long_sentences >= m.short_sentences { "長文中心でゆったり進める" }
+        else { "短文と長文を組み合わせる" }
+    studio.set(mut fields,"テンポ",pacing)
+    let ending = if c.past == 0 && c.nonpast == 0 && c.negative == 0 { "未判定" }
+        else if c.past > c.nonpast && c.past > c.negative { "過去形の文末が多い" }
+        else if c.nonpast > c.past && c.nonpast > c.negative { "非過去形の文末が多い" }
+        else if c.negative > c.past && c.negative > c.nonpast { "否定形の文末が多い" }
+        else { "過去・非過去・否定形が混在する" }
+    studio.set(mut fields,"文末傾向",ending)
+    fields
+}
+
+pub fn analyze(p:studio.Project,chapter_id:str) -> Profile {
+    let scan = Scan {}
+    let distinct = Set.new<str>()
+    let names = names_for_analysis(p)
+    let profile = Profile {scope:chapter_id.clone(),title:if chapter_id.is_empty() { "作品全体の文体候補" } else { "章の文体候補" }}
+    for c in p.chapters {
+        if !chapter_id.is_empty() && chapter_id != c.id { continue }
+        if !chapter_id.is_empty() { profile.title = "${c.title}の文体候補" }
+        let before = scan.metrics.characters
+        scan_chapter(mut scan,mut distinct,names,c.body)
+        profile.sources.push(SourceChapter {id:c.id.clone(),title:c.title.clone(),updated:c.updated,
+            characters:scan.metrics.characters-before})
+    }
+    if scan.metrics.sentence_count != 0 {
+        scan.metrics.average_sentence = scan.metrics.characters.to_f64()/scan.metrics.sentence_count.to_f64()
+    }
+    scan.metrics.dialogue_percent = percentage(scan.metrics.dialogue_characters,scan.metrics.characters)
+    scan.metrics.narration_percent = percentage(scan.metrics.narration_characters,scan.metrics.characters)
+    scan.metrics.lexical_types = distinct.len()
+    let evidence = Vec.new<studio.Field>()
+    let c = scan.counts
+    studio.set(mut evidence,"一人称の語り手表現","${c.first}")
+    studio.set(mut evidence,"三人称の語り手表現","${c.third}")
+    studio.set(mut evidence,"登録・抽出済み人物名の主語表現","${c.named_subjects}")
+    studio.set(mut evidence,"丁寧な文末","${c.polite}")
+    studio.set(mut evidence,"常体の文末","${c.plain}")
+    studio.set(mut evidence,"過去形の文末","${c.past}")
+    studio.set(mut evidence,"非過去形の文末","${c.nonpast}")
+    studio.set(mut evidence,"否定形の文末","${c.negative}")
+    studio.set(mut evidence,"その他の文末","${c.other_end}")
+    studio.set(mut evidence,"感覚・情景の語句","${c.sensory}")
+    studio.set(mut evidence,"動作・行動の語句","${c.action}")
+    studio.set(mut evidence,"内面・認識の語句","${c.thought}")
+    scan.metrics.evidence = move evidence
+    profile.fields = inferred_fields(scan)
+    profile.metrics = scan.metrics.clone()
+    profile
+}
+
+pub fn current(p:studio.Project,profile:Profile) -> bool {
+    if profile.scope.is_empty() && p.chapters.len() != profile.sources.len() { return false }
+    for source in profile.sources {
+        let n = studio.chronology.chapter_index(p,source.id)
+        if n >= p.chapters.len() || p.chapters[n].updated != source.updated { return false }
+    }
+    !profile.sources.is_empty()
+}
+
+pub fn selected(p:studio.Project) -> u64 {
+    if !p.style_selected.is_empty() {
+        for i in 0..p.style_profiles.len() { if p.style_profiles[i].id == p.style_selected { return i } }
+    }
+    p.style_profiles.len()
+}
+
+pub fn field(p:studio.Project,key:str) -> str {
+    let n = selected(p)
+    if n >= p.style_profiles.len() { return "" }
+    let value = studio.get(p.style_profiles[n].fields,key)
+    if value == "未判定" { "" } else { value[..value.floor_char_boundary(std.num.min(value.len(),360u64))].clone() }
+}
+
+pub fn instruction(p:studio.Project) -> str {
+    let n = selected(p)
+    if n >= p.style_profiles.len() { return "" }
+    let profile = p.style_profiles[n]
+    let prompt = "\n選択中の文体プロファイルの特徴を反映してください。"
+    for key in keys() {
+        let value = field(p,key)
+        if !value.is_empty() { prompt.push("\n$key: $value") }
+    }
+    let m = profile.metrics
+    if m.characters > 0 && m.sentence_count > 0 {
+        prompt.push("\n参照した本文の平均文長 ${decimal(m.average_sentence)} 文字、会話・引用 ${decimal(m.dialogue_percent)}%、地の文 ${decimal(m.narration_percent)}%。")
+    }
+    prompt
+}

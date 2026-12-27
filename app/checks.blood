@@ -17,6 +17,7 @@ priv fn checks_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inferen
     if info.structured {opts.grammar = studio.checks.grammar(pass)}
     tune_job(j,info.context,mut opts)?
     let prompt = studio.checks.instruction(pass)
+    prompt.push(studio.profiles.instructions(s.settings,j))
     prompt.push("\n対象は第${n+1}章です。")
     let extra = studio.get(j.options,"追加指示")
     if !extra.is_empty() {prompt.push("\n$extra")}
@@ -177,7 +178,8 @@ priv fn checks_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd:A
         job.target = if detailed {"Detailed"} else {"Static"}
         job.total = 0
         if detailed {
-            let configured = studio.get(b.work.settings.options,"Analysis Model")
+            let configured = studio.profiles.assigned(b.work.settings,"レビュー")
+            if configured.is_empty() { configured = studio.get(b.work.settings.options,"Analysis Model") }
             if !configured.is_empty() {job.model=configured}
             if job.model.is_empty() {job.model=b.work.settings.default_model.clone()}
             if b.work.model.loaded.is_none() && job.model.is_empty() {fail store.Error {message:"詳細レビュー用のモデルを選んでください"}}

@@ -71,6 +71,7 @@ pub struct Engine {
     priv gpu_device: Option<Device> = .None
     priv info: Option<Capabilities> = .None
     priv media: Option<MediaContext> = .None
+    priv embedding: Option<Embedding> = .None
     priv sessions: Vec<Session> = []
 }
 
@@ -142,6 +143,7 @@ pub fn unload_model(mut engine: Engine) needs { Native } {
 
 pub fn close(mut engine: Engine) needs { Native } {
     unload_model(mut engine)
+    close_embedding(mut engine)
     if engine.initialized {
         Llama.backend_free()
         engine.initialized = false

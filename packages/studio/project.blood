@@ -63,6 +63,9 @@ pub struct Project {
     pub parent_id: str = ""
     pub relation: str = ""
     pub initial_state: Vec<Field> = []
+    pub style_profiles:Vec<studio.style.Profile> = []
+    pub style_selected:str = ""
+    pub style_draft:Option<studio.style.Profile> = .None
     pub created: i64 = 0
     pub updated: i64 = 0
     pub opened: i64 = 0

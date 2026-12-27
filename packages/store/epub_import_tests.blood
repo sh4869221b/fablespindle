@@ -38,6 +38,8 @@ test "EPUB export and import restore Japanese chapters, metadata and original bo
             assert studio.get(imported.meta,key) == studio.get(p.meta,key)
         }
         assert studio.get(imported.meta,"EPUB 取込目次").contains("第一章 朝\n第二章 夜")
+        assert studio.get(imported.meta,"仮タイトル") == "海辺の手紙"
+        assert studio.get(imported.meta,"説明") == "港で始まる旅"
         assert std.bytes.eq(std.sys.Fs.read(studio.get(imported.meta,"EPUB 表紙"))?,cover)
         let folder = project_dir(s,imported.id)?
         assert std.sys.Fs.exists(std.path.join(folder,"assets/epub/EPUB/package.opf"))?
@@ -136,12 +138,10 @@ test "UTF-8 ZIP filenames survive the native reader and percent-encoded EPUB lin
         let zip = EpubZip {}
         add_epub_text(mut zip,"OPS/雪.xhtml","<html/>")?
         let bytes = finish_epub(move zip)?
-        // The application exporter uses ASCII ZIP paths. This test emulates
-        // an externally authored archive with the ZIP UTF-8 flag in both
-        // headers for its Unicode filename.
-        bytes[7] = 8u8
+        // EPUB uses ASCII entry names, but portable project materials may
+        // contain Japanese names. Both ZIP headers must identify UTF-8.
         let central = std.bytes.load_u32_le(bytes,bytes.len()-6).to_u64()
-        bytes[central+9] = 8u8
+        assert bytes[7] == 8u8 && bytes[central+9] == 8u8
         let path = std.path.join(tmp.path(),"本.epub")
         std.sys.Fs.write(path,bytes)?
         let files = read_zip_import(path)?

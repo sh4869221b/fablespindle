@@ -1,0 +1,129 @@
+namespace app
+
+priv fn profile_name(p:studio.Settings,purpose:str) -> str {
+    let path = studio.profiles.assigned(p,purpose)
+    if path.is_empty() { return "現在のモデル・既定の設定" }
+    for m in p.registered { if m.path == path { return "${m.name} · ${m.backend}" } }
+    "指定モデルが見つかりません"
+}
+
+priv fn profiles_overlay(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    let p = s.settings
+    let uses = studio.profiles.uses()
+    if s.nav.dialog == "profiles" {
+        paragraph(mut f,.Overlay,mut y,"指定したモデルを処理の開始時に読み込みます。VRAM が足りないときは処理を止めます。")
+        for i in 0..uses.len() {
+            let label = uses[i]
+            let template = studio.get(p.options,"Prompt / $label")
+            let extra = if template.is_empty() { "" } else { "  ·  指示 $template" }
+            row(mut f,.Overlay,mut y,55.0,card_item(.Item,label,"${profile_name(p,label)}$extra","profile-select",i))
+        }
+        return
+    }
+    let use = uses[s.nav.index]
+    let selected = studio.profiles.assigned(p,use)
+    caption(mut f,.Overlay,mut y,"使用モデル")
+    for n in 0..p.registered.len()+1 {
+        let label = if n == 0 { "現在のモデル・既定の設定" } else { "${p.registered[n-1].name} · ${p.registered[n-1].backend}" }
+        let item = card_item(.Button,label,"","profile-model",n)
+        item.selected = if n == 0 { selected.is_empty() } else { selected == p.registered[n-1].path }
+        row(mut f,.Overlay,mut y,36.0,move item)
+    }
+    caption(mut f,.Overlay,mut y,"追加の指示")
+    let active = studio.get(p.options,"Prompt / $use")
+    let original = card_item(.Button,"標準の指示のみ","","profile-use",std.u64.MAX)
+    original.selected = active.is_empty()
+    row(mut f,.Overlay,mut y,36.0,move original)
+    for i in 0..p.prompts.len() {
+        let t = p.prompts[i]
+        if t.purpose != use { continue }
+        let item = card_item(.Button,t.name,"","profile-use",i)
+        item.selected = active == t.name
+        row(mut f,.Overlay,mut y,36.0,move item)
+        paragraph(mut f,.Overlay,mut y,t.text)
+        row(mut f,.Overlay,mut y,34.0,card_item(.Menu,"指示を編集","","profile-edit",i))
+    }
+    button(mut f,.Overlay,mut y,"指示を新規作成…","profile-new",true)
+    button(mut f,.Overlay,mut y,"用途の一覧に戻る","profile-menu",false)
+}
+
+priv fn profile_supported(m:studio.Model,use:str) -> bool {
+    if m.backend == "fake" { return m.architecture == "fake" }
+    m.architecture == "gemma4" && m.context > 0 && (use != "画像" || m.context >= 4096) &&
+        (m.backend == "cpu" || m.backend == "vulkan" || m.backend == "hip")
+}
+
+priv fn profiles_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool fails {store.Error} {
+    let key = b.work.nav.key
+    let applying = cmd.id == "apply" && key.starts_with("profile-")
+    if !cmd.id.starts_with("profile-") && !applying { return false }
+    if cmd.id == "profile-menu" {
+        dialog(mut b,"profiles","用途別モデルと指示","",0)
+        return true
+    }
+    let i = if cmd.id == "profile-select" { cmd.index } else { b.work.nav.index }
+    let use = studio.profiles.uses()[i].clone()
+    let p = b.work.settings.clone()
+    if cmd.id == "profile-select" {
+        dialog(mut b,"profile",use,"",i)
+        return true
+    }
+    if cmd.id == "profile-new" {
+        input(mut b,"$use の指示名","profile-name",i,"")
+        return true
+    }
+    if cmd.id == "profile-edit" {
+        let item = p.prompts[cmd.index]
+        b.choices = [item.name.clone()]
+        input(mut b,"$use · ${item.name}","profile-text",i,item.text)
+        return true
+    }
+    if applying && key == "profile-name" {
+        let name = b.field.body.trim()
+        if name.is_empty() { fail store.Error {message:"指示に名前をつけてください"} }
+        for item in p.prompts {
+            if item.purpose == use && item.name == name { fail store.Error {message:"同じ名前の指示があります。編集を選んでください"} }
+        }
+        b.choices = [name.clone()]
+        input(mut b,"$use · $name","profile-text",i,"")
+        return true
+    }
+    if b.work.pending > 0 { fail store.Error {message:"保存の完了をお待ちください"} }
+    if applying && key == "profile-text" {
+        let text = b.field.body.trim()
+        if text.is_empty() { fail store.Error {message:"指示を入力してください"} }
+        let name = b.choices[0].clone()
+        p.prompts.retain({ t => t.purpose != use || t.name != name })
+        p.prompts.push(studio.Prompt {purpose:use.clone(),name:name.clone(),text})
+        studio.set(mut p.options,"Prompt / $use",name)
+        dialog(mut b,"profile",use,"",i)
+    } else if cmd.id == "profile-model" {
+        let path = ""
+        if cmd.index > 0 {
+            let m = p.registered[cmd.index-1]
+            if !profile_supported(m,use) { fail store.Error {message:"この用途に対応を確認した Gemma 4 モデルを選んでください"} }
+            if use == "画像" && studio.get(p.options,"Image Projector: ${m.path}").is_empty() {
+                fail store.Error {message:"先にモデル画面で画像プロジェクターを確認してください"}
+            }
+            path = m.path.clone()
+        }
+        studio.set(mut p.options,studio.profiles.model_key(use),path)
+    } else if cmd.id == "profile-use" {
+        let name = if cmd.index == std.u64.MAX { "" } else { p.prompts[cmd.index].name.clone() }
+        studio.set(mut p.options,"Prompt / $use",name)
+    } else { return false }
+    send_disk(mut b.work,disk,.Settings(move p))
+    true
+}
+
+priv fn job_model(s:AppState,j:studio.Job) -> str {
+    if j.kind == "Batch" { return j.model.clone() }
+    let configured = studio.profiles.assigned(s.settings,studio.profiles.purpose(j))
+    if !configured.is_empty() { return configured }
+    if !j.model.is_empty() || s.model.loaded.is_some() { return j.model.clone() }
+    s.settings.default_model.clone()
+}
+
+priv fn can_generate(s:AppState,use:str) -> bool {
+    s.model.loaded.is_some() || !studio.profiles.assigned(s.settings,use).is_empty() || !s.settings.default_model.is_empty()
+}

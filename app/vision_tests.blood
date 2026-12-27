@@ -44,8 +44,10 @@ test "image appearance drafts require checked fields and persist only the select
             action(mut b,mut l,models,disk,Action {id:"vision-model"})?
             app.editor.insert(mut b.field,projector)
             action(mut b,mut l,models,disk,Action {id:"apply"})?
+            assert studio.get(b.work.settings.options,vision_projector_key(b.work)).is_empty()
             app.model.answer(models,mut engine,"")?
             assert tick(mut b,mut l,models,disk)
+            assert studio.get(b.work.settings.options,vision_projector_key(b.work)) == projector
             go(mut b,.Characters)
             assert vision_reason(b.work).is_empty()
             action(mut b,mut l,models,disk,Action {id:"vision-image"})?

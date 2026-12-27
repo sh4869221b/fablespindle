@@ -161,6 +161,10 @@ priv fn launch_production(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool
     let j = if series { series_job(b.work,b.work.nav.index == 1)? }
         else if selection { analysis_job(b,selection_modes()[cmd.index],2)? }
         else { analysis_job(b,cmd.name,cmd.index)? }
+    if series {
+        let selected = studio.profiles.assigned(b.work.settings,"執筆")
+        if !selected.is_empty() { j.model = selected }
+    }
     if j.model.is_empty() { j.model = b.work.settings.default_model.clone() }
     if b.work.model.loaded.is_none() && j.model.is_empty() { fail store.Error { message:"先にモデルを選んでください" } }
     if !b.work.nav.dialog.is_empty() { dismiss(mut b) }

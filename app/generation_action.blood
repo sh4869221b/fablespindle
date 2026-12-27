@@ -24,6 +24,7 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
     needs { std.sys.Clock, std.sys.Random } fails { store.Error } {
     let .Some(pending) = b.work.generation.review else { return }
     let run = pending.clone()
+    let extension = run.extension
     if run.record.project_id != b.work.project.id { fail store.Error { message:"生成した作品が開かれていません" } }
     if run.mapping {
         map_accept(mut b.work,run.record.operation,run.entity_id,run.record.id,run.map_nodes)?
@@ -88,7 +89,7 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
         review_close(mut b,disk,if selected { "選択した変更を採用" } else if append { "章末に追加" } else { "採用" })
         go(mut b,.Manuscript)
         l.reveal = true
-        start_run(mut b.work,models,disk,.Some(.Summary),"章要約")?
+        if !extension { start_run(mut b.work,models,disk,.Some(.Summary),"章要約")? }
     }
 }
 
@@ -101,7 +102,7 @@ priv fn generation_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bu
         b.work.confirm_text = "第${n+1}章の終了時点までの承認済みの要約と物語状態を使い、$next します。元の本文は採用するまで保持します。"
         dialog(mut b,"confirm","この章から続ける","continue-after",n)
     } else if cmd.id == "confirm" && b.work.nav.key == "continue-after" {
-        if b.work.model.loaded.is_none() || app.model.busy(b.work.model) || b.work.generation.review.is_some() {
+        if !can_generate(b.work,"執筆") || app.model.busy(b.work.model) || b.work.generation.review.is_some() {
             fail store.Error {message:"前の候補を確認し、モデルを準備してください"}
         }
         let target = b.work.nav.index+1

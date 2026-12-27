@@ -21,6 +21,7 @@ priv fn batch_setup(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     let fields = batch_options(s)
     let keys = studio.batch.options()
     caption(mut f,.Center,mut y,"新しい作品を本棚に追加します。既存の原稿は変更しません。")
+    pair(mut f,.Center,mut y,("条件を保存…","template-save"),("テンプレートを選択…","template-list"))
     for i in 0..keys.len() {
         let key = keys[i]
         let value = studio.get(fields,key)

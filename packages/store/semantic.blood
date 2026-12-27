@@ -1,0 +1,106 @@
+namespace store
+
+pub fn semantic_schema() needs {sql.Db} fails {sql.Error} {
+    let _=sql.exec("""
+        CREATE TABLE IF NOT EXISTS semantic_index(
+            project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            chunk_key TEXT NOT NULL,
+            model TEXT NOT NULL,
+            source_text TEXT NOT NULL,
+            vector BLOB NOT NULL,
+            PRIMARY KEY(project_id,chunk_key)
+        )
+    """,[])?
+}
+
+pub struct SemanticCache {
+    pub root:str
+    pub project_id:str
+    pub model:str
+}
+
+pub struct SemanticEntry {
+    pub key:str
+    pub model:str
+    pub source_text:str
+    pub vector:Vec<f32>
+}
+
+@derive(sql.Row)
+struct SemanticRow {chunk_key:str,model:str,source_text:str,vector:Vec<u8>}
+
+fn vector_bytes(vector:[f32]) -> Vec<u8> {
+    let bytes=Vec.new<u8>()
+    bytes.reserve(vector.len()*4)
+    for value in vector {
+        let bits=std.f32.to_bits(value)
+        for i in 0u32..4u32 {bytes.push(((bits>>(i*8))&255).to_u8())}
+    }
+    bytes
+}
+
+fn decoded_vector(bytes:[u8]) -> Vec<f32> {
+    if bytes.is_empty() || bytes.len()%4!=0 || bytes.len()/4>4096 {return []}
+    let values=Vec.new<f32>()
+    values.reserve(bytes.len()/4)
+    for i in 0..bytes.len()/4 {
+        let at=i*4
+        let bits=bytes[at].to_u32() | (bytes[at+1].to_u32()<<8) | (bytes[at+2].to_u32()<<16) | (bytes[at+3].to_u32()<<24)
+        let value=std.f32.from_bits(bits)
+        if !std.f32.is_finite(value) {return []}
+        values.push(value)
+    }
+    values
+}
+
+// Fetch only the selected work's derived index. No embeddings are included
+// in Project data, manuscript snapshots or the Library catalogue.
+pub fn semantic_cached(cache:SemanticCache) -> Vec<SemanticEntry> needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    try {
+        let path=std.path.join(cache.root,"app.db")
+        if std.sys.Fs.stat(path)?.kind!=.File {fail Error {message:"作品の保存先がありません"}}
+        provide {sql.sqlite.Open(path,.{})} {
+            let rows=sql.query_as<SemanticRow>("SELECT chunk_key,model,source_text,vector FROM semantic_index WHERE project_id=?",
+                [sql.text(cache.project_id)])?
+            let result=Vec.new<SemanticEntry>()
+            for entry in rows {
+                result.push(SemanticEntry {key:entry.chunk_key.clone(),model:entry.model.clone(),source_text:entry.source_text.clone(),
+                    vector:decoded_vector(entry.vector)})
+            }
+            result
+        }
+    } catch {
+        Error {message}=>fail Error {message},
+        std.sys.IoError {kind,..}=>fail Error {message:"意味検索の索引を開けませんでした：$kind"},
+        e=>fail Error {message:"意味検索の索引を読み込めませんでした：${e}"}
+    }
+}
+
+pub fn semantic_store(cache:SemanticCache,updates:[SemanticEntry],removed:[str]) needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    if updates.is_empty() && removed.is_empty() {return}
+    try {
+        let path=std.path.join(cache.root,"app.db")
+        provide {sql.sqlite.Open(path,.{})} {
+            let project=cache.project_id
+            let model=cache.model
+            sql.tx_write(|mut tx:sql.Tx| -> () {
+                for key in removed {
+                    let _=tx.exec(sql"DELETE FROM semantic_index WHERE project_id=$project AND chunk_key=$key")?
+                }
+                for item in updates {
+                    let key=item.key.clone()
+                    let input=item.source_text.clone()
+                    let vector=vector_bytes(item.vector)
+                    let _=tx.exec(sql"""
+                        INSERT INTO semantic_index(project_id,chunk_key,model,source_text,vector)
+                        VALUES($project,$key,$model,$input,$vector)
+                        ON CONFLICT(project_id,chunk_key) DO UPDATE SET model=excluded.model,
+                            source_text=excluded.source_text,vector=excluded.vector
+                    """)?
+                }
+            })?
+        }
+    } catch {
+        e=>fail Error {message:"意味検索の索引を保存できませんでした：${e}"}
+    }
+}

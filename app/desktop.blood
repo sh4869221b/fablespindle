@@ -33,6 +33,7 @@ pub struct AppState {
     pub settings: studio.Settings = studio.Settings {}
     pub model: app.model.Manager = app.model.Manager {}
     pub project: studio.Project = studio.Project { id: "", title: "" }
+    pub chapter_counts: (u64,u64) = chapter_counts("")
     pub library: Vec<studio.Project> = []
     pub history: Vec<studio.Generation> = []
     pub jobs: Vec<studio.Job> = []
@@ -46,6 +47,7 @@ pub struct AppState {
     pub model_job:str = ""
     pub importing: bool = false
     pub chronology: ChronologyState = ChronologyState {}
+    pub style: StyleState = StyleState {}
     pub analysis: AnalysisState = AnalysisState {}
     pub batch_fields:Vec<studio.Field> = []
     pub batch_id:str = ""

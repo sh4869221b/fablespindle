@@ -1,0 +1,135 @@
+namespace store
+
+test "Project Package restores production data, Unicode assets and the original ID without exporting local settings" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-package")?
+        defer std.test.TempDir.close(move tmp)?
+        let source = open(std.path.join(tmp.path(),"source"))?
+        let prefs = settings(source)?
+        prefs.default_model = "/private/source/model.gguf"
+        prefs.registered.push(studio.Model {path:"/private/source/model.gguf",name:"Test model"})
+        set_settings(source,prefs)?
+        let cover = std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?
+        let external = std.path.join(tmp.path(),"外部表紙.png")
+        std.sys.Fs.write(external,cover)?
+        let p = studio.Project {id:new_id()?,title:"港の手紙",status:"Writing",
+            idea:[studio.Field {key:"基本アイデア",value:"島を訪れる"}],
+            plot:[studio.Field {key:"展開",value:"船が港へ戻る"}],
+            entities:[
+                studio.Entity {id:"person",name:"ミナ",fields:[studio.Field {key:"職業",value:"配達員"}],links:[studio.Link {target:"harbor",kind:"現在地"}]},
+                studio.Entity {id:"harbor",name:"朝の港",kind:"Location"}
+            ],
+            chapters:[
+                studio.Chapter {id:"first",title:"第一章",body:"ミナは港に向かう。\n",marks:[studio.Mark {id:"mark",kind:"Note",text:"位置を確認",start:0,end:0}],
+                    outline:[studio.Field {key:"人物",value:"ミナ"}],summary:[studio.Field {key:"要約",value:"港へ到着"}]},
+                studio.Chapter {id:"second",title:"第二章",body:"船の灯りが見える。",state:[studio.Field {key:"現在地",value:"港"}]}
+            ],
+            facts:[studio.Fact {category:"Character",name:"ミナ",key:"名前",value:"ミナ",chapter_id:"first",start:0,end:6,
+                evidence:"ミナ",run_id:"analysis-run",model:"Example Model",created:5,classification:"Explicit",confidence:100,decision:"採用",entity_id:"person"}],
+            map:studio.MindMap {nodes:[
+                studio.MapNode {id:"idea",title:"旅"},
+                studio.MapNode {id:"place",title:"港",kind:"Location",x:20,y:30}
+            ],edges:[studio.MapEdge {from_id:"idea",to_id:"place",relation:"舞台"}]},
+            meta:[studio.Field {key:"仮タイトル",value:"夜の便り"},studio.Field {key:"ジャンル",value:"冒険"},
+                studio.Field {key:"モデル",value:"/private/source/model.gguf"},studio.Field {key:"使用モデル",value:"/private/source/model.gguf"},
+                studio.Field {key:"EPUB 表紙",value:external},studio.Field {key:"Batch ID",value:"local-batch"}]
+        }
+        save(source,p)?
+        let directory = project_dir(source,p.id)?
+        let material = "assets/資料/地図.txt"
+        std.sys.Fs.make_dir_all(std.path.join(directory,"assets/資料"))?
+        std.sys.write_text(std.path.join(directory,material),"港の地図")?
+        let art = "images/口絵.png"
+        std.sys.Fs.write(std.path.join(directory,art),cover)?
+        studio.set(mut p.meta,"EPUB 口絵",std.path.join(directory,art))
+        save(source,p)?
+        let path = export_package(source,p.id)?
+        assert path.ends_with(".fspkg")
+        let bytes = std.sys.Fs.read(path)?
+        let files = read_zip_import(path)?
+        let metadata = package_body(files[epub_file(files,"project.json")?].bytes)?
+        assert !metadata.contains("/private/source/") && !metadata.contains(tmp.path())
+        assert !metadata.contains("local-batch")
+        assert metadata.contains("images/package-cover.png") && metadata.contains(art)
+        assert std.sys.Fs.read_text(std.path.join(directory,material))? == "港の地図"
+        let dst = open(std.path.join(tmp.path(),"destination"))?
+        let local = settings(dst)?
+        local.default_model = "/private/target/keep.gguf"
+        set_settings(dst,local)?
+        let imported = import_source(dst,path)?
+        assert imported.id == p.id
+        assert imported.title == p.title
+        assert std.json.encode(imported.chapters) == std.json.encode(p.chapters)
+        assert std.json.encode(imported.entities) == std.json.encode(p.entities)
+        assert std.json.encode(imported.plot) == std.json.encode(p.plot)
+        assert std.json.encode(imported.idea) == std.json.encode(p.idea)
+        assert std.json.encode(imported.map) == std.json.encode(p.map)
+        assert std.json.encode(imported.facts) == std.json.encode(p.facts)
+        assert studio.get(imported.meta,"仮タイトル") == "夜の便り"
+        assert studio.get(imported.meta,"ジャンル") == "冒険"
+        assert studio.get(imported.meta,"モデル").is_empty()
+        assert settings(dst)?.default_model == "/private/target/keep.gguf"
+        let destination = project_dir(dst,imported.id)?
+        assert std.sys.Fs.read_text(std.path.join(destination,material))? == "港の地図"
+        assert std.bytes.eq(std.sys.Fs.read(studio.get(imported.meta,"EPUB 表紙"))?,cover)
+        assert studio.get(imported.meta,"EPUB 表紙").starts_with(destination)
+        assert studio.get(imported.meta,"EPUB 口絵") == std.path.join(destination,art)
+        let epub = publish_epub(dst,imported.id)?
+        assert std.sys.Fs.exists(epub)?
+        let saved_snapshot = snapshot(dst,imported.id)?
+        let restored = restore(dst,saved_snapshot)?
+        let restored_directory = project_dir(dst,restored.id)?
+        assert studio.get(restored.meta,"EPUB 口絵") == std.path.join(restored_directory,art)
+        assert studio.get(restored.meta,"EPUB 表紙").starts_with(restored_directory)
+        assert std.bytes.eq(std.sys.Fs.read(studio.get(restored.meta,"EPUB 表紙"))?,cover)
+        let first = load(dst,imported.id)?
+        first.chapters[0].body = "ここは変更後の原稿です。"
+        first.chapters[0].marks.clear()
+        save(dst,first)?
+        let copied = import_package(dst,path)?
+        assert copied.id != p.id && studio.get(copied.meta,"Package 元作品ID") == p.id
+        assert copied.chapters[0].id == p.chapters[0].id
+        assert copied.chapters[0].body == p.chapters[0].body
+        assert std.sys.Fs.exists(studio.get(copied.meta,"EPUB 表紙"))?
+        assert studio.get(copied.meta,"EPUB 表紙").starts_with(project_dir(dst,copied.id)?)
+        assert studio.get(copied.meta,"EPUB 表紙") != studio.get(imported.meta,"EPUB 表紙")
+        assert load(dst,imported.id)?.chapters[0].body == "ここは変更後の原稿です。"
+        assert load(source,p.id)?.chapters[0].body == p.chapters[0].body
+        assert std.bytes.eq(std.sys.Fs.read(path)?,bytes)
+    }
+}
+
+test "untrusted Project Package cannot import absolute image references, local settings or invalid chapter identities" {
+    provide {std.sys.Host,ImportArchive,std.mem.Arena} {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-package-reject")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(std.path.join(tmp.path(),"works"))?
+        let path = std.path.join(tmp.path(),"unsafe.fspkg")
+        let p = studio.Project {id:new_id()?,title:"不正素材",chapters:[studio.Chapter {id:"one",title:"章"}],
+            meta:[studio.Field {key:"EPUB 表紙",value:"/private/secret.png"}]}
+        let zip = EpubZip {}
+        add_epub_text(mut zip,"mimetype",PACKAGE_MIME)?
+        add_epub_text(mut zip,"project.json",std.json.encode(ProjectPackage {version:1,project:p.clone()}))?
+        add_epub_text(mut zip,"manuscript/1.md","保持する本文")?
+        std.sys.Fs.write(path,finish_epub(move zip)?)?
+        assert (try import_package(s,path)).is_err()
+        p.meta.clear()
+        let zip2 = EpubZip {}
+        add_epub_text(mut zip2,"mimetype",PACKAGE_MIME)?
+        add_epub_text(mut zip2,"project.json",std.json.encode(ProjectPackage {version:1,project:p.clone()}))?
+        add_epub_text(mut zip2,"manuscript/1.md","本文")?
+        add_epub_text(mut zip2,"settings.json","{}")?
+        std.sys.Fs.write(path,finish_epub(move zip2)?)?
+        assert (try import_package(s,path)).is_err()
+        p.chapters.push(studio.Chapter {id:"one",title:"重複"})
+        let zip3 = EpubZip {}
+        add_epub_text(mut zip3,"mimetype",PACKAGE_MIME)?
+        add_epub_text(mut zip3,"project.json",std.json.encode(ProjectPackage {version:1,project:p.clone()}))?
+        add_epub_text(mut zip3,"manuscript/1.md","本文")?
+        add_epub_text(mut zip3,"manuscript/2.md","本文")?
+        std.sys.Fs.write(path,finish_epub(move zip3)?)?
+        assert (try import_package(s,path)).is_err()
+        assert list(s)?.is_empty()
+        assert !std.sys.Fs.exists(std.path.join(settings(s)?.projects,p.id))?
+    }
+}

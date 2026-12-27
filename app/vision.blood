@@ -7,11 +7,16 @@ priv fn vision_arch(info:inference.Capabilities) -> bool {
 }
 
 priv fn vision_reason(s:AppState) -> str {
+    if app.model.busy(s.model) || !s.running.is_empty() { return "実行中の処理が完了してから画像を解析してください" }
+    if s.generation.review.is_some() { return "前の生成候補を確認してください" }
+    let configured = studio.profiles.assigned(s.settings,"画像")
+    if !configured.is_empty() {
+        if studio.get(s.settings.options,"Image Projector: $configured").is_empty() { return "指定モデルの画像プロジェクターを確認してください" }
+        return ""
+    }
     let .Some(info) = s.model.loaded else { return "画像入力にはモデルのロードが必要です" }
     if !vision_arch(info) { return "このモデルの画像入力は未対応です（対応：Gemma 4）" }
     if !info.vision { return "モデル画面で画像プロジェクターを指定して対応能力を確認してください" }
-    if app.model.busy(s.model) || !s.running.is_empty() { return "実行中の処理が完了してから画像を解析してください" }
-    if s.generation.review.is_some() { return "前の生成候補を確認してください" }
     ""
 }
 
@@ -63,12 +68,9 @@ priv fn vision_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Acti
         let full = try { std.sys.Fs.resolve(b.field.body.trim())? }
             catch { std.sys.IoError {..} => fail store.Error {message:"プロジェクターのパスを解決できません"} }
         if !full.ends_with(".gguf") { fail store.Error {message:"GGUF ファイルを指定してください"} }
-        let key = vision_projector_key(b.work)
         if !app.model.submit(models,mut b.work.model,.ConfigureVision(full.clone())) {
             fail store.Error {message:"モデル処理が実行中です"}
         }
-        studio.set(mut b.work.settings.options,key,full)
-        send_disk(mut b.work,disk,.Settings(b.work.settings.clone()))
         dismiss(mut b)
         notice(mut b.work,"画像入力の確認結果はモデル画面に表示されます",false)
         return true
@@ -86,7 +88,10 @@ priv fn vision_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Acti
     if cmd.id == "apply" && b.work.nav.key == "vision-image-path" {
         let reason = vision_reason(b.work)
         if !reason.is_empty() { fail store.Error {message:reason} }
-        let .Some(info) = b.work.model.loaded else { fail store.Error {message:"画像モデルをロードしてください"} }
+        let configured = studio.profiles.assigned(b.work.settings,"画像")
+        let projector = if !configured.is_empty() { studio.get(b.work.settings.options,"Image Projector: $configured") }
+            else if b.work.model.loaded is .Some(info) { info.projector_path.clone() }
+            else { fail store.Error {message:"画像モデルをロードしてください"} }
         let index = b.work.nav.index
         if index >= b.work.project.entities.len() || b.work.project.entities[index].kind != "Character" {
             fail store.Error {message:"対象の人物が削除されています"}
@@ -97,7 +102,7 @@ priv fn vision_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Acti
         job.stage = "画像解析"
         job.target = b.work.project.entities[index].id.clone()
         job.source = path.clone()
-        studio.set(mut job.options,"画像プロジェクター",info.projector_path)
+        studio.set(mut job.options,"画像プロジェクター",projector)
         dismiss(mut b)
         dispatch_run(mut b.work,models,disk,job)?
         return true
@@ -119,6 +124,7 @@ priv fn prepare_vision(s:AppState,j:studio.Job) -> (Run,inference.Options)
         grammar:studio.vision.grammar(),image_path:j.source.clone(),projector_path:projector.clone()}
     tune_job(j,info.context,mut opts)?
     let prompt = studio.vision.instruction()
+    prompt.push(studio.profiles.instructions(s.settings,j))
     let extra = studio.get(j.options,"追加指示")
     if !extra.is_empty() { prompt.push("\n$extra") }
     let record = studio.Generation {

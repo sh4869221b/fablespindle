@@ -200,6 +200,7 @@ priv fn epub_metadata(nodes:[EpubNode],root:u64,mut p:studio.Project) -> str fai
             }
             if subtitle || !studio.get(p.meta,key).is_empty() {
                 studio.set(mut p.meta,"EPUB サブタイトル",value)
+                studio.set(mut p.meta,"仮タイトル",value)
                 continue
             }
             p.title = value.clone()
@@ -207,7 +208,10 @@ priv fn epub_metadata(nodes:[EpubNode],root:u64,mut p:studio.Project) -> str fai
         let old = studio.get(p.meta,key)
         let joined = if old.is_empty() { value.clone() } else { "$old、$value" }
         studio.set(mut p.meta,key,joined)
-        if node.name == "description" { studio.set(mut p.meta,"あらすじ",value) }
+        if node.name == "description" {
+            studio.set(mut p.meta,"あらすじ",value)
+            studio.set(mut p.meta,"説明",value)
+        }
         else if node.name == "subject" { studio.set(mut p.meta,"タグ",joined) }
     }
     cover
