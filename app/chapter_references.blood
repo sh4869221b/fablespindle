@@ -1,0 +1,181 @@
+namespace app
+
+// Coordinates are UTF-8 bytes in the old chapter. A split keeps the original
+// ID on the left. A merge includes the actual separator in the offset.
+priv struct ChapterChange {
+    target:str = ""
+    split:Option<u64> = .None
+    offset:u64 = 0
+}
+
+priv fn moved_range(c:studio.Chapter,change:ChapterChange,start:u64,end:u64,quote:str) -> (str,u64,u64) {
+    if change.target.is_empty() { return ("",start,end) }
+    if start == 0 && end == 0 && quote.is_empty() {
+        if change.split is .Some(at) && at > 0 {
+            return (if at == c.body.len() { c.id.clone() } else { "" },0,0)
+        }
+        return (change.target.clone(),0,0)
+    }
+    if start >= end || end > c.body.len() || !c.body.is_char_boundary(start) || !c.body.is_char_boundary(end) ||
+        (!quote.is_empty() && c.body[start..end] != quote) { return ("",start,end) }
+    if change.split is .Some(at) {
+        if end <= at { return (c.id.clone(),start,end) }
+        if start < at { return ("",start,end) }
+        return (change.target.clone(),start-at,end-at)
+    }
+    (change.target.clone(),start+change.offset,end+change.offset)
+}
+
+priv fn shift_sources(mut p:studio.Project,before:studio.chronology.Source,after:studio.chronology.Source) {
+    for t in mut p.foreshadowing {
+        for src in mut t.sources {
+            if studio.chronology.same_source(src,before) { src = after.clone() }
+        }
+    }
+    for review in mut p.chronology_reviews {
+        if studio.chronology.same_source(review.first,before) { review.first = after.clone() }
+        if studio.chronology.same_source(review.second,before) { review.second = after.clone() }
+    }
+}
+
+priv fn shift_evidence(mut p:studio.Project,c:studio.Chapter,change:ChapterChange) -> bool {
+    let detached = false
+    for i in 0..p.facts.len() {
+        if p.facts[i].chapter_id != c.id { continue }
+        let f = p.facts[i].clone()
+        let (id,start,end) = moved_range(c,change,f.start,f.end,f.evidence)
+        if id == c.id { continue }
+        p.facts[i].chapter_id = id.clone()
+        if id.is_empty() {
+            p.facts[i].detached_from = c.id.clone()
+            p.facts[i].superseded = true
+            detached = true
+        } else {
+            p.facts[i].start = start
+            p.facts[i].end = end
+            let after = studio.chronology.source(p.facts[i])
+            shift_sources(mut p,studio.chronology.source(f),after)
+        }
+    }
+    for finding in mut p.findings {
+        if finding.chapter_id == c.id {
+            let (id,start,end) = moved_range(c,change,finding.start,finding.end,finding.evidence)
+            if id.is_empty() {
+                finding.detached_from = c.id.clone()
+                finding.previous = true
+                detached = true
+            }
+            finding.chapter_id = move id
+            finding.start = start
+            finding.end = end
+        }
+        if finding.other_fact_index < p.facts.len() && !p.facts[finding.other_fact_index].detached_from.is_empty() {
+            finding.previous = true
+        }
+    }
+    detached
+}
+
+// A chapter-only reference cannot pick a side of a split without evidence.
+// The caller records the missing link in the review list for manual repair.
+priv fn chapter_targets(c:studio.Chapter,change:ChapterChange,left:bool,right:bool) -> Vec<str> {
+    if change.target.is_empty() { return [] }
+    let .Some(at) = change.split else { return [change.target.clone()] }
+    if at == 0 { return [change.target.clone()] }
+    if at == c.body.len() { return [c.id.clone()] }
+    let result = Vec.new<str>()
+    if left { result.push(c.id.clone()) }
+    if right { result.push(change.target.clone()) }
+    result
+}
+
+priv fn replace_chapter(ids:[str],old:str,targets:[str]) -> Vec<str> {
+    let result = Vec.new<str>()
+    for id in ids {
+        if id == old {
+            for target in targets { if !result.contains(target) { result.push(target.clone()) } }
+        } else if !result.contains(id) { result.push(id.clone()) }
+    }
+    result
+}
+
+priv fn reference_warning(c:studio.Chapter,title:str,key:str,entity:str) -> studio.chronology.Issue {
+    studio.chronology.Issue {severity:"Warning",type:if entity.is_empty() { "Foreshadowing" } else { "Story Bible" },
+        description:"要確認  「$title」の$key（変更前の章「${c.title}」）",entity_id:entity.clone(),
+        suggested_fix:"章の変更により参照を外しました。該当する章があれば選び直してください。"}
+}
+
+priv fn shift_entities(mut p:studio.Project,c:studio.Chapter,change:ChapterChange) {
+    for i in 0..p.entities.len() {
+        let e = p.entities[i].clone()
+        for k in 0..e.fields.len() {
+            let field = e.fields[k]
+            if !chapter_ref_field(field.key) { continue }
+            let ids = chapter_refs(p,field.value)
+            if !ids.contains(c.id) { continue }
+            let left = false
+            let right = false
+            if change.split.is_some() {
+                for f in p.facts {
+                    if f.decision != "採用" || f.superseded || (f.entity_id != e.id && f.relation_target_id != e.id) { continue }
+                    if f.chapter_id == c.id { left = true }
+                    if f.chapter_id == change.target { right = true }
+                }
+            }
+            let first = field.key == "初登場章"
+            let targets = chapter_targets(c,change,left,right && (!first || !left))
+            if first && change.target.is_empty() {
+                let others = chapter_refs(p,studio.get(e.fields,"登場章"))
+                for chapter in p.chapters {
+                    if chapter.id != c.id && others.contains(chapter.id) { targets.push(chapter.id.clone()); break }
+                }
+            }
+            if targets.is_empty() { p.findings.push(reference_warning(c,e.name,field.key,e.id)) }
+            let next = replace_chapter(ids,c.id,targets)
+            p.entities[i].fields[k].value = std.text.join(next,"、")
+        }
+    }
+}
+
+priv fn shift_threads(mut p:studio.Project,c:studio.Chapter,change:ChapterChange) {
+    for i in 0..p.foreshadowing.len() {
+        let t = p.foreshadowing[i].clone()
+        for key in ["導入章","展開章","回収予定","実際の回収章"] {
+            let ids:Vec<str> = if key == "展開章" { t.developments.clone() } else { [thread_edit_value(t,key)] }
+            if !ids.contains(c.id) { continue }
+            let left = false
+            let right = false
+            if change.split.is_some() && key != "回収予定" {
+                for src in t.sources {
+                    let n = studio.chronology.find_source(p,src)
+                    if n >= p.facts.len() || !p.facts[n].detached_from.is_empty() { continue }
+                    let role = match studio.chronology.thread_candidate_label(p.facts[n]) {
+                        "Introduced" => "導入章", "Resolved" => "実際の回収章", _ => "展開章"
+                    }
+                    if key != role { continue }
+                    if src.chapter_id == c.id { left = true }
+                    if src.chapter_id == change.target { right = true }
+                }
+            }
+            let targets = chapter_targets(c,change,left,right)
+            if targets.is_empty() { p.findings.push(reference_warning(c,t.title,key,"")) }
+            let first = if targets.is_empty() { "" } else { targets[0].clone() }
+            match key {
+                "導入章" => t.introduced = first,
+                "展開章" => t.developments = replace_chapter(ids,c.id,targets),
+                "回収予定" => t.planned_resolution = first,
+                _ => t.actual_resolution = if targets.is_empty() { "" } else { targets[targets.len()-1].clone() }
+            }
+        }
+        p.foreshadowing[i] = move t
+    }
+}
+
+priv fn shift_references(mut p:studio.Project,index:u64,change:ChapterChange) -> bool {
+    let c = p.chapters[index].clone()
+    let before = p.findings.len()
+    let detached = shift_evidence(mut p,c,change)
+    shift_entities(mut p,c,change)
+    shift_threads(mut p,c,change)
+    detached || p.findings.len() > before
+}

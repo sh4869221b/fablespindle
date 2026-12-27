@@ -7,7 +7,7 @@ pub fn collect(mut saved:Vec<studio.chronology.Issue>,fresh:[studio.chronology.I
     for item in fresh {
         let match_index = for i in 0..previous {
             let old = saved[i]
-            if old.previous && old.chapter_id==item.chapter_id && old.start==item.start && old.end==item.end &&
+            if old.previous && old.detached_from.is_empty() && old.chapter_id==item.chapter_id && old.start==item.start && old.end==item.end &&
                 old.type==item.type && old.severity==item.severity && old.entity_id==item.entity_id &&
                 old.evidence==item.evidence && old.other_fact_index==item.other_fact_index &&
                 old.description==item.description && old.suggested_fix==item.suggested_fix {

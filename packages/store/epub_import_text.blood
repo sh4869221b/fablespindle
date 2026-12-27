@@ -5,6 +5,7 @@ priv struct EpubText {
     body:str = ""
     pending_space:bool = false
     chapters:Vec<studio.Chapter> = []
+    excluded:Set<u64> = Set.new<u64>()
 }
 
 priv fn epub_trim(text:str) -> str {
@@ -82,7 +83,7 @@ priv fn epub_heading_anchor(nodes:[EpubNode],index:u64,boundaries:Map<u64,str>) 
 priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,mut out:EpubText,verbatim:bool)
     fails {Error} {
     let node = nodes[i]
-    if node.name == "script" || node.name == "style" || node.name == "nav" || node.name == "rp" ||
+    if out.excluded.contains(i) || node.name == "script" || node.name == "style" || node.name == "nav" || node.name == "rp" ||
         node.name == "noscript" || epub_attr(node,"aria-hidden") == "true" {
         return
     }
@@ -161,37 +162,115 @@ priv fn epub_anchor(nodes:[EpubNode],anchor:str) -> Option<u64> {
     .None
 }
 
-priv fn epub_first_image(document:[EpubNode],base:str) -> str fails {Error} {
-    for node in document {
-        if node.name != "img" { continue }
+priv fn epub_first_image(document:[EpubNode],at:u64,base:str) -> str fails {Error} {
+    let node = document[at]
+    if node.name == "img" {
         let src = epub_attr(node,"src")
-        if src.is_empty() || src.contains("://") || src.starts_with("//") || src.starts_with("data:") { continue }
+        if src.is_empty() || src.contains("://") || src.starts_with("//") || src.starts_with("data:") { return "" }
         let target = epub_ref(base,src)?.path
         let ext = std.text.lower((try std.path.extension(target)).ok() ?? "")
         if ext == "jpg" || ext == "jpeg" || ext == "png" { return target }
     }
+    for child in node.children {
+        let image = epub_first_image(document,child,base)?
+        if !image.is_empty() { return image }
+    }
     ""
 }
 
-priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:studio.Project,folder:str,guide_type:str)
+// A spine item can contain both navigation and chapters. Use the same
+// subtree boundaries for heading detection and manuscript extraction.
+priv struct EpubSections {
+    roles:Map<u64,str> = Map.new<u64,str>()
+    h1:Vec<u64> = []
+    h2:Vec<u64> = []
+    excluded:Set<u64> = Set.new<u64>()
+}
+
+// In older guides the TOC may just be a list or a series of linked
+// paragraphs. A link inside a sentence does not make the sentence a TOC.
+priv fn epub_links_only(nodes:[EpubNode],i:u64,mut linked:bool) -> bool {
+    let node = nodes[i]
+    if node.name.is_empty() { return node.value.trim().is_empty() }
+    if node.name == "img" { return false }
+    if node.name == "a" && !epub_attr(node,"href").is_empty() { linked = true; return true }
+    for child in node.children {
+        if !epub_links_only(nodes,child,mut linked) { return false }
+    }
+    true
+}
+
+priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,folder:str,
+    mut meta:Vec<studio.Field>,toc_links:bool) fails {Error} {
+    let node = nodes[i]
+    if node.name.is_empty() { return }
+    let kind = sections.roles.get_cloned(i) ?? epub_attr(node,"epub:type")
+    let toc = epub_token(kind,"toc") || epub_attr(node,"role") == "doc-toc"
+    let colophon = epub_token(kind,"colophon")
+    let cover = epub_token(kind,"cover")
+    let front = epub_token(kind,"frontispiece")
+    // A document-wide OPF guide reference is less specific than a
+    // marked section inside the very same document.
+    if node.name == "body" && (toc || colophon || cover || front) {
+        for n in i+1..nodes.len() {
+            let role = sections.roles.get_cloned(n) ?? epub_attr(nodes[n],"epub:type")
+            if nodes[n].name == "nav" || epub_token(role,"toc") || epub_attr(nodes[n],"role") == "doc-toc" { toc = false }
+            if epub_token(role,"colophon") { colophon = false }
+            if epub_token(role,"cover") { cover = false }
+            if epub_token(role,"frontispiece") { front = false }
+            if !toc && !colophon && !cover && !front { break }
+        }
+    }
+    let group = node.name == "ol" || node.name == "ul" || node.name == "p" || node.name == "a"
+    let linked = false
+    if node.name == "nav" || (toc && node.name != "body") ||
+        (toc_links && group && epub_links_only(nodes,i,mut linked) && linked) {
+        let _ = sections.excluded.insert(i)
+        return
+    }
+    if colophon {
+        let part = EpubText {chapter_title:"奥付"}
+        epub_text_walk(nodes,i,base,Map.new<u64,str>(),mut part,false)?
+        let value = epub_trim(part.body)
+        if !value.is_empty() { studio.set(mut meta,"EPUB 奥付",value) }
+        let _ = sections.excluded.insert(i)
+        return
+    }
+    // Older exports use an illustration section with a screen-reader heading.
+    if !cover && !front && node.name == "section" && epub_token(epub_attr(node,"class"),"illustration") {
+        let label = epub_node_text(nodes,i).trim()
+        cover = label == "表紙"
+        front = label == "口絵"
+    }
+    if cover || front {
+        let image = epub_first_image(nodes,i,base)?
+        if !image.is_empty() {
+            let key = if cover { "EPUB 表紙" } else { "EPUB 口絵" }
+            studio.set(mut meta,key,std.path.join(folder,image))
+            let _ = sections.excluded.insert(i)
+            return
+        }
+    }
+    if node.name == "h1" { sections.h1.push(i) }
+    else if node.name == "h2" { sections.h2.push(i) }
+    let links = (toc_links || toc) && !group && !epub_token(kind,"chapter") && !epub_token(kind,"bodymatter")
+    for child in node.children {
+        epub_sections(nodes,child,mut sections,base,folder,mut meta,links)?
+    }
+}
+
+priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:studio.Project,folder:str,guide:[EpubGuide])
     -> Vec<studio.Chapter> fails {Error} {
     let html = epub_root(document,"html")?
     let body = epub_required(document,html,"body")?
     let title = epub_doc_title(document,html,item.path)
-    let body_type = epub_attr(document[body],"epub:type")
-    let kind = epub_token(body_type,"cover") || guide_type == "cover" || std.text.lower(title) == "cover" ||
-        std.text.lower(item.id) == "cover" || title == "表紙"
-    let front = epub_token(body_type,"frontispiece") || guide_type == "frontispiece" || std.text.lower(title) == "frontispiece" ||
-        std.text.lower(item.id) == "frontispiece" || title == "口絵"
-    if kind || front {
-        let image = epub_first_image(document,item.path)?
-        if !image.is_empty() {
-            let key = if kind { "EPUB 表紙" } else { "EPUB 口絵" }
-            studio.set(mut p.meta,key,std.path.join(folder,image))
-            return []
-        }
+    let sections = EpubSections {}
+    for ref in guide {
+        if ref.target.path != item.path { continue }
+        let at = if ref.target.anchor.is_empty() { body } else { epub_anchor(document,ref.target.anchor) ?? continue }
+        sections.roles.insert(at,ref.kind.clone())
     }
-    if epub_token(body_type,"toc") || guide_type == "toc" || id_is_toc(item.id) { return [] }
+    epub_sections(document,body,mut sections,item.path,folder,mut p.meta,false)?
     let boundaries = Map.new<u64,str>()
     let fallback = title.clone()
     let doc_toc = false
@@ -208,13 +287,7 @@ priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:stud
     if boundaries.is_empty() {
         // If the TOC points only to a document, top-level headings can mark
         // multiple chapters in that file. Keep all smaller headings inline.
-        let h1 = Vec.new<u64>()
-        let h2 = Vec.new<u64>()
-        for i in body+1..document.len() {
-            if document[i].name == "h1" { h1.push(i) }
-            else if document[i].name == "h2" { h2.push(i) }
-        }
-        let heads = if !h1.is_empty() { h1 } else { h2 }
+        let heads = if !sections.h1.is_empty() { sections.h1 } else { sections.h2 }
         if !doc_toc || heads.len()>1 {
             for i in heads {
                 let name = epub_node_text(document,i).trim()
@@ -222,16 +295,9 @@ priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:stud
             }
         }
     }
-    let out = EpubText {chapter_title:fallback}
+    let out = EpubText {chapter_title:fallback,excluded:move sections.excluded}
     epub_text_walk(document,body,item.path,boundaries,mut out,false)?
     epub_flush(mut out)
-    let colophon = epub_token(body_type,"colophon") || guide_type == "colophon" || title == "奥付" || std.text.lower(item.id) == "colophon"
-    if colophon {
-        let parts = Vec.new<str>()
-        for chapter in out.chapters { parts.push(chapter.body.clone()) }
-        studio.set(mut p.meta,"EPUB 奥付",std.text.join(parts,"\n\n"))
-        return []
-    }
     if boundaries.is_empty() && !doc_toc && out.chapters.len() == 1 {
         let (_,detected) = import_layout(out.chapters[0].body,false,out.chapter_title)
         if detected.len()>1 { out.chapters = detected }
@@ -240,9 +306,4 @@ priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:stud
         studio.set(mut chapter.outline,"EPUB 元ファイル",item.path)
     }
     out.chapters
-}
-
-priv fn id_is_toc(id:str) -> bool {
-    let lower = std.text.lower(id)
-    lower == "toc" || lower == "nav"
 }

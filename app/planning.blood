@@ -193,6 +193,11 @@ priv fn entity_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64,e:studio.Enti
         count += 1
         caption(mut f,.Right,mut side,"${fact.key} · ${fact.classification} · 確度 ${fact.confidence}%")
         paragraph(mut f,.Right,mut side,fact.value)
+        if !fact.detached_from.is_empty() {
+            caption(mut f,.Right,mut side,"要確認 · 章の変更前の根拠")
+            paragraph(mut f,.Right,mut side,fact.evidence)
+            continue
+        }
         let chapter = outline_find(s.project,fact.chapter_id)
         let source = if chapter < s.project.chapters.len() { s.project.chapters[chapter].title.clone() } else { "元の章がありません" }
         if !fact.evidence.is_empty() { paragraph(mut f,.Right,mut side,fact.evidence) }

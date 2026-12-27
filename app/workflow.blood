@@ -113,7 +113,7 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 let i = studio.job_index(b.work.jobs,id)
                 if i < b.work.jobs.len() {
                     let j = b.work.jobs[i].clone()
-                    j.status = "Failed"
+                    j.status = if studio.pending_plan(j) { "Paused" } else { "Failed" }
                     j.error = message.clone()
                     unlock(mut b.work,j)
                     remember_job(mut b.work,disk,j)
@@ -128,6 +128,14 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.opening = false
                 notice(mut b.work,"ローカル  ·  準備完了",false)
             },
+            .Rescue { project,message } => {
+                b.work.opening = false
+                b.work.opening_plan = ""
+                b.work.search_jump = .None
+                b.work.confirm_text = move message
+                b.work.recovery = .Some(move project)
+                dialog(mut b,"rescue","読み取れる原稿を復旧","",0)
+            },
             .Opened { project,directory,history,recovery,works } => {
                 b.work.directory = move directory
                 b.work.history = move history
@@ -135,11 +143,16 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.recovery = move recovery
                 b.work.opening = false
                 opened(mut b,mut l,move project)
+                let plan = std.mem.replace(mut b.work.opening_plan,"")
                 notice(mut b.work,"作品を開きました",false)
                 refresh_search(mut b.work,disk)
                 if b.work.recovery.is_some() {
                     b.work.search_jump = .None
                     dialog(mut b,"recovery","未保存の下書きがあります","",0)
+                } else if !plan.is_empty() {
+                    try { compare_plan(mut b,plan)? } catch {
+                        store.Error {message} => notice(mut b.work,message,true)
+                    }
                 } else if b.work.importing {
                     go(mut b,.Outline)
                     notice(mut b.work,"取り込みました。章の区切りと本文を確認してください",false)
@@ -214,6 +227,7 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
             },
             .Failed { message,saving } => {
                 b.work.style.pending = false
+                b.work.opening_plan = ""
                 b.work.search_jump = .None
                 b.work.importing = false
                 if b.work.opening { b.focus_changed = true }
@@ -263,6 +277,10 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         send_disk(mut b.work,disk,.Protect {project:move project,action:move next})
         b.work.opening = true
         notice(mut b.work,"変更前のスナップショットを作成中…",false)
+        return
+    }
+    if cmd.id == "plan-keep" || cmd.id == "plan-accept" {
+        if b.work.nav.dialog == "plan-review" { resolve_plan(mut b,disk,cmd.id)? }
         return
     }
     if publishing_action(mut b,cmd)? { return }

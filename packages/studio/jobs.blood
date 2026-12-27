@@ -40,9 +40,13 @@ pub fn job_index(jobs:[Job], id:str) -> u64 {
     jobs.len()
 }
 
+pub fn pending_plan(j: Job) -> bool {
+    j.kind == "Batch" && get(j.options,"候補の確認") == "On"
+}
+
 pub fn job_change(mut j: Job, action: str) -> bool {
     if action == "pause" && (j.status == "Pending" || j.status == "Running") { j.status = "Paused" }
-    else if action == "resume" && j.status == "Paused" { j.status = "Pending" }
+    else if action == "resume" && j.status == "Paused" && !pending_plan(j) { j.status = "Pending" }
     else if action == "start" && j.status == "Pending" { j.status = "Running" }
     else if action == "cancel" && (j.status == "Pending" || j.status == "Running" || j.status == "Paused") {
         j.status = "Cancelled"

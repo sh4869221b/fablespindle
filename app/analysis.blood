@@ -110,7 +110,8 @@ priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         if !analysis_visible(s,i) { continue }
         let fact = s.project.facts[i]
         let badge = if fact.decision == "未確認" { d.status.clone() } else { fact.decision.clone() }
-        if fact.superseded { badge = "以前の解析 · $badge" }
+        if !fact.detached_from.is_empty() { badge = "要確認 · 変更前の章 · $badge" }
+        else if fact.superseded { badge = "以前の解析 · $badge" }
         let row = card_item(.Item,"${fact.name} · ${fact.key}",
             "$badge / ${fact.classification} ${fact.confidence}% / ${fact.value}","analysis-select",i)
         row.selected = selected == i
@@ -156,7 +157,10 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     }
     caption(mut f,.Right,mut side,"原文根拠")
     let chapter = outline_find(s.project,fact.chapter_id)
-    if chapter < s.project.chapters.len() {
+    if !fact.detached_from.is_empty() {
+        paragraph(mut f,.Right,mut side,"要確認  章の変更前の記録です。現在の原文の位置は特定できません。")
+        paragraph(mut f,.Right,mut side,fact.evidence)
+    } else if chapter < s.project.chapters.len() {
         let c = s.project.chapters[chapter]
         caption(mut f,.Right,mut side,chapter_heading(chapter,c.title))
         if fact.end > fact.start {
@@ -176,6 +180,7 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     } else { paragraph(mut f,.Right,mut side,"元の章が見つかりません。") }
     caption(mut f,.Right,mut side,"解析の出所")
     paragraph(mut f,.Right,mut side,"モデル  ${fact.model}\n${library_full_date(fact.created)}\n実行ID  ${fact.run_id}")
+    if !fact.detached_from.is_empty() { return }
     if fact.superseded {
         caption(mut f,.Right,mut side,"再解析前の記録です。現在の設定差分には含まれません。")
         return

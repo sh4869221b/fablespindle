@@ -10,6 +10,7 @@ pub enum Request {
     CreateBatch(studio.batch.Plan),
     Checkpoint { project:studio.Project, job:studio.Job, runs:Vec<studio.Generation> },
     Open(str),
+    RescueCopy(studio.Project),
     Save { project: studio.Project, existing: bool, backup: bool },
     Draft(studio.Project),
     Discard(str),
@@ -36,6 +37,7 @@ pub enum Reply {
     JobError { id:str, message:str },
     Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project> },
     Opened { project: studio.Project, directory: str, history: Vec<studio.Generation>, recovery: Option<studio.Project>, works: Vec<studio.Project> },
+    Rescue { project:studio.Project, message:str },
     Saved { id: str, directory: str, works: Vec<studio.Project> },
     Removed { id:str, works:Vec<studio.Project> },
     Preferences(studio.Settings),
@@ -79,9 +81,12 @@ priv fn open_work(s: store.ProjectStore, move project: studio.Project) -> Reply
     needs { std.sys.Fs, std.sys.Clock } fails { store.Error } {
     let active = move project
     let id = active.id.clone()
+    let recovery = try { store.recovery(s,id)? } catch {
+        store.Error {message} => return .Rescue {project:move active,message:"下書きを読み込めません。保存稿を復旧できます。\n$message"}
+    }
     active.opened = store.visit(s,id)?
     .Opened { project:move active, directory:store.project_dir(s,id)?, history:store.history(s,id)?,
-        recovery:store.recovery(s,id)?, works:store.list(s)? }
+        recovery:move recovery, works:store.list(s)? }
 }
 
 priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
@@ -142,7 +147,15 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             store.record(s,record)?
             open_work(s,move p)?
         },
-        .Open(id) => open_work(s,store.load(s,id)?)?,
+        .Open(id) => match try store.load(s,id) {
+            .Ok(project) => open_work(s,move project)?,
+            .Err(error) => match try store.recovery(s,id) {
+                .Ok(.Some(draft)) => .Rescue {project:move draft,message:"保存稿を読み込めません。下書きを復旧できます。\n${error.message}"},
+                .Ok(.None) => fail error,
+                .Err(other) => fail store.Error {message:"保存稿と下書きを読み込めません。\n${error.message}\n${other.message}"}
+            }
+        },
+        .RescueCopy(project) => open_work(s,store.rescue_copy(s,project)?)?,
         .Save { project, existing, backup } => {
             if existing { store.draft(s,project)? }
             store.save(s,project)?

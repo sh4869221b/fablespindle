@@ -165,6 +165,10 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
         for cmd in commands(b.work) {
             row(mut f,.Overlay,mut y,38.0,card_item(.Menu,cmd.name,"",cmd.id,cmd.index))
         }
+    } else if nav.dialog == "plan-review" {
+        paragraph(mut f,.Overlay,mut y,b.work.confirm_text)
+        button(mut f,.Overlay,mut y,"手編集を残し、他の項目に生成案を使う","plan-keep",true)
+        button(mut f,.Overlay,mut y,"生成案を全項目に使う","plan-accept",false)
     } else if nav.dialog == "confirm" {
         paragraph(mut f,.Overlay,mut y,b.work.confirm_text)
         button(mut f,.Overlay,mut y,"実行する","confirm",true)
@@ -217,6 +221,17 @@ priv fn arrange(mut b: Book, w: app.wire.Window) {
     if f.modal { overlay(mut f,b) }
     translate(mut f,b.work.settings)
     app.ui.finish(mut f)
+    if !f.modal && page == .Manuscript && app.ui.inspector_only(f) {
+        app.editor.cancel(mut b.doc)
+        if f.focus == std.u64.MAX {
+            for i in 0..f.items.len() {
+                if f.items[i].area == .Right && app.ui.selectable(f,i) {
+                    app.ui.focus(mut f,i)
+                    break
+                }
+            }
+        }
+    }
     b.work.frame = move f
 }
 

@@ -92,6 +92,95 @@ test "serial manuscript generation pauses after one saved body and resumes with 
     }
 }
 
+test "batch planning preserves manual edits across restarts and snapshots the chosen plot before replacement" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
+        let tmp = std.test.TempDir.with_prefix("spindle-batch-plan")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        let l = app.layout.Layout {}
+        let s = store.open(root)?
+        let opts = studio.batch.defaults(studio.Settings {})
+        studio.set(mut opts,"基本アイデア","共通の題材")
+        let _ = store.create_batch(s,studio.batch.configure(opts)?)?
+        let jobs = store.jobs(s)?
+        assert studio.job_change(mut jobs[0],"pause")
+        store.update_jobs(s,jobs,[])?
+        let id = jobs[0].project_id.clone()
+        let p = store.load(s,id)?
+        studio.set(mut p.idea,"基本アイデア","山の図書館の物語")
+        studio.set(mut p.idea,"テーマ","")
+        studio.set(mut p.plot,"前提","雪で本が届かない")
+        store.save(s,p)?
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled = true
+        scope {
+            let files = fork { provide { std.mem.Arena } { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            assert app.model.submit(models,mut b.work.model,.Load {device:0,backend:"fake",path:""})
+            app.model.answer(models,mut engine,"")?
+            let _ = tick(mut b,mut l,models,disk)
+            action(mut b,mut l,models,disk,Action {id:"job-resume"})?
+            pump(mut b,mut l,models,disk)?
+            assert b.work.workers[0].record.context.contains("山の図書館の物語")
+            app.model.answer(models,mut engine,response(.Idea))?
+            let _ = tick(mut b,mut l,models,disk)
+            pump(mut b,mut l,models,disk)?
+            assert b.work.jobs[0].status == "Paused" && studio.pending_plan(b.work.jobs[0])
+            assert studio.get(store.load(s,id)?.idea,"基本アイデア") == "山の図書館の物語"
+
+            b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            b.work.enabled = true
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"batch-resume"})?
+            pump(mut b,mut l,models,disk)?
+            assert b.work.jobs[0].status == "Paused" && b.work.workers.is_empty()
+            action(mut b,mut l,models,disk,Action {id:"job-plan-review"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog == "plan-review" && b.work.confirm_text.contains("山の図書館の物語")
+            assert b.work.confirm_text.contains("手紙を届ける島の物語")
+            dismiss(mut b)
+            assert b.work.jobs[0].status == "Paused"
+            assert app.model.submit(models,mut b.work.model,.Load {device:0,backend:"fake",path:""})
+            app.model.answer(models,mut engine,"")?
+            let _ = tick(mut b,mut l,models,disk)
+            action(mut b,mut l,models,disk,Action {id:"job-plan-review"})?
+            action(mut b,mut l,models,disk,Action {id:"plan-keep"})?
+            for kind in [studio.ai.Kind.Setting,studio.ai.Kind.Character,studio.ai.Kind.Plot] {
+                pump(mut b,mut l,models,disk)?
+                assert b.work.workers[0].kind == .Some(kind)
+                assert studio.get(b.work.project.idea,"基本アイデア") == "山の図書館の物語"
+                assert studio.get(b.work.project.idea,"テーマ").is_empty() && studio.get(b.work.project.idea,"視点") == "なし"
+                app.model.answer(models,mut engine,response(kind))?
+                let _ = tick(mut b,mut l,models,disk)
+            }
+            pump(mut b,mut l,models,disk)?
+            assert b.work.jobs[0].status == "Paused" && b.work.jobs[0].stage == "プロット"
+            assert studio.get(store.load(s,id)?.plot,"前提") == "雪で本が届かない"
+            action(mut b,mut l,models,disk,Action {id:"job-plan-review"})?
+            assert b.work.confirm_text.contains("雪で本が届かない") && b.work.confirm_text.contains("郵便船が島に帰る")
+            action(mut b,mut l,models,disk,Action {id:"plan-accept"})?
+            assert b.work.opening
+            pump(mut b,mut l,models,disk)?
+            assert b.work.workers[0].kind == .Some(.Outline)
+            let context = b.work.workers[0].record.context
+            assert context.contains("山の図書館の物語") && context.contains("郵便船が島に帰る") && !context.contains("雪で本が届かない")
+            assert studio.get(store.load(s,id)?.plot,"前提") == "郵便船が島に帰る"
+            let before = store.restore(s,store.snapshots(s,id)?[0])?
+            assert studio.get(before.plot,"前提") == "雪で本が届かない"
+        }
+    }
+}
+
 test "the batch dashboard queues two independent novels, then persists per-work seeds and all three exports" {
     provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
         let tmp = std.test.TempDir.with_prefix("spindle-factory")?
@@ -117,6 +206,7 @@ test "the batch dashboard queues two independent novels, then persists per-work 
             app.model.answer(models,mut engine,"")?
             let _ = tick(mut b,mut l,models,disk)
             b.work.batch_fields = studio.batch.defaults(b.work.settings)
+            studio.set(mut b.work.batch_fields,"基本アイデア","港に届いた手紙")
             studio.set(mut b.work.batch_fields,"作品数","2")
             studio.set(mut b.work.batch_fields,"章数","2")
             studio.set(mut b.work.batch_fields,"並行度","2")

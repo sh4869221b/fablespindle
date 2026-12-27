@@ -41,6 +41,7 @@ pub struct Issue {
     pub severity:str
     pub type:str
     pub chapter_id:str = ""
+    pub detached_from:str = ""
     pub start:u64 = 0
     pub end:u64 = 0
     pub description:str
@@ -71,7 +72,8 @@ pub fn entity_index(p:studio.Project,id:str) -> u64 {
 }
 
 pub fn source(f:studio.Fact) -> Source {
-    Source {run_id:f.run_id.clone(),chapter_id:f.chapter_id.clone(),start:f.start,
+    let chapter = if f.detached_from.is_empty() { f.chapter_id.clone() } else { f.detached_from.clone() }
+    Source {run_id:f.run_id.clone(),chapter_id:move chapter,start:f.start,
         name:f.name.clone(),category:f.category.clone(),key:f.key.clone(),value:f.value.clone()}
 }
 
@@ -103,7 +105,7 @@ pub fn text_position(p:studio.Project,e:studio.Entity) -> (u64,u64) {
         if at < chapter { chapter = at }
     }
     for f in p.facts {
-        if f.category != "Event" || f.entity_id != e.id || f.decision != "採用" { continue }
+        if f.category != "Event" || f.entity_id != e.id || f.decision != "採用" || !f.detached_from.is_empty() { continue }
         let at = chapter_index(p,f.chapter_id)
         let position = if f.start < f.end { f.start } else { std.u64.MAX }
         if at < chapter { chapter = at; offset = position }
@@ -256,7 +258,7 @@ priv fn timeline_issue(p:studio.Project,e:studio.Entity,severity:str,description
         chapter_id:if chapter < p.chapters.len() { p.chapters[chapter].id.clone() } else { "" }}
     for i in 0..p.facts.len() {
         let f = p.facts[i]
-        if f.category != "Event" || f.entity_id != e.id || f.decision != "採用" || f.chapter_id != result.chapter_id { continue }
+        if f.category != "Event" || f.entity_id != e.id || f.decision != "採用" || f.chapter_id != result.chapter_id || !f.detached_from.is_empty() { continue }
         if f.evidence.is_empty() { continue }
         result.start = f.start
         result.end = f.end
