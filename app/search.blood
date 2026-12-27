@@ -63,6 +63,7 @@ priv fn search_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd:A
     if cmd.id == "planning-evidence" {
         if cmd.index >= b.work.project.facts.len() { return true }
         let fact = b.work.project.facts[cmd.index].clone()
+        if !fact.detached_from.is_empty() { fail store.Error { message:"章の変更前の根拠です。原文の位置を確認してください" } }
         let n = outline_find(b.work.project,fact.chapter_id)
         if n >= b.work.project.chapters.len() { fail store.Error { message:"根拠の章が見つかりません" } }
         editor_for(mut b,mut l,n)

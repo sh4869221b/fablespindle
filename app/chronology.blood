@@ -77,6 +77,12 @@ priv fn chronology_checks(mut f:app.ui.Frame,s:AppState,mut y:f64) {
 priv fn chronology_fact(mut f:app.ui.Frame,s:AppState,mut side:f64,index:u64) {
     if index >= s.project.facts.len() { return }
     let fact = s.project.facts[index]
+    if !fact.detached_from.is_empty() {
+        caption(mut f,.Right,mut side,"要確認 · 章の変更前の根拠")
+        paragraph(mut f,.Right,mut side,fact.value)
+        paragraph(mut f,.Right,mut side,fact.evidence)
+        return
+    }
     let chapter = outline_find(s.project,fact.chapter_id)
     caption(mut f,.Right,mut side,if chapter < s.project.chapters.len() {
         "第${chapter+1}章 · ${s.project.chapters[chapter].title}"

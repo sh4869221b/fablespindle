@@ -113,7 +113,8 @@ priv fn checks_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     for i in 0..s.project.findings.len() {
         let finding = s.project.findings[i]
         let chapter = outline_find(s.project,finding.chapter_id)
-        let location = if chapter<s.project.chapters.len() {"第${chapter+1}章"} else {"設定"}
+        let location = if !finding.detached_from.is_empty() {"要確認 · 変更前の章"}
+            else if chapter<s.project.chapters.len() {"第${chapter+1}章"} else {"設定"}
         let when = if finding.previous {"以前の指摘 ・ "} else {""}
         let item = card_item(.Item,"$when${finding.severity} ・ ${studio.checks.label(finding.type)} ・ $location ・ ${finding.decision}",
             finding.description,"checks-select",i)
@@ -136,7 +137,10 @@ priv fn checks_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         caption(mut f,.Right,mut side,"解析モデル ${finding.model} ・ 確度 ${finding.confidence}%")
         paragraph(mut f,.Right,mut side,"出所 ${finding.source_run}")
     } else {caption(mut f,.Right,mut side,"静的検査")}
-    if chapter<s.project.chapters.len() {
+    if !finding.detached_from.is_empty() {
+        paragraph(mut f,.Right,mut side,"要確認  章の変更前の指摘です。現在の原文の位置は特定できません。")
+        paragraph(mut f,.Right,mut side,finding.evidence)
+    } else if chapter<s.project.chapters.len() {
         caption(mut f,.Right,mut side,chapter_heading(chapter,s.project.chapters[chapter].title))
         if !finding.evidence.is_empty() {
             caption(mut f,.Right,mut side,"位置 ${finding.start} – ${finding.end} バイト")
@@ -149,7 +153,7 @@ priv fn checks_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
             if studio.checks.current(s.project,finding) {"原文の該当箇所を開く"} else {"関連する章を開く"},
             "","checks-jump",selected))
     }
-    if finding.other_fact_index<s.project.facts.len() {
+    if finding.other_fact_index<s.project.facts.len() && s.project.facts[finding.other_fact_index].detached_from.is_empty() {
         row(mut f,.Right,mut side,36.0,card_item(.Button,"比較元の原文へ","","planning-evidence",finding.other_fact_index))
     }
     if studio.chronology.entity_index(s.project,finding.entity_id)<s.project.entities.len() {
