@@ -52,6 +52,19 @@ test "parallel work progress and saved histories follow each project" {
         y = 20.0
         work_progress(mut frame,b.work,mut y)
         assert frame.items.is_empty()
+        let global = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        global.work.running = b.work.running.clone()
+        global.work.workers = b.work.workers.clone()
+        global.work.jobs = b.work.jobs.clone()
+        global.work.model.group = b.work.model.group.clone()
+        let controls = app.disk.bus()
+        defer app.disk.release(move controls)
+        action(mut global,mut l,models,controls,Action {id:"stop"})?
+        assert global.work.jobs[0].status == "Cancelled" && global.work.jobs[1].status == "Running"
+        global.work.project = b.work.project.clone()
+        global.work.model.group[1].done = true
+        assert jobs_action(mut global,models,controls,Action {id:"job-pause-current"})?
+        assert global.work.jobs[1].status == "Running" && global.work.jobs[2].status == "Paused"
 
         // Drive the real fake-model worker through a successful, a cancelled,
         // and a rejected slot, then checkpoint every result with the disk worker.

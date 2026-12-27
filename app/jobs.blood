@@ -176,8 +176,19 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
     let i = studio.job_index(b.work.jobs,b.work.selected_job)
     if i >= b.work.jobs.len() { i = job_order(b.work)[0] }
     if cmd.id == "job-stop-current" || cmd.id == "job-pause-current" {
-        let active = if b.work.workers.len() > 1 { current_work_job(b.work) } else { b.work.running.clone() }
-        i = studio.job_index(b.work.jobs,active)
+        i = studio.job_index(b.work.jobs,b.work.running)
+        if b.work.workers.len() > 1 {
+            // Prefer the displayed work. Global controls are also available
+            // from the library or while that slot waits for the other works.
+            i = b.work.jobs.len()
+            for slot in 0..b.work.workers.len() {
+                if slot < b.work.model.group.len() && b.work.model.group[slot].done { continue }
+                let at = studio.job_index(b.work.jobs,b.work.workers[slot].record.job_id)
+                if at >= b.work.jobs.len() || b.work.jobs[at].status != "Running" { continue }
+                if i == b.work.jobs.len() { i = at }
+                if b.work.jobs[at].project_id == b.work.project.id { i = at; break }
+            }
+        }
     }
     else if b.work.nav.page == .Batch { i = selected_batch(b.work) }
     if i >= b.work.jobs.len() { return true }
