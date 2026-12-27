@@ -118,8 +118,7 @@ pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
     if request is .GenerateGroup(inputs) {
         let .Some(info) = m.loaded else { return false }
         if inputs.is_empty() || inputs.len()>4 { return false }
-        let ctx = group_context(inputs)
-        if inputs.len()>inference.concurrency(info,"4",ctx,"Balanced") { return false }
+        if inputs.len()>group_limit(info,inputs) { return false }
         size = inputs.len()
     }
     b.stop.store(false,.Release)
@@ -146,10 +145,14 @@ pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
     true
 }
 
-priv fn group_context(inputs:[GroupInput])->u32 {
+priv fn group_limit(info:inference.Capabilities,inputs:[GroupInput])->u64 {
     let context = 0u32
-    for input in inputs { context = std.num.max(context,input.options.context) }
-    context
+    let policy = "Balanced"
+    for input in inputs {
+        context = std.num.max(context,input.options.context)
+        if input.options.vram_policy == "Conservative" { policy = "Conservative" }
+    }
+    inference.concurrency(info,"4",context,policy)
 }
 
 pub fn submit_group(b:Bus,mut m:Manager,move inputs:Vec<GroupInput>)->bool {
@@ -262,7 +265,7 @@ priv fn execute_group(b:Bus,mut engine:inference.Engine,inputs:[GroupInput]) -> 
     needs {inference.Native,std.sys.Fs,std.sys.Clock,std.sys.Stdio} {
     let count = inputs.len()
     let info = inference.live_capabilities(engine)
-    let allowed = if info is .Some(loaded) { inference.concurrency(loaded,"4",group_context(inputs),"Balanced") } else { 0u64 }
+    let allowed = if info is .Some(loaded) { group_limit(loaded,inputs) } else { 0u64 }
     if count>allowed || count>4 {
         for index in 0..count {
             group_done(b,index,inference.Stats {},.Some(inference.Error {kind:.Memory,message:"現在のモデルまたはVRAMでは指定件数を同時生成できません"}))

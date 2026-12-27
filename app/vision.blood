@@ -121,6 +121,7 @@ priv fn prepare_vision(s:AppState,j:studio.Job) -> (Run,inference.Options)
     let projector = studio.get(j.options,"画像プロジェクター")
     if projector.is_empty() || j.source.is_empty() {fail store.Error {message:"画像とプロジェクターを指定してください"}}
     let opts = inference.Options {context:std.num.min(info.context,8192u32),max_tokens:1024,temperature:0.0,
+        vram_policy:pref_option(s.settings,"VRAM Policy"),
         grammar:studio.vision.grammar(),image_path:j.source.clone(),projector_path:projector.clone()}
     tune_job(j,info.context,mut opts)?
     let prompt = studio.vision.instruction()

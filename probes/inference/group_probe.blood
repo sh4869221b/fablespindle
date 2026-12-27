@@ -17,6 +17,7 @@ fn group_probe(selected:str,path:str) needs {Native,std.sys.Fs,std.sys.Stdio} fa
     for requested in ["1","2","4","Auto"] {
         let info = live_capabilities(engine) ?? fail Error {kind:.Model,message:"モデル情報を取得できません"}
         let count = concurrency(info,requested,context,"Balanced")
+        if count == 0 { fail Error {kind:.Memory,message:"最初の推論に必要なGPUメモリーが不足しています"} }
         let began = Llama.time_us()
         for i in 0..count {
             begin_slot(mut engine,i,prompts[i],Options {context,max_tokens:96,seed:i.to_u32()})?

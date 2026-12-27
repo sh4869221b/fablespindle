@@ -173,6 +173,10 @@ priv fn update_number_option(mut p:studio.Settings,index:u64,value:str) fails {s
 priv fn advanced_pref_change(mut p:studio.Settings,cmd:Action)->bool fails {store.Error} {
     if cmd.id=="prefs-default-model" || cmd.id=="prefs-analysis-model" {
         if cmd.index>p.registered.len() { return true }
+        let purpose = if cmd.id=="prefs-default-model" { "執筆" } else { "解析" }
+        if cmd.index > 0 && !profile_supported(p.registered[cmd.index-1],purpose) {
+            fail store.Error {message:"$purpose 用に対応する Gemma 4 モデルを選んでください"}
+        }
         let path=if cmd.index==0 { "" } else { p.registered[cmd.index-1].path.clone() }
         if cmd.id=="prefs-default-model" { p.default_model=path }
         else { studio.set(mut p.options,"Analysis Model",path) }

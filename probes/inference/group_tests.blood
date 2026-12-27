@@ -1,5 +1,23 @@
 namespace inference
 
+test "the first text or image context checks the selected GPU reserve before allocating" {
+    provide {Llama,std.Unsafe,std.mem.Arena} {
+        let engine = new()
+        let info = Capabilities {backend:"vulkan",device:"GPU",model_name:"sample",architecture:"gemma4",quantization:"Q4",
+            context:8192,vram_total:16384*MIB,vram_free:3072*MIB,model_bytes:3072*MIB,kv_bytes_per_token:71680,
+            vision:true,projector_path:"image.gguf"}
+        engine.info = .Some(info.clone())
+        assert session_fits(info,8192,"Balanced") && !session_fits(info,8192,"Conservative")
+        for image in [false,true] {
+            let opts = Options {context:8192,vram_policy:"Conservative"}
+            if image {opts.image_path = "image.png"; opts.image_bytes = [1]; opts.projector_path = "image.gguf"}
+            let .Err(reason) = try begin_slot(mut engine,0,"港",opts) else {assert false;return}
+            assert reason.kind == .Memory && engine.sessions.is_empty()
+        }
+        close(mut engine)
+    }
+}
+
 test "parallel budget uses model size, KV bytes, context, measured VRAM and capability limits" {
     let info = Capabilities{backend:"vulkan",device:"GPU",model_name:"sample",architecture:"gemma4",
         quantization:"Q4",context:32768,vram_total:16384*MIB,vram_free:12288*MIB,
@@ -12,9 +30,15 @@ test "parallel budget uses model size, KV bytes, context, measured VRAM and capa
     info.vram_free=4096*MIB
     assert concurrency(info,"4",8192,"Balanced")==2
     assert concurrency(info,"Auto",8192,"Conservative")==1
+    info.vram_free=3072*MIB
+    assert concurrency(info,"1",8192,"Balanced")==1
+    assert concurrency(info,"1",8192,"Conservative")==0
+    assert concurrency(info,"Auto",8192,"Conservative")==0
+    info.vram_free=0
+    assert concurrency(info,"1",8192,"Balanced")==0
     info.vram_free=12288*MIB
     info.model_bytes=14336*MIB
-    assert concurrency(info,"Auto",8192,"Balanced")==1
+    assert concurrency(info,"Auto",8192,"Balanced")==0
     info.model_bytes=3072*MIB
     info.max_sessions=1
     assert concurrency(info,"4",8192,"Balanced")==1

@@ -49,8 +49,8 @@ test "System appearance uses known desktop preference and retains the dark defau
 
 test "Phase 2 preference entries validate ranges and expose model and GPU selections" {
     let p=studio.Settings { registered:[
-        studio.Model{path:"/models/a.gguf",name:"モデルA",backend:"vulkan"},
-        studio.Model{path:"/models/b.gguf",name:"モデルB",backend:"hip"}
+        studio.Model{path:"/models/a.gguf",name:"モデルA",backend:"vulkan",architecture:"gemma4",context:8192},
+        studio.Model{path:"/models/b.gguf",name:"モデルB",backend:"hip",architecture:"gemma4",context:8192}
     ],default_model:"/models/a.gguf" }
     assert pref_option(p,"Confidence Threshold")=="75"
     assert pref_option(p,"Evidence")=="On"
@@ -157,8 +157,8 @@ test "Phase 2 settings actions use the disk worker and reopen with selected gene
         let root=tmp.path()
         let s=store.open(root)?
         store.set_settings(s,studio.Settings {registered:[
-            studio.Model{path:"/models/a.gguf",name:"通常",backend:"vulkan"},
-            studio.Model{path:"/models/b.gguf",name:"解析",backend:"hip"}
+            studio.Model{path:"/models/a.gguf",name:"通常",backend:"vulkan",architecture:"gemma4",context:8192},
+            studio.Model{path:"/models/b.gguf",name:"解析",backend:"hip",architecture:"gemma4",context:8192}
         ]})?
         let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
         b.work.enabled=true

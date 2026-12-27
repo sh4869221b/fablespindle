@@ -132,6 +132,23 @@ priv fn models_update(mut s: AppState,disk: app.disk.Bus) {
     if s.model.status == .Ready && !s.loading_path.is_empty() {
         s.loaded_path = s.loading_path.clone()
         s.loading_path = ""
+        if s.model.loaded is .Some(info) && info.backend != "fake" {
+            for item in mut s.settings.registered {
+                if item.path != s.loaded_path { continue }
+                let name = if info.model_name.is_empty() { std.path.file_name_in(std.path.host_flavor(),item.path) ?? item.path.clone() }
+                    else { info.model_name.clone() }
+                if item.name != name || item.context != info.context || item.quantization != info.quantization ||
+                    item.architecture != info.architecture || item.bytes != info.model_bytes {
+                    item.name = name
+                    item.context = info.context
+                    item.architecture = info.architecture.clone()
+                    item.quantization = info.quantization.clone()
+                    item.bytes = info.model_bytes
+                    send_disk(mut s,disk,.Settings(s.settings.clone()))
+                }
+                break
+            }
+        }
         notice(mut s,"モデルを読み込みました",false)
     }
     if s.model.status == .Ready && s.model.loaded is .Some(info) && info.vision {
@@ -232,6 +249,7 @@ priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: 
         b.work.settings.registered = move remaining
         b.work.nav.model = 0
     } else if cmd.id == "model-default" {
+        if !profile_supported(model,"執筆") { fail store.Error {message:"既定モデルには対応する Gemma 4 を選んでください"} }
         b.work.settings.default_model = model.path.clone()
     } else if cmd.id == "model-cpu" || cmd.id == "model-vulkan" || cmd.id == "model-hip" {
         b.work.settings.registered[index].backend = cmd.id[6..].clone()

@@ -50,7 +50,7 @@ fn capacity(info:Capabilities,context:u32,policy:str)->u64 {
     if context==0 || context>info.context { return 0 }
     if info.backend=="fake" { return std.num.min(info.max_sessions,4u64) }
     if info.backend!="vulkan" && info.backend!="hip" { return 1 }
-    if info.vram_total==0 || info.model_bytes==0 || info.kv_bytes_per_token==0 { return 0 }
+    if info.vram_total==0 || info.vram_free>info.vram_total || info.model_bytes==0 || info.kv_bytes_per_token==0 { return 1 }
     std.num.min(std.num.min(info.max_sessions,4u64),available_vram(info,policy)/session_bytes(info,context))
 }
 
@@ -58,15 +58,14 @@ fn session_fits(info:Capabilities,context:u32,policy:str)->bool {
     capacity(info,context,policy)>0
 }
 
-// The default is one. Explicit requests and Auto use the same capability and
-// VRAM ceiling; an unsupported or unmeasurable configuration stays serial.
+// With no measurement allow serial use. A measured shortfall also blocks
+// the first context, regardless of the requested parallelism.
 pub fn concurrency(info:Capabilities,requested:str,context:u32,policy:str)->u64 {
     let wanted = match requested {
         "2" => 2u64,
         "4" | "Auto" => 4u64,
         _ => 1u64
     }
-    if wanted==1 { return 1 }
     let limit = std.num.min(wanted,capacity(info,context,policy))
-    if limit>=4 { 4 } else if limit>=2 { 2 } else { 1 }
+    if limit>=4 { 4 } else if limit>=2 { 2 } else { limit }
 }
