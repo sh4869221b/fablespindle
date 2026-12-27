@@ -1,5 +1,23 @@
 namespace studio.checks
 
+test "consistency reports distinguish unverified chapters from a verified match" {
+    let c = studio.Chapter {id:"a",title:"駅",body:"澪は十八歳だ。"}
+    let p = studio.Project {id:"p",title:"旅",chapters:[c.clone(),studio.Chapter {id:"b",title:"港",body:"歩いた。"}],
+        entities:[studio.Entity {id:"mio",name:"澪",fields:[studio.Field {key:"年齢",value:"18歳"}]}]}
+    let (_,none) = inspect_with_scope(p)
+    assert none.contains("未実施") && none.contains("第2章")
+    p.facts = [observed(c,"Character","澪","年齢","18歳",c.body)]
+    let (_,ok) = inspect_with_scope(p)
+    assert ok.contains("照合  1件") && ok.contains("不一致0件") && ok.contains("第2章")
+    p.facts[0].evidence = ""
+    let (_,missing) = inspect_with_scope(p)
+    assert missing.contains("引用未保存1件") && missing.contains("未実施")
+    p.facts[0].evidence = c.body.clone()
+    p.chapters[0].body = "澪は二十歳だ。"
+    let (_,changed) = inspect_with_scope(p)
+    assert changed.contains("原文不一致1件") && changed.contains("未実施")
+}
+
 fn observed(c:studio.Chapter,category:str,name:str,key:str,value:str,evidence:str) -> studio.Fact {
     let start = c.body.find(evidence) ?? 0u64
     studio.Fact {category:category.clone(),name:name.clone(),key:key.clone(),value:value.clone(),chapter_id:c.id.clone(),

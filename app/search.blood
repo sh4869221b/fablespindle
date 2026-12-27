@@ -102,6 +102,28 @@ priv fn search_after_open(mut b:Book,mut l:app.layout.Layout) {
     }
 }
 
+priv fn open_fact_source(mut b:Book,mut l:app.layout.Layout,index:u64,page:Page) fails {store.Error} {
+    let fact = b.work.project.facts[index].clone()
+    if !fact.detached_from.is_empty() { fail store.Error {message:"章の変更前の根拠です。原文の位置を確認してください"} }
+    let n = outline_find(b.work.project,fact.chapter_id)
+    if n >= b.work.project.chapters.len() { fail store.Error {message:"根拠の章が見つかりません"} }
+    let body = b.work.project.chapters[n].body
+    let range = fact.start < fact.end
+    if (range && (fact.end > body.len() || !body.is_char_boundary(fact.start) || !body.is_char_boundary(fact.end) ||
+        (!fact.evidence.is_empty() && body[fact.start..fact.end] != fact.evidence))) ||
+        (!range && !fact.evidence.is_empty()) || (!fact.parts.is_empty() && !evidence_current(b.work.project,fact)) {
+        fail store.Error {message:"本文と保存済みの根拠を照合できません。解析結果を確認してください"}
+    }
+    editor_for(mut b,mut l,n)
+    go(mut b,page)
+    if range {
+        app.editor.place(mut b.doc,fact.start,false)
+        app.editor.place(mut b.doc,fact.end,true)
+        l.reveal = true
+        if fact.evidence.is_empty() { notice(mut b.work,"引用は保存されていません。原文位置を確認してください",false) }
+    }
+}
+
 priv fn search_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd:Action) -> bool fails { store.Error } {
     if cmd.id == "planning-chapter-open" {
         if cmd.index < b.work.project.chapters.len() {
@@ -112,20 +134,7 @@ priv fn search_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd:A
     }
     if cmd.id == "planning-evidence" {
         if cmd.index >= b.work.project.facts.len() { return true }
-        let fact = b.work.project.facts[cmd.index].clone()
-        if !fact.detached_from.is_empty() { fail store.Error { message:"章の変更前の根拠です。原文の位置を確認してください" } }
-        let n = outline_find(b.work.project,fact.chapter_id)
-        if n >= b.work.project.chapters.len() { fail store.Error { message:"根拠の章が見つかりません" } }
-        editor_for(mut b,mut l,n)
-        go(mut b,.Manuscript)
-        if fact.start < fact.end && fact.end <= b.doc.body.len() &&
-            b.doc.body.is_char_boundary(fact.start) && b.doc.body.is_char_boundary(fact.end) &&
-            (fact.evidence.is_empty() || b.doc.body[fact.start..fact.end] == fact.evidence) {
-            app.editor.place(mut b.doc,fact.start,false)
-            app.editor.place(mut b.doc,fact.end,true)
-            l.reveal = true
-            if fact.evidence.is_empty() { notice(mut b.work,"引用は保存されていません。原文位置を確認してください",false) }
-        } else { notice(mut b.work,"本文が変更されているため、保存済みの根拠範囲を確認できません",true) }
+        open_fact_source(mut b,mut l,cmd.index,.Manuscript)?
         return true
     }
     if cmd.id == "global_search" {

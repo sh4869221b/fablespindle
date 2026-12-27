@@ -81,7 +81,10 @@ test "new sequel and shared world novels preserve the parent, reviewed state and
             assert step == 18
             let members = Vec.new<str>()
             for j in b.work.jobs {
-                if j.kind == "Batch" { assert j.status == "Completed"; members.push(j.project_id.clone()) }
+                if j.kind == "Batch" {
+                    assert j.status == "Completed" && studio.get(j.options,"本文照合").contains("未実施")
+                    members.push(j.project_id.clone())
+                }
             }
             assert members.len() == 2
             let one = store.load(s,members[0])?
@@ -90,6 +93,7 @@ test "new sequel and shared world novels preserve the parent, reviewed state and
             assert one.entities[1].name != two.entities[1].name && one.chapters[0].body != two.chapters[0].body
             for work in [one.clone(),two.clone()] {
                 assert !work.findings.is_empty()
+                assert work.check_scope.contains("未実施")
                 let finding = work.findings[work.findings.len()-1]
                 assert finding.evidence == "朝の海" && finding.chapter_id == work.chapters[0].id
             }

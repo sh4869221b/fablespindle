@@ -1,5 +1,18 @@
 namespace studio.style
 
+test "style evidence counts overlapping subjects once and distinguishes nominal endings from past verbs" {
+    for (body,past,nonpast) in [("彼女は医師だ。","0","1"),("彼は本を読んだ。","1","0"),
+        ("彼女は医師だった。","1","0"),("少女は港へ行くんだ。","0","0")] {
+        let p = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"a",title:"朝",body:body.clone()}]}
+        let profile = std.json.decode<Profile>(std.json.encode(analyze(p,"")))?
+        let evidence = profile.metrics.evidence
+        assert studio.get(evidence,"三人称の語り手表現") == "1"
+        assert studio.get(evidence,"過去形の文末") == past && studio.get(evidence,"非過去形の文末") == nonpast
+        if nonpast == "1" { assert studio.get(profile.fields,"文末傾向") == "非過去形の文末が多い" }
+        if past == "1" { assert studio.get(profile.fields,"文末傾向") == "過去形の文末が多い" }
+    }
+}
+
 test "writing style measures Japanese narrative and quoted speech without counting Markdown headings or fences" {
     let p = studio.Project {id:"p",title:"岬",chapters:[
         studio.Chapter {id:"a",title:"朝",body:"# 見出し\n私は海を見た。\n「私は行く」\n風の音を聞いた。\n```\nコードは分析外\n```",updated:1},

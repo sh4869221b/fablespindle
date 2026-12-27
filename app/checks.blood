@@ -98,6 +98,10 @@ priv fn checks_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     button(mut f,.Center,mut y,"本文解析・設定候補へ戻る","checks-close",false)
     pair(mut f,.Center,mut y,("整合性を検査","checks-start"),("AI詳細レビュー","checks-detailed"))
     caption(mut f,.Center,mut y,"指摘候補・根拠を保存します。本文と設定は確認してから編集できます。")
+    if !s.project.check_scope.is_empty() {
+        caption(mut f,.Center,mut y,"直近の整合性検査時の範囲")
+        paragraph(mut f,.Center,mut y,s.project.check_scope)
+    }
     let errors = 0u64
     let warnings = 0u64
     let infos = 0u64

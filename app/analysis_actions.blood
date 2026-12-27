@@ -402,8 +402,13 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         let mode = if cmd.id == "analysis-review" { "Review Novel" } else { "Reconstruct Project" }
         b.work.analysis.mode = mode.clone()
         b.work.action = Action { id:"analyze",name:mode,index:0 }
+    } else if cmd.id == "analysis-selection-page" {
+        go(mut b,.Manuscript)
     } else if cmd.id == "analysis-summary-page" || cmd.id == "analysis-manuscript-page" {
-        go(mut b,if cmd.id == "analysis-summary-page" { .Summary } else { .Manuscript })
+        let page = if cmd.id == "analysis-summary-page" { Page.Summary } else { Page.Manuscript }
+        let i = analysis_selected(b.work)
+        if i < b.work.project.facts.len() { open_fact_source(mut b,mut l,i,page)? }
+        else { go(mut b,page) }
     } else if cmd.id == "analysis-category" {
         let categories = studio.analysis.categories()
         b.work.analysis.category = if cmd.index > 0 && cmd.index <= categories.len() { categories[cmd.index-1].clone() } else { "" }

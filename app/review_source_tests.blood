@@ -1,0 +1,26 @@
+namespace app
+
+test "review opens the selected source chapter and rejects a moved or missing quotation" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.project = studio.Project {id:"work",title:"港",chapters:[
+            studio.Chapter {id:"a",title:"出発",body:"山を下りた。"},
+            studio.Chapter {id:"c1",title:"到着",body:"港のミナが手を振る。"}],
+            facts:[fact_for_test("Character","ミナ","職業","船員","Explicit")]}
+        b.work.analysis.selected = 0
+        for (id,page) in [("analysis-summary-page",Page.Summary),("analysis-manuscript-page",Page.Manuscript)] {
+            editor_for(mut b,mut l,0)
+            go(mut b,.Review)
+            assert analysis_action(mut b,mut l,Action {id:id.clone()})?
+            assert b.work.nav.page == page && b.work.nav.chapter == 1 && app.editor.selected(b.doc) == "港のミナ"
+        }
+        editor_for(mut b,mut l,0)
+        go(mut b,.Review)
+        b.work.project.chapters[1].body = "山のミナが手を振る。"
+        assert (try analysis_action(mut b,mut l,Action {id:"analysis-manuscript-page"})).is_err()
+        let _ = b.work.project.chapters.pop()?
+        assert (try analysis_action(mut b,mut l,Action {id:"analysis-summary-page"})).is_err()
+        assert b.work.nav.page == .Review && b.work.nav.chapter == 0 && b.doc.body == "山を下りた。"
+    }
+}
