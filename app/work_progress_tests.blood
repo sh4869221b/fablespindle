@@ -1,0 +1,137 @@
+namespace app
+
+test "parallel work progress and saved histories follow each project" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-parallel-progress")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let db = store.open(root)?
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        for title in ["港の物語","山の物語","森の物語"] {
+            let p = studio.Project {id:store.new_id()?,title:title.clone(),chapters:[studio.Chapter {id:"chapter",title:"一章"}]}
+            let j = studio.Job {id:store.new_id()?,project_id:p.id.clone(),operation:"一括制作",kind:"Batch",
+                status:"Running",stage:"本文",chapter_id:"chapter",chapters:["chapter"],attempts:1}
+            store.save(db,p)?
+            b.work.jobs.push(j.clone())
+            b.work.locked.push(p.id.clone())
+            b.work.working.push(Work {project:p.clone(),job:j.clone()})
+            b.work.workers.push(Run {record:studio.Generation {id:store.new_id()?,project_id:p.id.clone(),job_id:j.id.clone(),
+                chapter_id:"chapter",operation:"本文",status:"生成中"}})
+        }
+        store.update_jobs(db,b.work.jobs,[])?
+        b.work.running = b.work.jobs[0].id.clone()
+        b.work.model.status = .Generating
+        b.work.model.stats.generated_tokens = 5
+        b.work.model.group = [
+            app.model.GroupResult {output:"港へ着いた。",stats:inference.Stats {generated_tokens:2}},
+            app.model.GroupResult {output:"山を越えた。",stats:inference.Stats {generated_tokens:3}},
+            app.model.GroupResult {}
+        ]
+        let frame = app.ui.Frame {}
+        let y:f64 = 20.0
+        for i in 0..2 {
+            b.work.project = b.work.working[i].project.clone()
+            assert current_work_job(b.work) == b.work.jobs[i].id
+            app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+            y = 20.0
+            work_progress(mut frame,b.work,mut y)
+            assert frame.items[0].name.contains(if i == 0 { "2 tokens" } else { "3 tokens" })
+            assert frame.items[1].name == if i == 0 { "港へ着いた。" } else { "山を越えた。" }
+            assert frame.items[2].action == "job-pause-current" && frame.items[3].action == "job-stop-current"
+        }
+        b.work.project = studio.Project {id:"other",title:"別作品"}
+        assert current_work_job(b.work).is_empty()
+        app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+        y = 20.0
+        work_progress(mut frame,b.work,mut y)
+        assert frame.items.is_empty()
+        let global = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        global.work.running = b.work.running.clone()
+        global.work.workers = b.work.workers.clone()
+        global.work.jobs = b.work.jobs.clone()
+        global.work.model.group = b.work.model.group.clone()
+        let controls = app.disk.bus()
+        defer app.disk.release(move controls)
+        action(mut global,mut l,models,controls,Action {id:"stop"})?
+        assert global.work.jobs[0].status == "Cancelled" && global.work.jobs[1].status == "Running"
+        global.work.project = b.work.project.clone()
+        global.work.model.group[1].done = true
+        assert jobs_action(mut global,models,controls,Action {id:"job-pause-current"})?
+        assert global.work.jobs[1].status == "Running" && global.work.jobs[2].status == "Paused"
+
+        // Drive the real fake-model worker through a successful, a cancelled,
+        // and a rejected slot, then checkpoint every result with the disk worker.
+        inference.load_model(mut engine,"fake","")?
+        b.work.model.status = .Ready
+        b.work.model.loaded = inference.capabilities(engine)
+        assert app.model.submit_group(models,mut b.work.model,[
+            app.model.GroupInput {prompt:"港",options:inference.Options {fake_text:["港へ","着いた。"]}},
+            app.model.GroupInput {prompt:"山",options:inference.Options {fake_text:["山を","越えた。","朝。"]}},
+            app.model.GroupInput {prompt:"森",options:inference.Options {max_tokens:0}}
+        ])
+        // Use the library and stop command while another work occupies the first slot.
+        b.work.enabled = true
+        b.work.root = root.clone()
+        b.work.project = b.work.working[0].project.clone()
+        b.work.library = [b.work.working[0].project.clone(),b.work.working[1].project.clone()]
+        go(mut b,.Library)
+        let reading = app.disk.bus()
+        defer app.disk.release(move reading)
+        scope {
+            let files = fork { provide {std.mem.Arena} { app.disk.run(reading,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(reading)
+            action(mut b,mut l,models,reading,Action {id:"library_preview",index:1})?
+            action(mut b,mut l,models,reading,Action {id:"open_project",index:1})?
+            idle_disk(mut b,mut l,reading)?
+        }
+        go(mut b,.Manuscript)
+        assert !text_target(b) && current_work_job(b.work) == b.work.jobs[1].id
+        action(mut b,mut l,models,disk,Action {id:"stop"})?
+        assert b.work.jobs[0].status == "Running" && b.work.jobs[1].status == "Cancelled"
+        app.model.answer(models,mut engine,"")?
+        assert app.model.poll(models,mut b.work.model)
+        assert b.work.model.status == .Ready && !b.work.model.stats.cancelled
+        let status = model_status(b.work)
+        assert status.contains("生成完了 1件") && status.contains("停止済み 1件") && status.contains("失敗 1件")
+        for i in 0..3 {
+            b.work.project = b.work.working[i].project.clone()
+            app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+            y = 20.0
+            work_progress(mut frame,b.work,mut y)
+            assert frame.items[0].name.contains(["生成完了","停止済み","失敗"][i])
+            for item in frame.items { assert item.action != "job-stop-current" && item.action != "job-pause-current" }
+        }
+        scope {
+            let files = fork { provide {std.mem.Arena} { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            for run in b.work.workers { record_run(mut b.work,disk,run.record) }
+            finish_steps(mut b.work,disk)
+            idle_disk(mut b,mut l,disk,true)?
+        }
+        let jobs = store.jobs(db)?
+        for i in 0..3 {
+            let job = b.work.jobs[i]
+            let saved = jobs[studio.job_index(jobs,job.id)]
+            let p = store.load(db,job.project_id)?
+            let runs = store.history(db,job.project_id)?
+            assert runs.len() == 1 && runs[0].job_id == job.id && runs[0].project_id == job.project_id
+            if i == 0 {
+                assert saved.status == "Pending" && saved.stage == "章要約"
+                assert p.chapters[0].body == "港へ着いた。" && runs[0].output == p.chapters[0].body && runs[0].tokens == 2
+            } else {
+                assert p.chapters[0].body.is_empty() && runs[0].tokens == 0
+                assert saved.status == if i == 1 { "Cancelled" } else { "Failed" }
+                assert runs[0].status == if i == 1 { "取消済み" } else { "生成条件エラー" }
+            }
+        }
+    }
+}

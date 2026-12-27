@@ -50,7 +50,7 @@ priv fn checks_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inferen
     let operation = if pass==0 {"詳細レビュー・文章"} else {"詳細レビュー・設定"}
     let record = studio.Generation {id:store.new_id()?,project_id:p.id.clone(),job_id:j.id.clone(),batch_id:j.batch_id.clone(),
         chapter_id:j.chapter_id.clone(),operation,model:info.model_name.clone(),quantization:info.quantization.clone(),
-        prompt,context,parameters:"${info.backend}  ${opts.context} ctx  ${opts.max_tokens} tokens  範囲 $start〜$end",
+        prompt,context,parameters:"試行 ${j.attempts}  backend=${info.backend}  device=${info.device_index}  model=${s.loaded_path}  temperature=${opts.temperature}  top_p=${opts.top_p}  max_tokens=${opts.max_tokens}  context=${opts.context}  grammar=${!opts.grammar.is_empty()}  範囲 $start〜$end",
         seed:opts.seed,status:"生成中",created:std.sys.Clock.wall().ns}
     (Run {record,source:text,start,end,selected_key:"$pass",limit:opts.max_tokens},opts)
 }

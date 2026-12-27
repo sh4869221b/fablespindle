@@ -144,6 +144,7 @@ priv fn checkpoint_work(mut s:AppState,disk:app.disk.Bus,w:Work,completed:Run) n
     if halted || failed {
         let previous = w.job.clone()
         if halted || message == "停止" {
+            let _ = studio.job_change(mut previous,"pause")
             previous.status = if current == "Cancelled" { "Cancelled" } else if current == "Pending" { "Pending" }
                 else if current == "Paused" || s.quitting { "Paused" } else { "Cancelled" }
             run.record.status = if previous.status == "Pending" { "一時停止" } else { job_label(previous.status) }

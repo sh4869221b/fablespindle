@@ -290,6 +290,7 @@ pub fn begin_slot(mut engine:Engine,index:u64,prompt:str,options:Options) needs 
     if index < engine.sessions.len() && engine.sessions[index].active {
         fail Error { kind:.Busy,message:"生成中です" }
     }
+    if options.seed == std.u32.MAX { fail Error {kind:.Settings,message:"Seed 4294967295 は乱数指定用の予約値です"} }
     if options.max_tokens == 0 || options.context > info.context || options.context <= options.max_tokens ||
         !(options.temperature >= 0.0) || !(options.top_p > 0.0 && options.top_p <= 1.0) {
         fail Error { kind:.Settings,message:"生成設定が範囲外です" }

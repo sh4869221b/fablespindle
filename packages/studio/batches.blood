@@ -1,5 +1,8 @@
 namespace studio.batch
 
+// llama.cpp reserves UINT32_MAX for a random seed.
+pub const MAX_SEED:u32 = 4294967294u32
+
 @derive(Show)
 pub struct Invalid { pub message:str }
 
@@ -66,13 +69,13 @@ pub fn configure(fields:[studio.Field]) -> Plan fails { Invalid } {
     let chapters = integer(fields,"章数",1,1000)?.to_u64()
     let _ = integer(fields,"作品目標文字数",1,std.u32.MAX)?
     let _ = integer(fields,"目標文字数",1,std.u32.MAX)?
-    let seed = integer(fields,"Seed",0,std.u32.MAX)?
+    let seed = integer(fields,"Seed",0,MAX_SEED)?
     let retries = integer(fields,"再試行回数",0,10)?
     let name = studio.get(fields,"一括制作名").trim()
     if name.is_empty() { fail Invalid {message:"一括制作名を指定してください"} }
     let strategy = studio.get(fields,"Seed Strategy")
     if strategy != "Random" && strategy != "Fixed" && strategy != "Increment" { fail Invalid {message:"Seed Strategy が無効です"} }
-    if strategy == "Increment" && seed.to_u64()+count-1 > std.u32.MAX.to_u64() { fail Invalid {message:"最後の作品が Seed の上限を超えます"} }
+    if strategy == "Increment" && seed.to_u64()+count-1 > MAX_SEED.to_u64() { fail Invalid {message:"最後の作品が Seed の上限（$MAX_SEED）を超えます"} }
     let mode = studio.get(fields,"モード")
     if mode != "Independent" && mode != "Variation" && mode != "Shared World" { fail Invalid {message:"制作モードを選択してください"} }
     if mode == "Shared World" && studio.get(fields,"共有元").is_empty() {
@@ -93,8 +96,7 @@ pub fn seeds(plan:Plan) -> Vec<u32> needs { std.sys.Random } fails { Invalid } {
     let result = Vec.new<u32>()
     while result.len() < plan.count {
         if strategy == "Random" {
-            let bytes = try { std.sys.Random.bytes(4)? } catch { _ => fail Invalid {message:"Seedの乱数を取得できません"} }
-            let n = bytes[0].to_u32() | bytes[1].to_u32()<<8 | bytes[2].to_u32()<<16 | bytes[3].to_u32()<<24
+            let n = try { std.rand.below(4294967295u64)?.to_u32() } catch { _ => fail Invalid {message:"Seedの乱数を取得できません"} }
             if !result.contains(n) { result.push(n) }
         } else if strategy == "Fixed" { result.push(plan.seed) }
         else { result.push(plan.seed+result.len().to_u32()) }
@@ -132,6 +134,33 @@ pub fn analysis_needed(fields:[studio.Field]) -> bool {
 
 pub fn metadata_needed(fields:[studio.Field]) -> bool {
     !post_keys(fields).is_empty()
+}
+
+priv layer ReservedDraw:std.sys.Random {
+    fn bytes(n:u64) -> Vec<u8> fails {std.os.Errno} {
+        let data = Vec.new<u8>()
+        for i in 0..n { data.push(if i < 8 { 255u8 } else { 0u8 }) }
+        data
+    }
+}
+
+test "batch seed boundaries reject the random sentinel and draw a usable value" {
+    provide {ReservedDraw} {
+        let fields = defaults(studio.Settings {})
+        studio.set(mut fields,"Seed Strategy","Fixed")
+        studio.set(mut fields,"Seed","4294967295")
+        assert (try configure(fields)).is_err()
+        studio.set(mut fields,"Seed","4294967294")
+        assert seeds(configure(fields)?)?[0] == MAX_SEED
+        studio.set(mut fields,"作品数","2")
+        studio.set(mut fields,"Seed Strategy","Increment")
+        assert (try configure(fields)).is_err()
+        studio.set(mut fields,"Seed","4294967293")
+        assert seeds(configure(fields)?)?[1] == MAX_SEED
+        studio.set(mut fields,"Seed Strategy","Random")
+        studio.set(mut fields,"作品数","1")
+        assert seeds(configure(fields)?)?[0] == 0
+    }
 }
 
 test "batch plans validate limits and derive reproducible per-work seed policies" {

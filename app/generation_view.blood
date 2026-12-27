@@ -127,18 +127,39 @@ priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
 }
 
+priv fn work_index(s:AppState) -> u64 {
+    for i in 0..s.workers.len() {
+        if s.workers[i].record.project_id == s.project.id { return i }
+    }
+    s.workers.len()
+}
+
+priv fn current_work_job(s:AppState) -> str {
+    let i = work_index(s)
+    if i < s.workers.len() { s.workers[i].record.job_id.clone() } else { "" }
+}
+
 priv fn work_progress(mut f:app.ui.Frame,s:AppState,mut y:f64) {
-    let n = studio.job_index(s.jobs,s.running)
+    let i = work_index(s)
+    if i >= s.workers.len() { return }
+    let n = studio.job_index(s.jobs,s.workers[i].record.job_id)
     if n >= s.jobs.len() { return }
     let job = s.jobs[n]
-    if job.project_id != s.project.id { return }
-    let stats = s.model.stats
-    let current = std.num.min(job.total,job.cursor+1)
-    caption(mut f,.Center,mut y,"${job.stage}   $current/${job.total} 章   ·   ${stats.generated_tokens} tokens    ${job_rate(s,job)} tok/s")
+    let slot = if i < s.model.group.len() { s.model.group[i].clone() }
+        else { app.model.GroupResult {output:s.model.output.clone(),stats:s.model.stats,
+            failure:s.model.failure.clone(),done:!app.model.busy(s.model)} }
+    let stats = slot.stats
+    let status = if slot.done { group_slot_status(slot) } else { job_label(job.status) }
+    let stage = if job.kind == "Batch" { job_stage_label(job) }
+        else { "${job.stage}   ${std.num.min(job.total,job.cursor+1)}/${job.total} 章" }
+    caption(mut f,.Center,mut y,"$stage   ·   $status   ·   ${stats.generated_tokens} tokens    ${job_rate(s,job)} tok/s")
     if job.stage == "本文" {
-        let text = s.model.output
+        let text = slot.output
         let start = text.floor_char_boundary(text.len()-std.num.min(360u64,text.len()))
         paragraph(mut f,.Center,mut y,text[start..])
     }
-    pair(mut f,.Center,mut y,("一時停止","job-pause-current"),("取り消す    Esc","stop"))
+    if slot.failure is .Some(error) { paragraph(mut f,.Center,mut y,error.message) }
+    if !slot.done && job.status == "Running" {
+        pair(mut f,.Center,mut y,("一時停止","job-pause-current"),("取り消す    Esc","job-stop-current"))
+    }
 }

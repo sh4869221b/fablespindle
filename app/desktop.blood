@@ -52,6 +52,7 @@ pub struct AppState {
     pub analysis: AnalysisState = AnalysisState {}
     pub batch_fields:Vec<studio.Field> = []
     pub batch_id:str = ""
+    pub retry_selection:Vec<str> = []
     pub batch_config:bool = false
     pub map: MapState = MapState {}
     pub hits: Vec<studio.Hit> = []

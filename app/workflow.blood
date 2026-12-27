@@ -284,7 +284,8 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
     if template_action(mut b,disk,cmd)? { return }
     if batch_action(mut b,models,disk,cmd)? { return }
     if jobs_action(mut b,models,disk,cmd)? { return }
-    if b.work.locked.contains(b.work.project.id) && cmd.id != "page" && cmd.id != "library" && cmd.id != "commands" &&
+    let preview = cmd.id == "library_preview" || cmd.id == "open_project"
+    if b.work.locked.contains(b.work.project.id) && !preview && cmd.id != "page" && cmd.id != "library" && cmd.id != "commands" &&
         cmd.id != "inspector" && cmd.id != "navigation" && cmd.id != "stop" && cmd.id != "dismiss" && !cmd.id.starts_with("batch-") {
         fail store.Error { message:"この作品の処理中です。処理状況から一時停止して編集できます" }
     }
@@ -349,8 +350,12 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         return
     }
     if cmd.id == "open_project" || cmd.id == "duplicate_project" || cmd.id == "delete_project" {
-        if cmd.index >= b.work.library.len() || !safe_switch(mut b.work) { return }
+        if cmd.index >= b.work.library.len() { return }
         let id = b.work.library[cmd.index].id.clone()
+        // Parallel jobs keep their own locked projects. Opening a saved copy
+        // only changes the visible manuscript and which stream it follows.
+        let viewing = cmd.id == "open_project" && b.work.workers.len() > 1 && b.work.locked.contains(id)
+        if !safe_switch(mut b.work,viewing) { return }
         b.work.opening = true
         b.focus_changed = true
         notice(mut b.work,"本棚を更新しています…",false)
@@ -389,7 +394,6 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         b.work.frame.narrow_right = false
     } else if cmd.id == "stop" {
         if !b.work.running.is_empty() {
-            b.work.selected_job = b.work.running.clone()
             let _ = jobs_action(mut b,models,disk,Action {id:"job-stop-current"})?
         } else { app.model.stop(models,mut b.work.model) }
     }

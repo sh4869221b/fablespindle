@@ -1,12 +1,42 @@
 namespace app
 
+priv fn group_slot_status(slot:app.model.GroupResult) -> str {
+    if !slot.done { return "生成中" }
+    if slot.failure.is_some() || (!slot.stats.cancelled && !slot.stats.limited && slot.output.trim().is_empty()) { return "失敗" }
+    if slot.stats.cancelled { return "停止済み" }
+    if slot.stats.limited { return "出力上限" }
+    "生成完了"
+}
+
+priv fn group_status(group:[app.model.GroupResult]) -> str {
+    let completed = 0u64
+    let cancelled = 0u64
+    let failed = 0u64
+    let limited = 0u64
+    for slot in group {
+        match group_slot_status(slot) {
+            "生成完了" => { completed += 1 },
+            "停止済み" => { cancelled += 1 },
+            "出力上限" => { limited += 1 },
+            "失敗" => { failed += 1 },
+            _ => {}
+        }
+    }
+    let parts = Vec.new<str>()
+    if completed > 0 { parts.push("生成完了 ${completed}件") }
+    if cancelled > 0 { parts.push("停止済み ${cancelled}件") }
+    if failed > 0 { parts.push("失敗 ${failed}件") }
+    if limited > 0 { parts.push("出力上限 ${limited}件") }
+    std.text.join(parts,"  ·  ")
+}
+
 priv fn model_status(s: AppState) -> str {
     let m = s.model
     let status = match m.status {
         .Empty => "モデル未読込",
         .Inspecting => "GGUF 検査中",
         .Loading => "読込中",
-        .Ready => if m.stats.cancelled { "停止済み" } else if m.stats.limited { "出力上限" } else if m.stats.generated_tokens > 0 { "生成完了" } else { "準備完了" },
+        .Ready => if !m.group.is_empty() { group_status(m.group) } else if m.stats.cancelled { "停止済み" } else if m.stats.limited { "出力上限" } else if m.stats.generated_tokens > 0 { "生成完了" } else { "準備完了" },
         .Generating => "生成中",
         .Searching => "意味検索中",
         .Stopping => "停止中",

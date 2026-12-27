@@ -165,13 +165,13 @@ priv fn group_stopped(b:Bus,index:u64)->bool {
 }
 
 priv fn group_totals(mut m:Manager) {
-    let stats = inference.Stats {}
+    let stats = inference.Stats {cancelled:!m.group.is_empty(),limited:!m.group.is_empty()}
     for result in m.group {
         stats.generated_tokens = stats.generated_tokens.saturating_add(result.stats.generated_tokens)
         stats.prompt_tokens = stats.prompt_tokens.saturating_add(result.stats.prompt_tokens)
         stats.elapsed_us = std.num.max(stats.elapsed_us,result.stats.elapsed_us)
-        stats.cancelled = stats.cancelled || result.stats.cancelled
-        stats.limited = stats.limited || result.stats.limited
+        stats.cancelled = stats.cancelled && result.done && result.stats.cancelled && result.failure.is_none()
+        stats.limited = stats.limited && result.done && result.stats.limited && !result.stats.cancelled && result.failure.is_none()
     }
     m.stats = stats
 }

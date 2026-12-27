@@ -7,6 +7,21 @@ priv fn job_label(status:str) -> str {
     }
 }
 
+priv fn job_stage_label(j:studio.Job) -> str {
+    if j.kind != "Batch" { return "${j.stage}  ·  ${j.cursor}/${j.total}" }
+    let chapter = 0u64
+    if j.stage == "章構成" { chapter = j.chapters.len()+1 }
+    else if j.stage == "本文" || j.stage == "章要約" || j.stage == "物語状態" ||
+        j.stage == "本文解析" || j.stage == "詳細レビュー" {
+        chapter = j.cursor+1
+        if !j.chapter_id.is_empty() && (j.cursor >= j.chapters.len() || j.chapters[j.cursor] != j.chapter_id) {
+            for i in 0..j.chapters.len() { if j.chapters[i] == j.chapter_id { chapter = i+1; break } }
+        }
+    }
+    if chapter == 0 || j.total == 0 { return j.stage.clone() }
+    "${j.stage}  ·  第${std.num.min(chapter,j.total)}章 / 全${j.total}章"
+}
+
 priv fn job_order(s:AppState) -> Vec<u64> {
     let order = Vec.new<u64>()
     for i in 0..s.jobs.len() { order.push(i) }
@@ -57,7 +72,7 @@ priv fn job_retry_keys(j:studio.Job) -> Vec<str> {
 
 priv fn job_actions(mut f:app.ui.Frame,j:studio.Job,mut side:f64) {
     heading(mut f,.Right,mut side,j.operation)
-    paragraph(mut f,.Right,mut side,"${job_label(j.status)}  ·  ${j.stage}   ${j.cursor}/${j.total}")
+    paragraph(mut f,.Right,mut side,"${job_label(j.status)}  ·  ${job_stage_label(j)}")
     if !j.error.is_empty() { paragraph(mut f,.Right,mut side,j.error) }
     paragraph(mut f,.Right,mut side,studio.get(j.options,"全体結果"))
     paragraph(mut f,.Right,mut side,studio.get(j.options,"出力先"))
@@ -107,7 +122,7 @@ priv fn jobs_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     for i in order {
         let j = s.jobs[i]
         let item = card_item(.Item,"${job_title(s,j)}   ·   ${j.operation}",
-            "${job_label(j.status)}    ${j.stage}    ${j.cursor}/${j.total}    優先度 ${j.priority}","job-select",i)
+            "${job_label(j.status)}    ${job_stage_label(j)}    優先度 ${j.priority}","job-select",i)
         item.selected = i == selected
         row(mut f,.Center,mut y,57.0,move item)
     }
@@ -160,7 +175,21 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
     if b.work.jobs.is_empty() { return true }
     let i = studio.job_index(b.work.jobs,b.work.selected_job)
     if i >= b.work.jobs.len() { i = job_order(b.work)[0] }
-    if cmd.id == "job-stop-current" || cmd.id == "job-pause-current" { i = studio.job_index(b.work.jobs,b.work.running) }
+    if cmd.id == "job-stop-current" || cmd.id == "job-pause-current" {
+        i = studio.job_index(b.work.jobs,b.work.running)
+        if b.work.workers.len() > 1 {
+            // Prefer the displayed work. Global controls are also available
+            // from the library or while that slot waits for the other works.
+            i = b.work.jobs.len()
+            for slot in 0..b.work.workers.len() {
+                if slot < b.work.model.group.len() && b.work.model.group[slot].done { continue }
+                let at = studio.job_index(b.work.jobs,b.work.workers[slot].record.job_id)
+                if at >= b.work.jobs.len() || b.work.jobs[at].status != "Running" { continue }
+                if i == b.work.jobs.len() { i = at }
+                if b.work.jobs[at].project_id == b.work.project.id { i = at; break }
+            }
+        }
+    }
     else if b.work.nav.page == .Batch { i = selected_batch(b.work) }
     if i >= b.work.jobs.len() { return true }
     let j = b.work.jobs[i].clone()
@@ -194,6 +223,7 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
         input(mut b,cmd.name,"job-edit",cmd.index,v)
         return true
     } else if cmd.id == "job-delete" {
+        b.work.retry_selection.retain({ key => key != j.id })
         if j.status == "Running" || j.id == b.work.running { fail store.Error { message:"停止してから削除してください" } }
         b.work.jobs.retain({ item => item.id != j.id })
         send_disk(mut b.work,disk,.UpdateJobs { changed:[],removed:[j.id.clone()] })
@@ -209,6 +239,7 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
         let change = if cmd.id == "job-stop-current" { "cancel" } else if cmd.id == "job-pause-current" { "pause" } else { cmd.id[4..].clone() }
         if !studio.job_change(mut j,change) { return true }
         if cmd.id == "job-retry" {
+            b.work.retry_selection.retain({ key => key != j.id })
             j.attempts = 0
             notice(mut b.work,"${j.operation} を再試行します",false)
         }
@@ -239,12 +270,15 @@ priv fn queue_export(mut s:AppState,disk:app.disk.Bus,job:studio.Job) {
 
 priv fn tune_job(j:studio.Job,capacity:u32,mut opts:inference.Options) fails { store.Error } {
     let temp = studio.get(j.options,"Temperature")
+    let top = studio.get(j.options,"Top P")
     let size = studio.get(j.options,"文脈量")
     let tokens = studio.get(j.options,"Max Tokens")
     if !temp.is_empty() { opts.temperature = probability("Temperature",temp)? }
+    if !top.is_empty() { opts.top_p = probability("Top P",top)? }
     if !size.is_empty() { opts.context = pref_number(size,512,std.num.min(capacity,32768u32),"モデルの文脈長を確認してください")? }
     if !tokens.is_empty() { opts.max_tokens = pref_number(tokens,1,4096,"Max Tokens は 1〜4096 です")? }
     if !j.batch_id.is_empty() || j.kind == "Variant" { opts.seed = j.seed }
+    if opts.seed > studio.batch.MAX_SEED { fail store.Error {message:"Seed は 0〜4294967294 の整数です"} }
 }
 
 priv fn job_stage(kind:Option<studio.ai.Kind>) -> str {
@@ -273,7 +307,7 @@ priv fn request_job(s:AppState,kind:Option<studio.ai.Kind>,operation:str) -> stu
     if operation == "本文の複数案" {
         j.kind = "Variant"
         j.total = 2
-        j.seed = pref_number(generation_value(s,2),0,std.u32.MAX,"Seed を確認してください")?
+        j.seed = pref_number(generation_value(s,2),0,studio.batch.MAX_SEED,"Seed は 0〜4294967294 の整数です")?
     }
     j
 }

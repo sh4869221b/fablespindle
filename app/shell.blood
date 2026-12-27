@@ -100,7 +100,7 @@ priv fn bar(mut f: app.ui.Frame, s: AppState) {
 
 priv fn status_bar(mut f: app.ui.Frame, s: AppState) {
     let y = f.height-37.0
-    let active = studio.job_index(s.jobs,s.running)
+    let active = studio.job_index(s.jobs,if has_project(s) && !s.workers.is_empty() { current_work_job(s) } else { s.running.clone() })
     let count = queue_count(s)
     let text = if s.message.is_empty() { "ローカル保存" } else { s.message.clone() }
     if !s.error && active < s.jobs.len() {
@@ -108,8 +108,13 @@ priv fn status_bar(mut f: app.ui.Frame, s: AppState) {
         text = "${j.stage}  ·  ジョブ $count 件"
         if !j.batch_id.is_empty() {
             let total = 0u64
-            for other in s.jobs { if other.batch_id == j.batch_id { total += 1 } }
-            text.push("   一括 ${j.ordinal}/$total")
+            let complete = 0u64
+            for other in s.jobs {
+                if other.batch_id != j.batch_id { continue }
+                total += 1
+                if other.status == "Completed" { complete += 1 }
+            }
+            text.push("   一括 完了 $complete/$total 作")
         }
     } else if !s.error && count > 0 { text.push("  ·  待機 $count 件") }
     if f.width < 1000.0 {
