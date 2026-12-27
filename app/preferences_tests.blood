@@ -99,7 +99,7 @@ test "Phase 2 preference entries validate ranges and expose model and GPU select
 }
 
 test "Phase 2 settings actions use the disk worker and reopen with selected generation analysis batch and GPU preferences" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
         let tmp=std.test.TempDir.with_prefix("fablespindle-prefs-phase2")?
         defer std.test.TempDir.close(move tmp)?
         let root=tmp.path()
@@ -114,7 +114,7 @@ test "Phase 2 settings actions use the disk worker and reopen with selected gene
         let disk=app.disk.bus()
         defer app.disk.release(move disk)
         scope {
-            let files=fork { app.disk.run(disk,root) }
+            let files=fork { provide { std.mem.Arena } { app.disk.run(disk,root) } }
             defer std.tasks.Task.join_ok(move files)
             defer app.disk.shutdown(disk)
             send_disk(mut b.work,disk,.Start)

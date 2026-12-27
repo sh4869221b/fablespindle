@@ -10,10 +10,41 @@ pub fn create_batch(s:ProjectStore,plan:studio.batch.Plan) -> str
         catch { studio.batch.Invalid {message} => fail Error {message} }
     let model = studio.get(plan.options,"モデル")
     let vertical = studio.get(plan.options,"EPUB 文字組み")
+    let world = Vec.new<studio.Entity>()
+    let world_notes = Vec.new<studio.Field>()
+    let source = studio.get(plan.options,"共有元")
+    let brief = ""
+    if studio.get(plan.options,"モード") == "Shared World" {
+        let base = load(s,source)?
+        world = studio.reusable_entities(base,true)
+        for key in ["世界","世界観","歴史","技術","魔法","地理","文化"] {
+            let text = studio.batch.value(base.meta,key,studio.get(base.idea,key))
+            if !text.is_empty() { studio.set(mut world_notes,key,text) }
+        }
+        if world.is_empty() && world_notes.is_empty() {
+            fail Error {message:"共有元に世界設定がありません。場所、組織、ルールなどを登録してください"}
+        }
+        brief = "\n共有世界「${base.title}」"
+        for f in world_notes { brief.push("\n${f.key}　${f.value}") }
+        for e in world {
+            if brief.len() > 1200 { break }
+            brief.push("\n${e.kind}　${e.name}")
+            for f in e.fields {
+                if f.value.is_empty() || brief.len() > 1200 { continue }
+                brief.push("　${f.key}＝${f.value}")
+            }
+        }
+        brief = brief[..brief.floor_char_boundary(std.num.min(1500u64,brief.len()))].clone()
+    }
     for n in 0..plan.count {
         let ordinal = n+1
         let label = studio.batch.label(ordinal)
         let p = studio.Project { id:new_id()?,title:"${plan.name} $label",created:now,updated:now }
+        if !brief.is_empty() {
+            p.entities = world.clone()
+            p.meta = world_notes.clone()
+            studio.set(mut p.meta,"共有元",source)
+        }
         for key in ["ジャンル","テーマ","キーワード","作者ロール","文体","視点","想定読者","NG要素","人物方針","Temperature","Top P","Max Tokens","モデル"] {
             let text = studio.get(plan.options,key)
             if !text.is_empty() { studio.set(mut p.meta,key,text) }
@@ -32,7 +63,7 @@ pub fn create_batch(s:ProjectStore,plan:studio.batch.Plan) -> str
             retries:plan.retries,seed:seeds[n],model:model.clone(),options:plan.options.clone(),
             total:plan.chapters,created:now
         }
-        studio.set(mut job.options,"制作条件",studio.batch.brief(plan,ordinal,seeds[n]))
+        studio.set(mut job.options,"制作条件","${studio.batch.brief(plan,ordinal,seeds[n])}$brief")
         checkpoint(s,p,job,[])?
     }
     id

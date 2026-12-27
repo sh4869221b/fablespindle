@@ -44,6 +44,8 @@ pub struct Generation {
     pub parameters: str = ""
     pub seed: u32 = 0
     pub output: str = ""
+    pub before: str = ""
+    pub applied: str = ""
     pub tokens: u32 = 0
     pub tokens_sec: f64 = 0.0
     pub duration_us: i64 = 0

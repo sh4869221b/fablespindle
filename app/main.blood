@@ -95,7 +95,9 @@ pub fn main() -> u8 fails { std.os.Errno, std.Malformed, std.NotFound } {
                     let engine = fork {
                         provide { inference.Llama, std.mem.Arena } { app.model.run(models) }
                     }
-                    let files = fork { app.disk.run(disk,root) }
+                    let files = fork {
+                        provide { store.ImportArchive,store.ImportXml,std.mem.Arena } { app.disk.run(disk,root) }
+                    }
                     defer std.tasks.Task.join_ok(move engine)
                     defer std.tasks.Task.join_ok(move files)
                     defer app.model.shutdown(models)

@@ -28,6 +28,7 @@ priv fn generation_settings(mut f:app.ui.Frame,s:AppState,mut side:f64) {
         if s.generation.current.is_none() {
             button(mut f,.Right,mut side,"この章を生成    Ctrl G","generate",true)
             pair(mut f,.Right,mut side,("連続章生成","series"),("全編生成","series-all"))
+            button(mut f,.Right,mut side,"AI で推敲・差分を確認…","rewrite-menu",false)
             for label in ["続きを執筆","選択範囲を書き直す","章を書き直す","本文の複数案"] {
                 row(mut f,.Right,mut side,36.0,card_item(.Button,label,"","generate-mode",0))
             }
@@ -47,6 +48,8 @@ priv fn generation_settings(mut f:app.ui.Frame,s:AppState,mut side:f64) {
 
 priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     let .Some(run) = s.generation.review else { return }
+    if run.record.operation == VISION_OPERATION { vision_candidate_view(mut f,s,mut y,run); return }
+    if run.rewrite { revisions_view(mut f,run,mut y); return }
     let candidates = s.generation.proposals
     if run.mapping {
         for node in run.map_nodes { map_candidate_view(mut f,mut y,node) }
@@ -100,7 +103,7 @@ priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
                 paragraph(mut f,.Overlay,mut y,"$name   ·   $id")
             }
         }
-        button(mut f,.Overlay,mut y,"この候補を採用","accept",true)
+        button(mut f,.Overlay,mut y,if run.derivative.is_empty() { "この候補を採用" } else { "このプロットで${run.derivative}を作成" },"accept",true)
     }
     button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
 }

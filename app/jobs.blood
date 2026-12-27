@@ -49,7 +49,7 @@ priv fn new_job(s:AppState,kind:str,operation:str) -> studio.Job needs { std.sys
 
 priv fn job_retry_keys(j:studio.Job) -> Vec<str> {
     let keys:Vec<str> = ["追加指示","Temperature","文脈量","Max Tokens","再試行回数"]
-    if j.kind == "Map" || stage_kind(j.stage).is_some() || j.stage == "本文解析" || j.stage == "作品情報" {
+    if j.kind == "Map" || stage_kind(j.stage).is_some() || j.stage == "本文解析" || j.stage == "作品情報" || j.stage == "詳細レビュー" {
         keys.push("JSON修復")
     }
     keys
@@ -281,7 +281,7 @@ priv fn dispatch_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,job:s
     j.status = "Running"
     j.error = ""
     let (run,opts) = prepare_run(s,stage_kind(j.stage),j.operation,j)?
-    let prompt = "${run.record.prompt}\n\n${run.record.context}"
+    let prompt = if j.kind == "Vision" { run.record.prompt.clone() } else { "${run.record.prompt}\n\n${run.record.context}" }
     let repair = studio.get(j.options,"JSON修復")
     if !repair.is_empty() {
         if run.kind.is_none() && !run.mapping { fail store.Error { message:"構造化候補でのみ JSON を修復できます" } }

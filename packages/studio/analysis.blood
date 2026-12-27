@@ -5,7 +5,7 @@ pub struct Invalid { pub message:str }
 
 pub fn modes() -> Vec<str> {
     ["Full Analysis","Character Only","World Only","Plot Only","Story State Only","Selection Analysis",
-        "Metadata","Reconstruct Project","Review Novel"]
+        "Metadata","Reconstruct Project","Review Novel","Timeline Details","Relationship Changes","Foreshadowing Details"]
 }
 
 pub fn mode_label(mode:str) -> str {
@@ -22,6 +22,9 @@ pub fn mode_label(mode:str) -> str {
         "Metadata" => "テーマ・作品情報を推定",
         "Reconstruct Project" => "原稿から作品を再構築",
         "Review Novel" => "完成稿をレビュー",
+        "Timeline Details" => "出来事・物語内時系列を詳しく復元",
+        "Relationship Changes" => "人物関係の変遷を詳しく復元",
+        "Foreshadowing Details" => "伏線の導入・展開・回収を抽出",
         "Extract Character" => "人物を抽出",
         "Extract Location" => "場所を抽出",
         "Extract Organization" => "組織を抽出",
@@ -64,6 +67,9 @@ pub fn permitted(mode:str) -> Vec<str> {
         "Extract Event" => ["Event"],
         "Extract World Rule" => ["Rule"],
         "Analyze Relationships" => ["Relationship"],
+        "Timeline Details" => ["Event"],
+        "Relationship Changes" => ["Relationship"],
+        "Foreshadowing Details" => ["Foreshadowing"],
         _ => categories()
     }
 }
@@ -83,14 +89,14 @@ pub fn keys(category:str) -> Vec<str> {
         "World" => ["地理","国家","政治","経済","宗教","文化","歴史","技術","魔法","能力","種族",
             "法律","慣習","用語","説明"],
         "Event" => ["名前","説明","日時","時間","順序","場所","人物","組織","原因","結果",
-            "関連イベント","重要度","関連章"],
+            "関連イベント","重要度","関連章","場面の種類","並行グループ","先行イベント","後続イベント"],
         "Plot" => studio.ai.keys(.Plot),
         "Outline" => ["タイトル","要約","目的","人物","場所","イベント","対立","人物の変化","伏線","解決"],
         "Summary" => studio.ai.keys(.Summary),
         "State" => studio.ai.keys(.State),
         "Metadata" => ["タイトル","サブタイトル","主題","副次テーマ","ジャンル","サブジャンル","キーワード",
             "想定読者","あらすじ","タグ"],
-        "Foreshadowing" => ["新規伏線","未回収伏線","回収済み伏線"],
+        "Foreshadowing" => ["新規伏線","伏線の展開","未回収伏線","回収済み伏線"],
         _ => []
     }
 }
@@ -101,6 +107,15 @@ pub fn instruction(mode:str,title:str) -> str {
     if mode == "Plot Elements" { prompt.push("この章で描かれた前提、発端、転換点、対立、人物の変化・結末などを具体的なプロット要素として抽出します。\n") }
     if mode == "Chapter Outline" { prompt.push("章の要約・目的・人物・場所・イベントを、それぞれ別項目として復元してください。\n") }
     if mode == "Chapter Summary" { prompt.push("まず要約を記録し、その後に主要イベントと状態の変化を抽出します。\n") }
+    if mode == "Timeline Details" {
+        prompt.push("時系列を本文中の登場順と区別し、イベントの名前・日時・場所と前後関係を抽出します。日時は本文から特定できる場合に YYYY-MM-DD または 第N日 とします。場面の種類は通常・回想・未来・時間経過の省略・並行・不明のいずれか。並行する出来事には共通の並行グループ名を使います。順序は作中で明示された整数だけを採用し、章の順番から架空の値を付けないでください。\n")
+    }
+    if mode == "Relationship Changes" {
+        prompt.push("主体と相手の名前を特定し、その章で示された警戒、信頼、疑念、和解などの変化を、対応する原文と一緒に抽出してください。描写が曖昧な場合は推定と分類してください。\n")
+    }
+    if mode == "Foreshadowing Details" {
+        prompt.push("伏線ごとに一貫した短い名称をnameに入れ、新規伏線・伏線の展開・回収済み伏線・未回収伏線のいずれかをkeyに、根拠となる場面の具体的な説明をvalueに入れてください。回収についてはこの章の原文で示された場合だけ抽出してください。回収の可能性を事実と扱わないでください。\n")
+    }
     if mode == "Metadata" || mode == "Reconstruct Project" {
         prompt.push("テーマ・ジャンル・タイトル等の提案はInferredとし、原稿に実際に書かれた題名はExplicitです。\n")
     }

@@ -23,7 +23,12 @@ priv fn modified(mut s: AppState) needs { std.sys.Clock } {
 priv fn edited_chapter(mut b: Book) needs { std.sys.Clock } {
     let n = b.work.nav.chapter
     if n >= b.work.project.chapters.len() { return }
+    if !b.work.project.chapters[n].marks.is_empty() {
+        let before = b.work.project.chapters[n].body.clone()
+        shift_marks(mut b.work.project.chapters[n].marks,before,b.doc.body)
+    }
     b.work.project.chapters[n].body = b.doc.body.clone()
+    b.work.project.chapters[n].analyzed = false
     b.work.project.chapters[n].status = "Draft"
     b.work.project.chapters[n].updated = std.sys.Clock.wall().ns
     modified(mut b.work)
@@ -58,6 +63,7 @@ priv fn editor_for(mut b: Book, mut l: app.layout.Layout, n: u64) {
 priv fn opened(mut b: Book, mut l: app.layout.Layout, move project: studio.Project) {
     b.work.project = move project
     map_reset(mut b.work)
+    b.work.chronology = ChronologyState {}
     b.work.analysis = AnalysisState {}
     b.work.generation = GenerationManager {}
     b.work.published = ""
@@ -180,6 +186,10 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 if b.work.dirty { notice(mut b.work,"下書きを記録しました  ·  Ctrl S で保存",false) }
             },
             .Discarded => notice(mut b.work,"保存済みの作品を使用します",false),
+            .Protected(cmd) => {
+                b.work.opening = false
+                if !b.work.quitting { b.work.action = move cmd }
+            },
             .Archived(path) => {
                 b.work.backup_path = move path
                 dialog(mut b,"archive","保存したバックアップ","",0)
@@ -235,12 +245,23 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         cmd.id != "inspector" && cmd.id != "navigation" && cmd.id != "stop" && cmd.id != "dismiss" && !cmd.id.starts_with("batch-") {
         fail store.Error { message:"この作品の処理中です。処理状況から一時停止して編集できます" }
     }
+    if !cmd.snapshotted && !b.work.directory.is_empty() && snapshot_required(b.work,cmd) {
+        let next = cmd.clone()
+        next.snapshotted = true
+        let project = b.work.project.clone()
+        send_disk(mut b.work,disk,.Protect {project:move project,action:move next})
+        b.work.opening = true
+        notice(mut b.work,"変更前のスナップショットを作成中…",false)
+        return
+    }
     if publishing_action(mut b,cmd)? { return }
     if recovery_action(mut b,mut l,disk,cmd) { return }
+    if vision_accept(mut b,disk,cmd)? { return }
+    if vision_action(mut b,models,disk,cmd)? { return }
     if models_action(mut b,models,disk,cmd)? { return }
     if settings_action(mut b,disk,cmd)? { return }
     if cmd.id == "import_text" {
-        if safe_switch(mut b.work) { input(mut b,"TXT・Markdown のファイルパス","import_text",0,"") }
+        if safe_switch(mut b.work) { input(mut b,"TXT・Markdown・EPUB のファイルパス","import_text",0,"") }
         return
     }
     if cmd.id == "apply" && b.work.nav.key == "import_text" {
@@ -253,13 +274,18 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         return
     }
     if search_action(mut b,mut l,disk,cmd)? { return }
+    if derivative_action(mut b,models,disk,cmd)? { return }
     if library_action(mut b,disk,cmd)? { return }
+    if mark_action(mut b,mut l,cmd)? { return }
     if chapter_action(mut b,mut l,cmd)? { return }
     if map_action(mut b,cmd)? { return }
+    if checks_action(mut b,mut l,disk,cmd)? { return }
     if analysis_action(mut b,mut l,cmd)? { return }
+    if chronology_action(mut b,mut l,cmd)? { return }
     if planning_action(mut b,cmd)? { return }
     if outline_action(mut b,mut l,cmd)? { return }
     if launch_production(mut b,disk,cmd)? { return }
+    if rewrite_action(mut b,models,disk,cmd)? { return }
     if generation_action(mut b,mut l,models,disk,cmd)? { return }
     if cmd.id == "txt" || cmd.id == "markdown" || cmd.id == "epub" || cmd.id == "map-export" {
         if b.work.pending > 0 || b.work.dirty { fail store.Error { message:"保存が完了してから書き出してください" } }

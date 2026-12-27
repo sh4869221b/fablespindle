@@ -112,6 +112,7 @@ priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, m
 priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studio.Job) -> (Run,inference.Options)
     needs { std.sys.Random,std.sys.Clock } fails { store.Error } {
     if !has_project(s) { fail store.Error { message:"先に作品を開いてください" } }
+    if j.kind == "Vision" { return prepare_vision(s,j)? }
     let .Some(info) = s.model.loaded else { fail store.Error { message:"モデル画面で GGUF をロードしてください" } }
     let multiple = kind.is_some() && operation.contains("複数案")
     let id = j.target.clone()
@@ -120,18 +121,20 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     if !has_chapter && j.kind != "Map" && (kind.is_none() || kind is .Some(.Summary) || kind is .Some(.State)) {
         fail store.Error { message:"対象の章を選んでください" }
     }
-    let ctx = std.num.min(8192u32,info.context)
+    let ctx = std.num.min(if j.kind == "Rewrite" { 32768u32 } else { 8192u32 },info.context)
     let options = if kind.is_none() { sampling(s,ctx)? }
         else { inference.Options { context:ctx, max_tokens:if multiple { 2048 } else { 1024 }, temperature:0.0 } }
     if j.kind == "Map" { options.max_tokens = 2048; options.temperature = 0.3 }
     options.vram_policy = pref_option(s.settings,"VRAM Policy")
     tune_job(j,info.context,mut options)?
-    let instruction = if j.kind == "Map" {
+    let instruction = if j.kind == "Rewrite" { rewrite_prompt(s,j) }
+    else if j.kind == "Map" {
         try { studio.map_ai.instruction(s.project,operation,id)? }
         catch { studio.map_ai.Invalid { message } => fail store.Error { message } }
     } else if kind is .Some(k) {
         structured_instruction(s,k,operation,multiple,id)
     } else { chapter_instruction(s,j) }
+    if j.kind == "Derivative" { instruction.push("\n${derivative_brief(s,j.target)}") }
     let system = option_value(s.project,"System Prompt","あなたは日本語の小説制作を支援します。作品の既存設定と指示を守ってください。")
     instruction = "$system\n$instruction"
     let brief = studio.get(j.options,"制作条件")
@@ -183,9 +186,12 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
         operation:operation.clone(), model:info.model_name.clone(), quantization:info.quantization.clone(),
         prompt:instruction, context, parameters:params, seed:options.seed, status:"生成中", created:std.sys.Clock.wall().ns
     }
+    if j.kind == "Rewrite" { record.before = j.source.clone() }
     let prefix = "部分再生成："
     let selected_key = if operation.starts_with(prefix) { operation[prefix.len()..].clone() } else { "" }
-    (Run { record,kind,multiple,entity_id:id,selected_key,start:j.start,end:j.end,source:j.source.clone(),limit:options.max_tokens,mapping:j.kind == "Map" }, move options)
+    (Run { record,kind,multiple,entity_id:id,selected_key,start:j.start,end:j.end,source:j.source.clone(),limit:options.max_tokens,mapping:j.kind == "Map",
+        derivative:if j.kind == "Derivative" { j.target.clone() } else { "" },
+        rewrite:j.kind == "Rewrite",continuation:j.kind == "Rewrite" && j.target == "1",whole:studio.get(j.options,"対象") == "章全体" }, move options)
 }
 
 priv fn start_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,kind:Option<studio.ai.Kind>,operation:str)
@@ -196,6 +202,7 @@ priv fn start_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,kind:Opt
 
 priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project) -> Vec<studio.ai.Candidate> {
     finish_record(mut run,model)
+    if run.record.operation == VISION_OPERATION { return vision_result(mut run,model) }
     if run.record.status != "生成完了" { return [] }
     if run.mapping {
         run.map_nodes = try { studio.map_ai.validate(run.record.operation,model.output)? } catch {
@@ -209,7 +216,11 @@ priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project) -
         }
         return out
     }
-    if std.text.grapheme_count(model.output.trim()) < 4 { run.record.status = "出力が短すぎます" }
+    if run.rewrite {
+        run.revisions = if run.continuation {
+            [Revision {start:run.source.len(),end:run.source.len(),replacement:run.record.output.clone()}]
+        } else { changes(run.source,run.record.output) }
+    } else if std.text.grapheme_count(model.output.trim()) < 4 { run.record.status = "出力が短すぎます" }
     []
 }
 

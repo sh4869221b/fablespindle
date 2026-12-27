@@ -67,6 +67,7 @@ priv fn chapter_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     heading(mut f,.Right,mut side,"章の操作")
     pair(mut f,.Right,mut side,("検索","search"),("置換","replace"))
     pair(mut f,.Right,mut side,("元に戻す","undo"),("やり直す","redo"))
+    button(mut f,.Right,mut side,"しおり・ハイライト・ノート  (${c.marks.len()})","mark-menu",false)
     button(mut f,.Right,mut side,"章を追加","draft_chapter",false)
     generation_settings(mut f,s,mut side)
     entry(mut f,.Right,mut side,"章タイトル",c.title,"chapter_title",0)

@@ -135,7 +135,7 @@ priv fn chrome(cr: u64, l: app.layout.Layout, book: app.Book, w: f64, h: f64, fo
     label(cr,w-22.0-width(cr,detail)?,h-14.0,detail,MUTED)?
 }
 
-priv fn lines(cr: u64, l: app.layout.Layout, doc: app.editor.Editor, focus: bool, h: f64, font: str, light: bool) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+priv fn lines(cr: u64, l: app.layout.Layout, doc: app.editor.Editor, focus: bool, h: f64, font: str, light: bool, marks:[studio.Mark]) needs { Cairo, std.mem.Arena } fails { std.Malformed } {
     let p = palette(light)
     let family = std.ffi.CStr.from_str(font)?
     let lo = app.editor.start(doc)
@@ -152,6 +152,20 @@ priv fn lines(cr: u64, l: app.layout.Layout, doc: app.editor.Editor, focus: bool
             label(cr,l.left+l.horizontal-width(cr,n)?-20.0,baseline,n,if l.caret>=r.start && l.caret<=r.end { p.accent } else { p.muted })?
         }
         clipped(cr,l.left+l.horizontal,y,l.width+4.0,l.step)
+        if doc.preedit.is_empty() {
+            for m in marks {
+                if m.start > r.end || m.end < r.start { continue }
+                let x = app.layout.offset(l,r,m.start)
+                if m.kind == "Highlight" && m.start < r.end && m.end > r.start {
+                    let dark:[u32;4] = [0x695220,0x245342,0x294e77,0x754056]
+                    let pale:[u32;4] = [0xffefa3,0xb7efd2,0xbddcfc,0xffcbdc]
+                    let color = (m.color%4).to_u64()
+                    box(cr,x,y+2.0,app.layout.offset(l,r,m.end)-x,l.step-3.0,if light { pale[color] } else { dark[color] })
+                } else if m.start >= r.start && m.start <= r.end {
+                    box(cr,x,y+2.0,3.0,l.step-3.0,if m.kind == "Note" { p.gold } else { p.accent })
+                }
+            }
+        }
         if lo < r.end && hi > r.start {
             let x = app.layout.offset(l,r,lo)
             let len = app.layout.offset(l,r,hi)-x
@@ -187,7 +201,7 @@ priv fn paper(cr: u64, r: app.ui.Rect, book: app.Book, mut l: app.layout.Layout,
     let p = palette(light)
     rounded(cr,r,8.0,p.card)
     app.layout.page(mut l,book.doc,r,book.work.settings)
-    lines(cr,l,book.doc,ctl.focus && !ctl.ime.hidden && book.mode == .Body,r.y+r.h,book.work.settings.font,light)?
+    lines(cr,l,book.doc,ctl.focus && !ctl.ime.hidden && book.mode == .Body,r.y+r.h,book.work.settings.font,light,book.work.project.chapters[book.work.nav.chapter].marks)?
     if l.rows.len() > l.visible {
         let unit = (r.h-12.0)/l.rows.len().to_f64()
         box(cr,r.x+r.w-6.0,r.y+6.0+unit*l.first.to_f64(),3.0,unit*l.visible.to_f64(),p.muted)
@@ -242,7 +256,7 @@ pub fn draw(b: app.wire.Buffer, w: app.wire.Window, book: app.Book, mut l: app.l
     Cairo.scale(cr, b.width.to_f64()/width, b.height.to_f64()/height)
     app.layout.update(mut l,book.doc,width,height)
     chrome(cr,l,book,width,height,ctl.focus)?
-    lines(cr,l,book.doc,ctl.focus && !ctl.ime.hidden && book.mode == .Body,height-40.0,"Noto Serif CJK JP",false)?
+    lines(cr,l,book.doc,ctl.focus && !ctl.ime.hidden && book.mode == .Body,height-40.0,"Noto Serif CJK JP",false,[])?
     if l.rows.len() > l.visible {
         let unit = (height-128.0)/l.rows.len().to_f64()
         box(cr,width-8.0,76.0+unit*l.first.to_f64(),3.0,unit*l.visible.to_f64(),MUTED)

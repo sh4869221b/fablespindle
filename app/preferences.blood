@@ -154,7 +154,7 @@ priv fn english_page(page: Page) -> str {
         .History => "Generation History", .Summary => "Chapter Summary & Story",
         .Export => "Export", .Batch => "Batch", .Jobs => "Jobs", .Models => "Models",
         .Settings => "Settings", .Map => "Mind Map", .Timeline => "Timeline",
-        .Analyze => "Analysis", .Review => "Review"
+        .Analyze => "Analysis", .Review => "Review", .Foreshadowing => "Foreshadowing", .Relations => "Relationships"
     }
 }
 

@@ -17,6 +17,7 @@ pub struct Fact {
     pub created:i64
     pub decision:str = "未確認"
     pub entity_id:str = ""
+    pub relation_target_id:str = ""
 }
 
 test "older project JSON retains its chapters and starts without analysis or map data" {

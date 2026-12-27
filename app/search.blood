@@ -22,7 +22,7 @@ priv fn search_after_open(mut b:Book,mut l:app.layout.Layout) {
         b.work.nav.entity = i
     } else if hit.kind == "Idea" { go(mut b,.Idea) }
     else if hit.kind == "Plot" { go(mut b,.Plot) }
-    else if hit.kind == "Outline" || hit.kind == "Chapter" || hit.kind == "Manuscript" || hit.kind == "Summary" {
+    else if hit.kind == "Outline" || hit.kind == "Chapter" || hit.kind == "Note" || hit.kind == "Manuscript" || hit.kind == "Summary" {
         let n = outline_find(b.work.project,hit.target_id)
         if n >= b.work.project.chapters.len() {
             notice(mut b.work,"検索した章は見つかりませんでした",true)
@@ -32,7 +32,16 @@ priv fn search_after_open(mut b:Book,mut l:app.layout.Layout) {
         let page = if hit.kind == "Outline" { Page.Outline } else if hit.kind == "Summary" { Page.Summary }
             else { Page.Manuscript }
         go(mut b,page)
-        if hit.kind == "Manuscript" {
+        if hit.kind == "Note" {
+            for mark in b.work.project.chapters[n].marks {
+                if mark.id == hit.mark_id {
+                    let target = mark.clone()
+                    jump_mark(mut b,mut l,target)
+                    return
+                }
+            }
+            notice(mut b.work,"検索した目印は見つかりませんでした",true)
+        } else if hit.kind == "Manuscript" {
             if studio.search_range(b.doc.body,hit.query) is .Some((start,end)) {
                 app.editor.place(mut b.doc,start,false)
                 app.editor.place(mut b.doc,end,true)

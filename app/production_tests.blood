@@ -13,7 +13,7 @@ priv fn pump(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.di
 }
 
 test "serial manuscript generation pauses after one saved body and resumes with its summary" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
         let tmp = std.test.TempDir.with_prefix("spindle-novel")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -33,7 +33,7 @@ test "serial manuscript generation pauses after one saved body and resumes with 
         let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
         b.work.enabled = true
         scope {
-            let files = fork { app.disk.run(disk,root) }
+            let files = fork { provide { std.mem.Arena } { app.disk.run(disk,root) } }
             defer std.tasks.Task.join_ok(move files)
             defer app.disk.shutdown(disk)
             send_disk(mut b.work,disk,.Start)
@@ -93,7 +93,7 @@ test "serial manuscript generation pauses after one saved body and resumes with 
 }
 
 test "the batch dashboard queues two independent novels, then persists per-work seeds and all three exports" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
         let tmp = std.test.TempDir.with_prefix("spindle-factory")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -107,7 +107,7 @@ test "the batch dashboard queues two independent novels, then persists per-work 
         b.work.enabled = true
         let l = app.layout.Layout {}
         scope {
-            let files = fork { app.disk.run(disk,root) }
+            let files = fork { provide { std.mem.Arena } { app.disk.run(disk,root) } }
             defer std.tasks.Task.join_ok(move files)
             defer app.disk.shutdown(disk)
             send_disk(mut b.work,disk,.Start)
@@ -230,7 +230,7 @@ test "stop targets the actual working job and a rapid resume does not cancel it"
 }
 
 test "retry limits retain the failed output and revalidate a corrected JSON proposal before adoption" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
         let tmp = std.test.TempDir.with_prefix("spindle-retry")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -244,7 +244,7 @@ test "retry limits retain the failed output and revalidate a corrected JSON prop
         b.work.enabled = true
         let l = app.layout.Layout {}
         scope {
-            let files = fork { app.disk.run(disk,root) }
+            let files = fork { provide { std.mem.Arena } { app.disk.run(disk,root) } }
             defer std.tasks.Task.join_ok(move files)
             defer app.disk.shutdown(disk)
             send_disk(mut b.work,disk,.Start)
@@ -337,7 +337,7 @@ test "continuous writing never publishes the previous chapter with just a new en
 }
 
 test "two chapter variants remain separate until adoption and selected text cannot overwrite a newer edit" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
         let tmp = std.test.TempDir.with_prefix("spindle-variants")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -354,7 +354,7 @@ test "two chapter variants remain separate until adoption and selected text cann
         let p = studio.Project {id:store.new_id()?,title:"岬",chapters:[studio.Chapter {id:"a",title:"港",body:original.clone()}]}
         store.save(store.open(root)?,p)?
         scope {
-            let files = fork { app.disk.run(disk,root) }
+            let files = fork { provide { std.mem.Arena } { app.disk.run(disk,root) } }
             defer std.tasks.Task.join_ok(move files)
             defer app.disk.shutdown(disk)
             send_disk(mut b.work,disk,.Start)
@@ -374,7 +374,12 @@ test "two chapter variants remain separate until adoption and selected text cann
             assert b.work.generation.alternatives.len() == 2 && b.doc.body == original
             action(mut b,mut l,models,disk,Action {id:"second_candidate"})?
             action(mut b,mut l,models,disk,Action {id:"accept"})?
+            assert b.doc.body == original && b.work.opening
+            pump(mut b,mut l,models,disk)?
             assert b.doc.body == "明日まで待とう。"
+            let s = store.open(root)?
+            let snapshots = store.snapshots(s,p.id)?
+            assert snapshots.len() == 1 && store.restore(s,snapshots[0])?.chapters[0].body == original
             app.model.answer(models,mut engine,response(.Summary))?
             let _ = tick(mut b,mut l,models,disk)
             action(mut b,mut l,models,disk,Action {id:"reject"})?

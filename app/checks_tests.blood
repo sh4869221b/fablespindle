@@ -1,0 +1,99 @@
+namespace app
+
+test "normal consistency and detailed review retain manuscripts on failure and persist checked findings" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-checks")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        let doc = "澪は古い駅を訪れた。澪は古い駅を訪れた。澪は走るた。"
+        let p = studio.Project {id:store.new_id()?,title:"試験原稿",chapters:[studio.Chapter {
+            id:"chapter",title:"駅",body:doc.clone(),status:"Completed"
+        }],plot:[studio.Field {key:"結末",value:"港を出る"}]}
+        let s = store.open(root)?
+        store.save(s,p)?
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.enabled = true
+        scope {
+            let files = fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Review)
+            action(mut b,mut l,models,disk,Action {id:"checks-open"})?
+            action(mut b,mut l,models,disk,Action {id:"checks-start"})?
+            pump(mut b,mut l,models,disk)?
+            assert b.work.model.loaded.is_none()
+            assert b.work.jobs[0].status=="Completed"
+            assert b.work.project.findings.len()==1 && b.work.project.findings[0].type=="Repetition"
+            action(mut b,mut l,models,disk,Action {id:"checks-select",index:0})?
+            let frame = app.ui.Frame {}
+            let y = 20.0
+            let side = 20.0
+            app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+            analysis_view(mut frame,b.work,mut y,mut side)
+            assert (for item in frame.items {
+                if item.area==.Right && item.action=="checks-jump" && item.index==0 {break true}
+            } else {false})
+            action(mut b,mut l,models,disk,Action {id:"checks-jump",index:0})?
+            assert b.work.nav.page==.Manuscript
+            assert app.editor.start(b.doc)=="澪は古い駅を訪れた。".len()
+            assert app.editor.selected(b.doc)=="澪は古い駅を訪れた。"
+            assert b.doc.body==doc
+
+            assert app.model.submit(models,mut b.work.model,.Load {device:0,backend:"fake",path:""})
+            app.model.answer(models,mut engine,"")?
+            let _ = tick(mut b,mut l,models,disk)
+            go(mut b,.Review)
+            action(mut b,mut l,models,disk,Action {id:"checks-open"})?
+            action(mut b,mut l,models,disk,Action {id:"checks-detailed"})?
+            pump(mut b,mut l,models,disk)?
+            assert b.work.workers.len()==1 && b.work.workers[0].record.operation=="詳細レビュー・文章"
+            let grammar = r#"[{"severity":"Warning","type":"Grammar","description":"活用が不自然","suggested_fix":"走ったにする","confidence":94,"evidence":"澪は走るた。"}]"#
+            app.model.answer(models,mut engine,grammar.replace("走るた。","存在しない引用。"))?
+            let _ = tick(mut b,mut l,models,disk)
+            assert b.work.jobs[1].status=="Failed"
+            assert b.work.project.chapters[0].body==doc
+            assert b.work.project.findings.len()==1
+            notice(mut b.work,"",false)
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Jobs)
+            action(mut b,mut l,models,disk,Action {id:"job-retry"})?
+            pump(mut b,mut l,models,disk)?
+            app.model.answer(models,mut engine,grammar)?
+            let _ = tick(mut b,mut l,models,disk)
+            pump(mut b,mut l,models,disk)?
+            assert b.work.workers.len()==1 && b.work.workers[0].record.operation=="詳細レビュー・設定"
+            assert b.work.workers[0].record.context.contains("港を出る")
+            app.model.answer(models,mut engine,"[]")?
+            let _ = tick(mut b,mut l,models,disk)
+            pump(mut b,mut l,models,disk)?
+            assert b.work.jobs[1].status=="Completed"
+            assert b.work.project.findings.len()==2 && b.work.project.findings[1].type=="Grammar"
+            assert b.work.project.chapters[0].body==doc
+            assert b.work.project.chapters[0].status=="Completed"
+            go(mut b,.Review)
+            action(mut b,mut l,models,disk,Action {id:"checks-select",index:1})?
+            action(mut b,mut l,models,disk,Action {id:"checks-resolved"})?
+            action(mut b,mut l,models,disk,Action {id:"save"})?
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Library)
+            action(mut b,mut l,models,disk,Action {id:"open_project",index:0})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.project.findings[1].decision=="対応済み"
+            assert b.work.project.findings[1].confidence==94
+            assert studio.checks.current(b.work.project,b.work.project.findings[1])
+            assert b.work.project.chapters[0].body==doc
+            assert b.work.history.len()>=3
+        }
+    }
+}

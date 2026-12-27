@@ -4,7 +4,7 @@ Package {
     deps: [
         Dep { name: "inference" }
         Dep { name: "studio" }
-        Dep { name: "store", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "store", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] }
     ]
     ffi: Ffi {
         symbols: [
@@ -12,6 +12,6 @@ Package {
             "memfd_create", "ftruncate", "mmap", "munmap", "cairo_*", "xkb_*",
             "egl*", "gl*"
         ]
-        linux: Link { libs: ["cairo", "xkbcommon", "systemd", "llama", "ggml", "ggml-base", "EGL", "GLESv2"] }
+        linux: Link { libs: ["cairo", "xkbcommon", "systemd", "llama", "ggml", "ggml-base", "EGL", "GLESv2", "archive", "xml2", "mtmd"] }
     }
 }

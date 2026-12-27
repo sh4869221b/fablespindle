@@ -4,7 +4,7 @@ namespace studio.ai
 pub enum Kind { Idea, Character, Setting, Relationship, Plot, Outline, Summary, State }
 
 pub fn relations() -> Vec<str> {
-    ["家族","友人","恋愛","敵対","ライバル","上司","部下","師弟","同僚","その他"]
+    ["家族","友人","恋愛","敵対","ライバル","上司","部下","師弟","同僚","警戒","信頼","疑念","疎遠","和解","対立","その他"]
 }
 
 pub fn keys(kind: Kind) -> Vec<str> {

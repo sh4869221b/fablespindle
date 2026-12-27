@@ -53,7 +53,7 @@ priv fn response(kind:studio.ai.Kind) -> str {
 }
 
 test "offline novel from idea to a reviewed draft, durable reopen and two exports" {
-    provide { std.sys.Host, std.tasks.PoolTasks, inference.Llama, std.Unsafe, std.mem.Arena, app.mapgfx.Cairo } {
+    provide { std.sys.Host, std.tasks.PoolTasks, inference.Llama, std.Unsafe, std.mem.Arena, app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
         let tmp = std.test.TempDir.with_prefix("fablespindle-novel")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -67,7 +67,7 @@ test "offline novel from idea to a reviewed draft, durable reopen and two export
         b.work.enabled = true
         let l = app.layout.Layout {}
         scope {
-            let files = fork { app.disk.run(disk,root) }
+            let files = fork { provide { std.mem.Arena } { app.disk.run(disk,root) } }
             defer std.tasks.Task.join_ok(move files)
             defer app.disk.shutdown(disk)
             send_disk(mut b.work,disk,.Start)

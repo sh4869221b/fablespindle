@@ -20,7 +20,7 @@ priv fn review_close(mut b:Book,disk:app.disk.Bus,status:str) {
     dismiss(mut b)
 }
 
-priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus,append:bool)
+priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus,append:bool,selected:bool)
     needs { std.sys.Clock, std.sys.Random } fails { store.Error } {
     let .Some(pending) = b.work.generation.review else { return }
     let run = pending.clone()
@@ -34,6 +34,16 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
         let c = b.work.generation.candidate
         if c >= b.work.generation.proposals.len() { fail store.Error { message:"有効な候補がありません" } }
         let candidate = b.work.generation.proposals[c].clone()
+        if !run.derivative.is_empty() {
+            if b.work.dirty { fail store.Error {message:"親作品を保存してから派生作品を作成してください"} }
+            let plot = Vec.new<studio.Field>()
+            studio.ai.accept(mut plot,candidate)
+            run.record.status = "派生作品に採用"
+            send_disk(mut b.work,disk,.Derive {parent:run.record.project_id.clone(),relation:run.derivative.clone(),
+                plot:move plot,record:run.record.clone()})
+            b.work.opening = true
+            return
+        }
         if kind is .Plot | .Outline { apply_outline(mut b,mut l,run,candidate)? }
         else if kind is .Summary | .State {
             let n = outline_find(b.work.project,run.record.chapter_id)
@@ -57,8 +67,8 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
         let i = outline_find(b.work.project,run.record.chapter_id)
         if i >= b.work.project.chapters.len() { fail store.Error { message:"生成対象の章がありません" } }
         if i != b.work.nav.chapter { editor_for(mut b,mut l,i) }
-        if run.record.operation == "選択範囲を書き直す" {
-            if run.end > b.doc.body.len() || run.start >= run.end || b.doc.body.floor_char_boundary(run.start) != run.start ||
+        if run.rewrite || run.record.operation == "選択範囲を書き直す" {
+            if (run.whole && b.doc.body != run.source) || run.end > b.doc.body.len() || run.start >= run.end || b.doc.body.floor_char_boundary(run.start) != run.start ||
                 b.doc.body.floor_char_boundary(run.end) != run.end || b.doc.body[run.start..run.end] != run.source {
                 fail store.Error { message:"生成後に選択部分が変わりました。選択してやり直してください" }
             }
@@ -66,9 +76,16 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
             app.editor.place(mut b.doc,run.end,true)
         } else if append || run.record.operation == "続きを執筆" { app.editor.navigate(mut b.doc,.Finish,false) }
         else { app.editor.select_all(mut b.doc) }
-        app.editor.insert(mut b.doc,run.record.output)
+        let replacement = if selected { selected_text(run.source,run.revisions)? }
+            else if run.continuation { "${run.source}${run.record.output}" }
+            else { run.record.output.clone() }
+        app.editor.insert(mut b.doc,replacement)
         edited_chapter(mut b)
-        review_close(mut b,disk,if append { "章末に追加" } else { "採用" })
+        if run.rewrite {
+            run.record.applied = replacement
+            b.work.generation.review = .Some(move run)
+        }
+        review_close(mut b,disk,if selected { "選択した変更を採用" } else if append { "章末に追加" } else { "採用" })
         go(mut b,.Manuscript)
         l.reveal = true
         start_run(mut b.work,models,disk,.Some(.Summary),"章要約")?
@@ -104,7 +121,16 @@ priv fn generation_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bu
     } else if cmd.id == "generate-mode" {
         if !manuscript(b) { fail store.Error { message:"章を開いてください" } }
         let j = request_job(b.work,.None,cmd.name)?
-        if cmd.name == "選択範囲を書き直す" {
+        if cmd.name == "選択範囲を書き直す" || cmd.name == "章を書き直す" {
+            j.kind = "Rewrite"
+            j.target = "0"
+        }
+        if cmd.name == "章を書き直す" {
+            j.source = b.doc.body.clone()
+            j.end = j.source.len()
+            studio.set(mut j.options,"対象","章全体")
+            if j.source.trim().is_empty() { fail store.Error {message:"書き直す本文がありません"} }
+        } else if cmd.name == "選択範囲を書き直す" {
             j.start = app.editor.start(b.doc)
             j.end = app.editor.end(b.doc)
             j.source = app.editor.selected(b.doc)
@@ -120,8 +146,8 @@ priv fn generation_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bu
         start_run(mut b.work,models,disk,.Some(k),cmd.name)?
     } else if cmd.id == "review" {
         dialog(mut b,"proposal","生成候補の確認","",0)
-    } else if cmd.id == "accept" || cmd.id == "append" {
-        accept_proposal(mut b,mut l,models,disk,cmd.id == "append")?
+    } else if cmd.id == "accept" || cmd.id == "append" || cmd.id == "accept-selected" {
+        accept_proposal(mut b,mut l,models,disk,cmd.id == "append",cmd.id == "accept-selected")?
     } else if cmd.id == "reject" {
         review_close(mut b,disk,"却下")
         notice(mut b.work,"候補を却下しました。原稿・設定は変更していません",false)

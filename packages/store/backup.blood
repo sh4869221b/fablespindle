@@ -61,9 +61,8 @@ priv fn materialize_archive(s: ProjectStore, p: studio.Project, source: str, des
     }
 }
 
-priv fn archive(s: ProjectStore, id: str, folder: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
-    let p = load(s, id)?
-    let source = project_dir(s, id)?
+priv fn archive(s: ProjectStore, p: studio.Project, folder: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    let source = project_dir(s, p.id)?
     let base = std.path.join(source, folder)
     let name = new_id()?
     let destination = std.path.join(base, name)
@@ -83,11 +82,16 @@ priv fn archive(s: ProjectStore, id: str, folder: str) -> str needs { std.sys.Fs
 }
 
 pub fn snapshot(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
-    archive(s, id, "snapshots")?
+    snapshot_current(s,load(s,id)?)?
+}
+
+// Keep unsaved edits in the snapshot without publishing them as a normal save.
+pub fn snapshot_current(s:ProjectStore,p:studio.Project) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    archive(s, p, "snapshots")?
 }
 
 pub fn backup(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
-    archive(s, id, "exports")?
+    archive(s, load(s,id)?, "exports")?
 }
 
 pub fn snapshots(s: ProjectStore, id: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Error } {

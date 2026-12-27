@@ -1,0 +1,35 @@
+namespace studio
+
+pub fn derivative_types() -> Vec<str> {
+    ["続編","前日譚","外伝","スピンオフ","別視点版","別の結末","改稿版"]
+}
+
+pub fn closing_state(p:Project) -> Vec<Field> {
+    let fields = p.initial_state.clone()
+    for chapter in p.chapters {
+        for f in chapter.state {
+            if !f.value.is_empty() { set(mut fields,f.key,f.value) }
+        }
+    }
+    fields
+}
+
+// World sharing copies only world records into each independent work.
+// Chapter and character links in the source do not identify the new cast.
+pub fn reusable_entities(source:Project,world_only:bool) -> Vec<Entity> {
+    let result = Vec.new<Entity>()
+    let ids = Set.new<str>()
+    for e in source.entities {
+        if world_only && (e.kind == "Character" || e.kind == "Event") { continue }
+        let next = e.clone()
+        next.fields.retain({ f => f.key != "関連章" && f.key != "初登場章" && f.key != "登場章" })
+        if world_only {
+            next.fields.retain({ f => f.key != "関連人物" && f.key != "関連イベント" && f.key != "メンバー" &&
+                f.key != "リーダー" && f.key != "所有者" })
+        }
+        let _ = ids.insert(e.id.clone())
+        result.push(move next)
+    }
+    for e in mut result { e.links.retain({ link => ids.contains(link.target) }) }
+    result
+}

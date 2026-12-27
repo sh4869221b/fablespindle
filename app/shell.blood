@@ -58,7 +58,7 @@ priv fn navigation(mut f: app.ui.Frame, s: AppState) {
     if has_project(s) {
         y += 10.0
         caption(mut f,.Left,mut y,s.project.title)
-        for p in [Page.Project,.Idea,.Map,.Bible,.Characters,.Locations,.Timeline,.Plot,.Outline,.Manuscript,.Summary,.Analyze,.Review,.History,.Export] {
+        for p in [Page.Project,.Idea,.Map,.Bible,.Characters,.Relations,.Locations,.Timeline,.Foreshadowing,.Plot,.Outline,.Manuscript,.Summary,.Analyze,.Review,.History,.Export] {
             nav_link(mut f,mut y,p,current)
         }
     }
@@ -133,7 +133,20 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
         input.selected = true
         row(mut f,.Overlay,mut y,62.0,move input)
         button(mut f,.Overlay,mut y,"決定    Enter","apply",true)
+    } else if nav.dialog == "batch-world" {
+        for n in 0..b.work.library.len() {
+            let p = b.work.library[n]
+            row(mut f,.Overlay,mut y,48.0,card_item(.Item,p.title,"設定 ${p.entities.len()}件","batch-world-pick",n))
+        }
+    } else if nav.dialog == "derivative" {
+        derivative_menu(mut f,b.work,mut y)
+    } else if nav.dialog == "marks" || nav.dialog == "mark-detail" {
+        mark_menu(mut f,b,mut y)
+    } else if nav.dialog == "rewrite" {
+        rewrite_menu(mut f,b.work,mut y)
     } else if nav.dialog == "selection" {
+        button(mut f,.Overlay,mut y,"選択範囲を AI で推敲…","rewrite-menu",true)
+        button(mut f,.Overlay,mut y,"目印・ノートを追加…","mark-menu",false)
         let modes = selection_modes()
         for i in 0..modes.len() {
             let mode = modes[i]
@@ -179,6 +192,8 @@ priv fn arrange(mut b: Book, w: app.wire.Window) {
         .History => history_view(mut f,b.work,mut y,mut side),
         .Summary => summary_view(mut f,b.work,mut y,mut side),
         .Manuscript => chapter_view(mut f,b.work,mut y,mut side),
+        .Foreshadowing => threads_view(mut f,b.work,mut y,mut side),
+        .Relations => relations_view(mut f,b.work,mut y,mut side),
         .Analyze | .Review => analysis_view(mut f,b.work,mut y,mut side),
         .Idea | .Bible | .Characters | .Locations | .Timeline => planning_view(mut f,b.work,mut y,mut side),
         .Outline | .Plot => outline_view(mut f,b.work,mut y,mut side),
@@ -210,7 +225,7 @@ priv fn commands(s: AppState) -> Vec<Action> {
         entries.push(Action {name:"一括制作を一時停止",id:"batch-pause"})
         entries.push(Action {name:"一括制作を再開",id:"batch-resume"})
     }
-    entries.push(Action { name:"TXT・Markdown を取り込む",id:"import_text" })
+    entries.push(Action { name:"TXT・Markdown・EPUB を取り込む",id:"import_text" })
     if has_project(s) {
         entries.push(Action { name:"EPUB を書き出す",id:"epub" })
         if !s.project.chapters.is_empty() {

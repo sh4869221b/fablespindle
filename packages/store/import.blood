@@ -141,3 +141,10 @@ pub fn import_text(s:ProjectStore, path:str) -> studio.Project
     save(s,p)?
     p
 }
+
+pub fn import_source(s:ProjectStore,path:str) -> studio.Project
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} fails {Error} {
+    let ext = (try std.path.extension(path)).ok() ?? ""
+    if std.text.lower(ext) == "epub" { import_epub(s,path)? }
+    else { import_text(s,path)? }
+}

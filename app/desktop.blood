@@ -3,7 +3,7 @@ namespace app
 @derive(Copy,Eq)
 pub enum Page {
     Library, Project, Idea, Bible, Characters, Locations, Plot, Outline, Manuscript,
-    History, Summary, Export, Batch, Jobs, Models, Settings, Map, Timeline, Analyze, Review
+    History, Summary, Export, Batch, Jobs, Models, Settings, Map, Timeline, Analyze, Review, Foreshadowing, Relations
 }
 
 pub struct NavigationState {
@@ -19,6 +19,7 @@ pub struct NavigationState {
 }
 
 pub struct Action {
+    pub snapshotted: bool = false
     pub id: str = ""
     pub name: str = ""
     pub index: u64 = 0
@@ -44,6 +45,7 @@ pub struct AppState {
     pub queue_active:bool = false
     pub model_job:str = ""
     pub importing: bool = false
+    pub chronology: ChronologyState = ChronologyState {}
     pub analysis: AnalysisState = AnalysisState {}
     pub batch_fields:Vec<studio.Field> = []
     pub batch_id:str = ""
@@ -85,13 +87,13 @@ pub fn page_name(page: Page) -> str {
         .History => "生成履歴", .Summary => "章要約と物語状態", .Export => "書き出し",
         .Batch => "一括制作", .Jobs => "処理状況", .Models => "モデル",
         .Settings => "環境設定", .Map => "マインドマップ", .Timeline => "年表",
-        .Analyze => "本文解析", .Review => "作品レビュー"
+        .Analyze => "本文解析", .Review => "作品レビュー", .Foreshadowing => "伏線", .Relations => "人物相関図"
     }
 }
 
 priv fn pages() -> Vec<Page> {
     [.Library,.Project,.Idea,.Bible,.Characters,.Locations,.Plot,.Outline,.Manuscript,
-     .Summary,.History,.Export,.Models,.Settings,.Jobs,.Batch,.Map,.Timeline,.Analyze,.Review]
+     .Summary,.History,.Export,.Models,.Settings,.Jobs,.Batch,.Map,.Timeline,.Analyze,.Review,.Foreshadowing,.Relations]
 }
 
 pub fn page_index(page: Page) -> u64 {

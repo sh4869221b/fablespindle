@@ -1,6 +1,9 @@
 namespace app
 
 priv fn analysis_run_options(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    let changed = 0u64
+    for c in s.project.chapters { if !c.analyzed && !c.body.is_empty() { changed += 1 } }
+    button(mut f,.Center,mut y,"変更・未解析の章だけを再構築  ($changed 章)","analysis-changed",false)
     let modes = studio.analysis.modes()
     caption(mut f,.Center,mut y,"解析の種類")
     let width = content_width(f,.Center)
@@ -83,6 +86,7 @@ priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     let split = width >= 510.0
     let category_width = if split { 156.0 } else { width }
     let selected = analysis_selected(s)
+    button(mut f,.Center,mut y,if s.analysis.updates_only { "すべての抽出結果へ" } else { "設定の更新・統合候補を確認" },"analysis-updates",false)
     caption(mut f,.Center,mut y,"カテゴリ / 抽出データ")
     let start = y
     let category_y = y
@@ -180,7 +184,7 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     pair(mut f,.Right,mut side,("修正","analysis-edit"),("却下","analysis-reject"))
     let kind = studio.analysis.entity_kind(fact.category)
     if !kind.is_empty() {
-        if fact.category != "Relationship" { button(mut f,.Right,mut side,"新しい設定として作成…","analysis-create",false) }
+        if fact.category != "Relationship" { button(mut f,.Right,mut side,"別の設定として分離・作成…","analysis-create",false) }
         caption(mut f,.Right,mut side,"既存の設定に統合する先を選択")
         for n in 0..s.project.entities.len() {
             let entity = s.project.entities[n]
@@ -193,6 +197,10 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
 
 priv fn analysis_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     if !has_project(s) { return }
+    if s.nav.page == .Review {
+        if s.analysis.show_checks { checks_view(mut f,s,mut y,mut side); return }
+        button(mut f,.Center,mut y,"整合性・詳細レビュー  ·  指摘候補 ${s.project.findings.len()}件","checks-open",true)
+    }
     if s.nav.page == .Review && !s.project.chapters.is_empty() {
         pair(mut f,.Center,mut y,("章要約を見る","analysis-summary-page"),("原文を編集","analysis-manuscript-page"))
     }

@@ -1,0 +1,183 @@
+namespace app
+
+pub struct ChronologyState {
+    pub timeline_order:str = "Story"
+    pub timeline_filter:str = ""
+    pub timeline_scene:str = ""
+    pub thread:u64 = std.u64.MAX
+    pub thread_filter:str = ""
+    pub candidate:u64 = std.u64.MAX
+    pub review:u64 = std.u64.MAX
+    pub relation_chapter:u64 = std.u64.MAX
+    pub relation_filter:str = ""
+    pub relation_story:bool = false
+}
+
+priv fn chronology_toolbar(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    let labels:Vec<str> = ["物語内順","本文登場順","日時順"]
+    let modes:Vec<str> = ["Story","Text","Date"]
+    let width = (content_width(f,.Center)-16.0)/3.0
+    for i in 0..modes.len() {
+        let item = card_item(.Button,labels[i],"","chronology-order",i)
+        item.selected = s.chronology.timeline_order == modes[i]
+        app.ui.put(mut f,.Center,app.ui.rect(20.0+i.to_f64()*(width+8.0),y,width,36.0),move item)
+    }
+    y += 44.0
+    entry(mut f,.Center,mut y,"イベント検索",s.chronology.timeline_filter,"chronology-filter",0)
+    row(mut f,.Center,mut y,36.0,card_item(.Button,
+        if s.chronology.timeline_scene.is_empty() { "場面: すべて（切替）" } else { "場面: ${s.chronology.timeline_scene}（切替）" },
+        "","chronology-scene",0))
+    button(mut f,.Center,mut y,"イベントと時系列を本文から抽出","chronology-extract",false)
+}
+
+priv fn chronology_event_detail(p:studio.Project,e:studio.Entity) -> str {
+    let story = studio.get(e.fields,"順序")
+    let (chapter,_) = studio.chronology.text_position(p,e)
+    let described = if chapter < p.chapters.len() { "本文 第${chapter+1}章" } else { "本文位置未登録" }
+    let date = studio.get(e.fields,"日時")
+    let scene = studio.get(e.fields,"場面の種類")
+    let group = studio.get(e.fields,"並行グループ")
+    let detail = "${if story.is_empty() { "物語順 未設定" } else { "物語順 $story" }} / $described"
+    if !date.is_empty() { detail.push(" / $date") }
+    if !scene.is_empty() { detail.push(" / $scene") }
+    if !group.is_empty() { detail.push(" / 並行 $group") }
+    detail
+}
+
+priv fn chronology_checks(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    let checks = studio.chronology.timeline_issues(s.project)
+    heading(mut f,.Center,mut y,"時系列の確認")
+    if checks.is_empty() { caption(mut f,.Center,mut y,"設定済みの順序と時刻に矛盾候補はありません") }
+    for check in checks {
+        let description = "${check.severity} · ${check.description}"
+        let event = studio.chronology.entity_index(s.project,check.entity_id)
+        let chapter = outline_find(s.project,check.chapter_id)
+        let action = if check.fact_index < s.project.facts.len() { "planning-evidence" }
+            else if event < s.project.entities.len() { "planning-select" }
+            else if chapter < s.project.chapters.len() { "planning-chapter-open" } else { "" }
+        let index = if action == "planning-evidence" { check.fact_index }
+            else if action == "planning-select" { event } else { chapter }
+        row(mut f,.Center,mut y,64.0,card_item(.Item,description,check.suggested_fix,action,index))
+    }
+    heading(mut f,.Center,mut y,"章間の設定差分")
+    let candidates = studio.chronology.setting_candidates(s.project)
+    if candidates.is_empty() { caption(mut f,.Center,mut y,"解析履歴に比較できる設定差分がありません") }
+    for i in 0..candidates.len() {
+        let candidate = candidates[i]
+        let before = s.project.facts[candidate.first]
+        let after = s.project.facts[candidate.second]
+        let interpretation = if candidate.decision.is_empty() { "候補: ${candidate.suggested}" } else { "確認済み: ${candidate.decision}" }
+        let item = card_item(.Item,"${after.name} · ${after.key}",
+            "${before.value} → ${after.value} / $interpretation","chronology-setting",i)
+        item.selected = s.chronology.review == i
+        row(mut f,.Center,mut y,62.0,move item)
+    }
+}
+
+priv fn chronology_fact(mut f:app.ui.Frame,s:AppState,mut side:f64,index:u64) {
+    if index >= s.project.facts.len() { return }
+    let fact = s.project.facts[index]
+    let chapter = outline_find(s.project,fact.chapter_id)
+    caption(mut f,.Right,mut side,if chapter < s.project.chapters.len() {
+        "第${chapter+1}章 · ${s.project.chapters[chapter].title}"
+    } else { "元の章が見つかりません" })
+    paragraph(mut f,.Right,mut side,fact.value)
+    caption(mut f,.Right,mut side,"${fact.classification} · 確度 ${fact.confidence}% · ${fact.decision}")
+    paragraph(mut f,.Right,mut side,fact.evidence)
+    row(mut f,.Right,mut side,36.0,card_item(.Button,"原文の根拠へ","","planning-evidence",index))
+}
+
+priv fn chronology_review_inspector(mut f:app.ui.Frame,s:AppState,mut side:f64) -> bool {
+    let candidates = studio.chronology.setting_candidates(s.project)
+    if s.chronology.review >= candidates.len() { return false }
+    let c = candidates[s.chronology.review]
+    heading(mut f,.Right,mut side,"設定差分の確認")
+    let old = s.project.facts[c.first]
+    let fresh = s.project.facts[c.second]
+    paragraph(mut f,.Right,mut side,"${fresh.name} · ${old.key}")
+    chronology_fact(mut f,s,mut side,c.first)
+    chronology_fact(mut f,s,mut side,c.second)
+    paragraph(mut f,.Right,mut side,"候補: ${c.suggested}（確度 ${c.confidence}%）")
+    if !c.decision.is_empty() { caption(mut f,.Right,mut side,"確認結果: ${c.decision}") }
+    let decisions = studio.chronology.interpretations()
+    for i in 0..decisions.len() {
+        let item = card_item(.Button,decisions[i],"","chronology-decide",i)
+        item.selected = c.decision == decisions[i]
+        row(mut f,.Right,mut side,36.0,move item)
+    }
+    paragraph(mut f,.Right,mut side,"判定を保存します。既存の本文と設定の変更は解析結果の採用画面から行えます。")
+    button(mut f,.Right,mut side,"候補の比較・採用画面を開く","chronology-review-analysis",false)
+    button(mut f,.Right,mut side,"年表の詳細へ戻る","chronology-review-close",false)
+    true
+}
+
+priv fn chronology_open_fact(mut b:Book,index:u64) {
+    if index >= b.work.project.facts.len() { return }
+    let fact = b.work.project.facts[index]
+    go(mut b,.Analyze)
+    b.work.analysis.run = fact.run_id.clone()
+    b.work.analysis.category = fact.category.clone()
+    b.work.analysis.selected = index
+    b.work.analysis.show_setup = false
+    b.work.analysis.show_runs = false
+    b.work.analysis.checked.clear()
+}
+
+pub fn chronology_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    if threads_action(mut b,mut l,cmd)? { return true }
+    if relations_action(mut b,mut l,cmd)? { return true }
+    let applying = cmd.id == "apply" && b.work.nav.key == "chronology-filter"
+    if applying {
+        b.work.chronology.timeline_filter = b.field.body.trim()
+        dismiss(mut b)
+        return true
+    }
+    if !cmd.id.starts_with("chronology-") { return false }
+    match cmd.id {
+        "chronology-order" => {
+            let modes:Vec<str> = ["Story","Text","Date"]
+            if cmd.index < modes.len() { b.work.chronology.timeline_order = modes[cmd.index].clone() }
+        },
+        "chronology-filter" => input(mut b,"イベント検索","chronology-filter",0,b.work.chronology.timeline_filter),
+        "chronology-scene" => {
+            let types = studio.chronology.scene_types()
+            let next = ""
+            if b.work.chronology.timeline_scene.is_empty() { next = types[0].clone() }
+            else {
+                for i in 0..types.len() {
+                    if types[i] == b.work.chronology.timeline_scene && i+1 < types.len() { next = types[i+1].clone(); break }
+                }
+            }
+            b.work.chronology.timeline_scene = move next
+        },
+        "chronology-earlier" | "chronology-later" => {
+            if studio.chronology.move_event(mut b.work.project,b.work.nav.entity,cmd.id == "chronology-earlier",std.sys.Clock.wall().ns) {
+                modified(mut b.work)
+            }
+        },
+        "chronology-extract" => {
+            b.work.action = Action {id:"analyze",name:"Timeline Details",index:0}
+        },
+        "chronology-setting" => {
+            b.work.chronology.review = cmd.index
+            app.ui.scroll(mut b.work.frame,.Right,-1.0e9)
+            if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true; b.work.frame.narrow_left = false }
+        },
+        "chronology-review-close" => { b.work.chronology.review = std.u64.MAX },
+        "chronology-decide" | "chronology-review-analysis" => {
+            let candidates = studio.chronology.setting_candidates(b.work.project)
+            if b.work.chronology.review >= candidates.len() { return true }
+            let c = candidates[b.work.chronology.review]
+            if cmd.id == "chronology-review-analysis" { chronology_open_fact(mut b,c.second) }
+            else {
+                let choices = studio.chronology.interpretations()
+                if cmd.index < choices.len() &&
+                    studio.chronology.save_interpretation(mut b.work.project,c.first,c.second,choices[cmd.index]) {
+                    modified(mut b.work)
+                }
+            }
+        },
+        _ => return false
+    }
+    true
+}

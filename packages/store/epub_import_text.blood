@@ -1,0 +1,245 @@
+namespace store
+
+priv struct EpubText {
+    chapter_title:str
+    body:str = ""
+    pending_space:bool = false
+    chapters:Vec<studio.Chapter> = []
+}
+
+priv fn epub_trim(text:str) -> str {
+    let start = 0u64
+    let end = text.len()
+    while start < end {
+        let b = text.byte(start)
+        if b != 32 && b != 9 && b != 13 && b != 10 { break }
+        start += 1
+    }
+    while end > start {
+        let b = text.byte(end-1)
+        if b != 32 && b != 9 && b != 13 && b != 10 { break }
+        end -= 1
+    }
+    text[start..end].clone()
+}
+
+priv fn epub_flush(mut out:EpubText) {
+    let text = epub_trim(out.body)
+    if !text.is_empty() {
+        out.chapters.push(studio.Chapter {id:"",title:out.chapter_title.clone(),body:text,status:"Draft"})
+    }
+    out.body.clear()
+    out.pending_space = false
+}
+
+priv fn epub_break(mut out:EpubText,blank:bool) {
+    out.pending_space = false
+    if !out.body.is_empty() {
+        // Remove separators emitted by prior blocks, preserving Japanese
+        // full-width spaces in paragraph text.
+        let end = out.body.len()
+        while end > 0 {
+            let ch = out.body.byte(end-1)
+            if ch != 10 && ch != 13 && ch != 32 && ch != 9 { break }
+            end -= 1
+        }
+        out.body = out.body[..end].clone()
+        if !out.body.is_empty() { out.body.push(if blank { "\n\n" } else { "\n" }) }
+    }
+}
+
+priv fn epub_chars(mut out:EpubText,text:str,verbatim:bool) {
+    if verbatim {
+        out.body.push(text)
+        return
+    }
+    // Use HTML whitespace rules, preserving the ideographic space frequently
+    // used to indent Japanese paragraphs.
+    for ch in text.chars() {
+        if ch == 32 || ch == 9 || ch == 13 || ch == 10 {
+            out.pending_space = !out.body.is_empty() && !out.body.ends_with("\n")
+        } else {
+            if out.pending_space && !out.body.ends_with(" ") && !out.body.ends_with("\n") { out.body.push(" ") }
+            out.body.push(std.text.from_scalar(ch))
+            out.pending_space = false
+        }
+    }
+}
+
+priv fn epub_heading(name:str) -> bool {
+    let headings:Vec<str> = ["h1","h2","h3","h4","h5","h6"]
+    headings.contains(name)
+}
+
+priv fn epub_heading_anchor(nodes:[EpubNode],index:u64,boundaries:Map<u64,str>) -> Option<str> {
+    for child in nodes[index].children {
+        if boundaries.get_cloned(child) is .Some(title) { return .Some(title) }
+        if epub_heading_anchor(nodes,child,boundaries) is .Some(title) { return .Some(title) }
+    }
+    .None
+}
+
+priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,mut out:EpubText,verbatim:bool)
+    fails {Error} {
+    let node = nodes[i]
+    if node.name == "script" || node.name == "style" || node.name == "nav" || node.name == "rp" ||
+        node.name == "noscript" || epub_attr(node,"aria-hidden") == "true" {
+        return
+    }
+    if epub_token(epub_attr(node,"epub:type"),"pagebreak") { return }
+    if boundaries.get_cloned(i) is .Some(title) {
+        epub_flush(mut out)
+        out.chapter_title = title
+    }
+    if node.name.is_empty() { epub_chars(mut out,node.value,verbatim); return }
+    if epub_heading(node.name) {
+        // Some EPUB2 documents put the destination anchor on an <a>
+        // nested inside the heading, rather than on the heading itself.
+        if !boundaries.contains(i) {
+            if epub_heading_anchor(nodes,i,boundaries) is .Some(title) {
+                epub_flush(mut out)
+                out.chapter_title = title
+            }
+        }
+        let label = epub_node_text(nodes,i).trim()
+        if !label.is_empty() && out.body.trim().is_empty() && label == out.chapter_title {
+            return
+        }
+        epub_break(mut out,true)
+        epub_chars(mut out,"## $label",false)
+        epub_break(mut out,true)
+        return
+    }
+    if node.name == "br" {
+        out.pending_space = false
+        out.body.push("\n")
+        return
+    }
+    if node.name == "img" {
+        let alt = epub_attr(node,"alt")
+        let src = epub_attr(node,"src")
+        if src.is_empty() || src.contains("://") || src.starts_with("//") || src.starts_with("data:") {
+            epub_chars(mut out,alt,false)
+            return
+        }
+        let image = epub_ref(base,src)?
+        let label = alt.replace("[","").replace("]","")
+        epub_chars(mut out,"![$label](<assets/epub/${image.path}>)",false)
+        return
+    }
+    let blocks:Vec<str> = ["p","div","section","article","blockquote","pre","li","dt","dd","tr","hr","figure","figcaption"]
+    let block = blocks.contains(node.name)
+    if block { epub_break(mut out,true) }
+    if node.name == "li" { epub_chars(mut out,"- ",false) }
+    if node.name == "rt" { epub_chars(mut out,"（",false) }
+    for child in node.children {
+        epub_text_walk(nodes,child,base,boundaries,mut out,verbatim || node.name == "pre")?
+    }
+    if node.name == "rt" { epub_chars(mut out,"）",false) }
+    if block { epub_break(mut out,true) }
+}
+
+priv fn epub_doc_title(nodes:[EpubNode],html:u64,file:str) -> str {
+    if epub_child(nodes,html,"head") is .Some(head) && epub_child(nodes,head,"title") is .Some(title) {
+        let text = epub_node_text(nodes,title).trim()
+        if !text.is_empty() { return text }
+    }
+    let name = (try std.path.file_name(file)).ok() ?? file.clone()
+    let ext = (try std.path.extension(name)).ok() ?? ""
+    if !ext.is_empty() && name.len() > ext.len()+1 { name[..name.len()-ext.len()-1].clone() } else { name }
+}
+
+priv fn epub_anchor(nodes:[EpubNode],anchor:str) -> Option<u64> {
+    if anchor.is_empty() { return .None }
+    for i in 0..nodes.len() {
+        if epub_attr(nodes[i],"id") == anchor || epub_attr(nodes[i],"xml:id") == anchor ||
+            (nodes[i].name == "a" && epub_attr(nodes[i],"name") == anchor) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn epub_first_image(document:[EpubNode],base:str) -> str fails {Error} {
+    for node in document {
+        if node.name != "img" { continue }
+        let src = epub_attr(node,"src")
+        if src.is_empty() || src.contains("://") || src.starts_with("//") || src.starts_with("data:") { continue }
+        let target = epub_ref(base,src)?.path
+        let ext = std.text.lower((try std.path.extension(target)).ok() ?? "")
+        if ext == "jpg" || ext == "jpeg" || ext == "png" { return target }
+    }
+    ""
+}
+
+priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:studio.Project,folder:str,guide_type:str)
+    -> Vec<studio.Chapter> fails {Error} {
+    let html = epub_root(document,"html")?
+    let body = epub_required(document,html,"body")?
+    let title = epub_doc_title(document,html,item.path)
+    let body_type = epub_attr(document[body],"epub:type")
+    let kind = epub_token(body_type,"cover") || guide_type == "cover" || std.text.lower(title) == "cover" ||
+        std.text.lower(item.id) == "cover" || title == "表紙"
+    let front = epub_token(body_type,"frontispiece") || guide_type == "frontispiece" || std.text.lower(title) == "frontispiece" ||
+        std.text.lower(item.id) == "frontispiece" || title == "口絵"
+    if kind || front {
+        let image = epub_first_image(document,item.path)?
+        if !image.is_empty() {
+            let key = if kind { "EPUB 表紙" } else { "EPUB 口絵" }
+            studio.set(mut p.meta,key,std.path.join(folder,image))
+            return []
+        }
+    }
+    if epub_token(body_type,"toc") || guide_type == "toc" || id_is_toc(item.id) { return [] }
+    let boundaries = Map.new<u64,str>()
+    let fallback = title.clone()
+    let doc_toc = false
+    for entry in toc {
+        if entry.target.path != item.path { continue }
+        if entry.target.anchor.is_empty() {
+            fallback = entry.title.clone()
+            doc_toc = true
+        }
+        else if epub_anchor(document,entry.target.anchor) is .Some(at) {
+            if !boundaries.contains(at) { let _ = boundaries.insert(at,entry.title.clone()) }
+        }
+    }
+    if boundaries.is_empty() {
+        // If the TOC points only to a document, top-level headings can mark
+        // multiple chapters in that file. Keep all smaller headings inline.
+        let h1 = Vec.new<u64>()
+        let h2 = Vec.new<u64>()
+        for i in body+1..document.len() {
+            if document[i].name == "h1" { h1.push(i) }
+            else if document[i].name == "h2" { h2.push(i) }
+        }
+        let heads = if !h1.is_empty() { h1 } else { h2 }
+        if !doc_toc || heads.len()>1 {
+            for i in heads {
+                let name = epub_node_text(document,i).trim()
+                if !name.is_empty() { let _ = boundaries.insert(i,name) }
+            }
+        }
+    }
+    let out = EpubText {chapter_title:fallback}
+    epub_text_walk(document,body,item.path,boundaries,mut out,false)?
+    epub_flush(mut out)
+    let colophon = epub_token(body_type,"colophon") || guide_type == "colophon" || title == "奥付" || std.text.lower(item.id) == "colophon"
+    if colophon {
+        let parts = Vec.new<str>()
+        for chapter in out.chapters { parts.push(chapter.body.clone()) }
+        studio.set(mut p.meta,"EPUB 奥付",std.text.join(parts,"\n\n"))
+        return []
+    }
+    if boundaries.is_empty() && !doc_toc && out.chapters.len() == 1 {
+        let (_,detected) = import_layout(out.chapters[0].body,false,out.chapter_title)
+        if detected.len()>1 { out.chapters = detected }
+    }
+    for chapter in mut out.chapters {
+        studio.set(mut chapter.outline,"EPUB 元ファイル",item.path)
+    }
+    out.chapters
+}
+
+priv fn id_is_toc(id:str) -> bool {
+    let lower = std.text.lower(id)
+    lower == "toc" || lower == "nav"
+}

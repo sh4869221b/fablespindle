@@ -3,6 +3,7 @@ namespace app.model
 pub enum Request {
     Load { backend: str, path: str,device:u64 },
     Inspect(str),
+    ConfigureVision(str),
     Unload,
     Generate { prompt: str, options: inference.Options },
     GenerateGroup(Vec<GroupInput>)
@@ -80,12 +81,13 @@ pub fn busy(m: Manager) -> bool {
 pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
     if busy(m) { return false }
     let status = match request {
-        .Load { .. } => Status.Loading,
+        .Load { .. } | .ConfigureVision(_) => Status.Loading,
         .Inspect(_) => Status.Inspecting,
         .Unload => Status.Unloading,
         .Generate { .. } | .GenerateGroup(_) => Status.Generating
     }
     if status == .Generating && m.loaded.is_none() { return false }
+    if request is .ConfigureVision(_) && m.loaded.is_none() { return false }
     let size = 0u64
     if request is .GenerateGroup(inputs) {
         let .Some(info) = m.loaded else { return false }
@@ -292,6 +294,11 @@ priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Updat
             let info = inference.live_capabilities(engine) ?? fail inference.Error { kind: .Model, message: "モデル情報を取得できません" }
             .Loaded(move info)
         },
+        .ConfigureVision(path) => {
+            inference.configure_vision(mut engine,path)?
+            let info = inference.live_capabilities(engine) ?? fail inference.Error {kind:.Model,message:"画像モデルの情報を取得できません"}
+            .Loaded(move info)
+        },
         .Unload => {
             inference.unload_model(mut engine)
             .Unloaded
@@ -299,7 +306,9 @@ priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Updat
         .GenerateGroup(inputs) => execute_group(b,mut engine,inputs),
         .Generate { prompt, options } => {
             let deadline = std.perf.now_ns()+300_000_000_000
-            try { inference.begin(mut engine,prompt,options)? } catch {
+            let opts = options.clone()
+            inference.prepare_media(mut engine,mut opts)?
+            try { inference.begin(mut engine,prompt,opts)? } catch {
                 inference.Error { message, kind } => return .Failed {
                     error: inference.Error { message, kind },
                     stats: inference.Stats {}, loaded: inference.live_capabilities(engine)

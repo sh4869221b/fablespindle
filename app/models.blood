@@ -58,6 +58,7 @@ priv fn models_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64)
         button(mut f,.Right,mut side,"既定モデルに設定","model-default",false)
         button(mut f,.Right,mut side,"登録解除（ファイル保持）","model-remove",false)
     }
+    vision_model_view(mut f,s,mut y)
     heading(mut f,.Center,mut y,"実行中のモデル")
     paragraph(mut f,.Center,mut y,model_status(s))
     if s.model.loaded.is_some() {

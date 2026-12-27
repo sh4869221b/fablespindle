@@ -3,7 +3,7 @@ namespace app
 pub struct Work { pub project:studio.Project, pub job:studio.Job }
 
 priv fn worker_job(j:studio.Job) -> bool {
-    j.kind == "Batch" || j.kind == "Series" || j.kind == "Analyze"
+    j.kind == "Batch" || j.kind == "Series" || j.kind == "Analyze" || j.kind == "Check"
 }
 
 priv fn unlock(mut s:AppState,j:studio.Job) {
@@ -44,6 +44,10 @@ priv fn saved_step(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,j:studio
         b.work.project = move p
         if refresh { editor_for(mut b,mut l,n) }
         for g in runs { show_history(mut b.work,g) }
+        if j.kind == "Check" && j.status == "Completed" {
+            b.work.analysis.show_checks = true
+            b.work.analysis.finding = std.u64.MAX
+        }
         if j.status == "Completed" && (j.kind == "Analyze" || j.kind == "Batch") {
             b.work.analysis = AnalysisState {run:j.id.clone(),mode:if j.kind == "Analyze" { j.target.clone() } else { "Full Analysis" }}
         }
@@ -85,7 +89,8 @@ priv fn load_for_job(mut s:AppState,models:app.model.Bus,j:studio.Job) -> bool f
 
 priv fn step_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inference.Options)
     needs {std.sys.Random,std.sys.Clock} fails {store.Error} {
-    if j.stage == "作品情報" { post_request(s,p,j)? }
+    if j.stage == "詳細レビュー" { checks_request(s,p,j)? }
+    else if j.stage == "作品情報" { post_request(s,p,j)? }
     else if j.stage == "本文解析" { analysis_request(s,p,j)? }
     else { writing_request(s,p,j)? }
 }
@@ -95,12 +100,13 @@ priv fn advance_work(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:studio.
     j.status = "Pending"
     j.error = ""
     j.rate = run.record.tokens_sec
-    if j.stage == "作品情報" { post_result(mut p,mut j,run)? }
+    if j.stage == "詳細レビュー" { checks_result(mut p,mut j,run)? }
+    else if j.stage == "作品情報" { post_result(mut p,mut j,run)? }
     else if j.stage == "本文解析" {
         analysis_result(mut p,mut j,run,prefs)?
         if j.status == "Completed" && j.kind == "Batch" {
             j.status = "Pending"
-            j.stage = if studio.batch.metadata_needed(j.options) { "作品情報" } else { "一括出力" }
+            j.stage = if studio.batch.metadata_needed(j.options) { "作品情報" } else { final_stage(j) }
         }
     } else { write_result(mut p,mut j,run)? }
     if j.stage == "一括出力" { p.status = "Review" }
@@ -140,7 +146,8 @@ priv fn checkpoint_work(mut s:AppState,disk:app.disk.Bus,w:Work,completed:Run) n
         remember_job(mut s,disk,previous)
         return
     }
-    run.record.status = if w.job.stage == "本文解析" || w.job.stage == "作品情報" { "解析候補を保存" } else { "下書きに保存" }
+    run.record.status = if w.job.stage == "詳細レビュー" { "指摘候補を保存" }
+        else if w.job.stage == "本文解析" || w.job.stage == "作品情報" { "解析候補を保存" } else { "下書きに保存" }
     s.committing.push(j.id.clone())
     send_disk(mut s,disk,.Checkpoint { project:move p,job:move j,runs:[run.record.clone()] })
 }
@@ -156,7 +163,10 @@ priv fn reserve(mut s:AppState,disk:app.disk.Bus,index:u64) {
     if s.running.is_empty() { s.running = j.id.clone() }
     s.locked.push(j.project_id.clone())
     if j.stage == "一括出力" { send_disk(mut s,disk,.BatchExport(move j)) }
-    else { send_disk(mut s,disk,.BeginJob(move j)) }
+    else {
+        if j.stage == "整合性検査" { s.committing.push(j.id.clone()) }
+        send_disk(mut s,disk,.BeginJob(move j))
+    }
 }
 
 priv fn dispatch_next(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus)
@@ -182,7 +192,7 @@ priv fn dispatch_next(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,di
         save(mut b.work,disk)
         return true
     }
-    if j.stage != "一括出力" && !load_for_job(mut b.work,models,j)? { return true }
+    if j.stage != "一括出力" && j.stage != "整合性検査" && !load_for_job(mut b.work,models,j)? { return true }
     if !worker_job(j) {
         if !j.chapter_id.is_empty() {
             let n = outline_find(b.work.project,j.chapter_id)
@@ -318,7 +328,7 @@ priv fn process_jobs(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,dis
 }
 
 priv fn batch_limit(s:AppState,j:studio.Job,info:inference.Capabilities) -> u64 {
-    let size = if j.stage == "本文解析" || j.stage == "作品情報" { 12288u32 } else { 8192u32 }
+    let size = if j.stage == "本文解析" || j.stage == "作品情報" || j.stage == "詳細レビュー" { 12288u32 } else { 8192u32 }
     let context = std.num.min(info.context,std.num.parse_u32(studio.get(j.options,"文脈量")) ?? size)
     inference.concurrency(info,studio.get(j.options,"並行度"),context,studio.get(s.settings.options,"VRAM Policy"))
 }

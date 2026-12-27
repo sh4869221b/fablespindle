@@ -1,0 +1,159 @@
+namespace studio.chronology
+
+priv fn timeline_example(id:str,name:str,chapter:str,order:str,date:str,scene:str) -> studio.Entity {
+    studio.Entity {id:id.clone(),kind:"Event",name:name.clone(),fields:[
+        studio.Field {key:"関連章",value:chapter.clone()},
+        studio.Field {key:"順序",value:order.clone()},
+        studio.Field {key:"日時",value:date.clone()},
+        studio.Field {key:"場面の種類",value:scene.clone()}
+    ]}
+}
+
+priv fn observation(category:str,name:str,key:str,value:str,chapter:str,decision:str) -> studio.Fact {
+    studio.Fact {category:category.clone(),name:name.clone(),key:key.clone(),value:value.clone(),
+        chapter_id:chapter.clone(),start:0,end:6,evidence:"港へ",confidence:90,classification:"Explicit",
+        run_id:"analysis",model:"test",created:0,decision:decision.clone()}
+}
+
+test "chronology retains narrative order while checking story order, dates and causal cycles" {
+    let p = studio.Project {id:"p",title:"帰郷",chapters:[
+        studio.Chapter {id:"current",title:"現在"},studio.Chapter {id:"past",title:"回想"},studio.Chapter {id:"next",title:"翌朝"}
+    ],entities:[
+        timeline_example("one","帰港","current","3","第3日","通常"),
+        timeline_example("two","出発","past","1","1日目","回想"),
+        timeline_example("three","到着","next","2","第4日","通常")
+    ]}
+    studio.set(mut p.entities[0].fields,"時間","09:00")
+    studio.set(mut p.entities[1].fields,"時間","08:00")
+    studio.set(mut p.entities[2].fields,"先行イベント","出発")
+    let story:Vec<u64> = [1,2,0]
+    let text_order:Vec<u64> = [0,1,2]
+    let dates:Vec<u64> = [1,0,2]
+    assert events(p,"Story","","") == story
+    assert events(p,"Text","","") == text_order
+    assert events(p,"Date","","") == dates
+    assert events(p,"Story","出発","回想").len() == 1
+    let checks = timeline_issues(p)
+    assert (for item in checks { if item.severity == "Error" && item.description.contains("日時") { break true } } else { false })
+    assert !(for item in checks { if item.severity == "Info" && item.entity_id == "two" { break true } } else { false })
+    studio.set(mut p.entities[1].fields,"先行イベント","到着")
+    assert (for item in timeline_issues(p) { if item.description.contains("循環") { break true } } else { false })
+    studio.set(mut p.entities[0].fields,"並行グループ","船旅")
+    studio.set(mut p.entities[2].fields,"並行グループ","船旅")
+    assert (for item in timeline_issues(p) { if item.description.contains("並行グループ") { break true } } else { false })
+    assert move_event(mut p,0,true,123)
+    let changed:Vec<u64> = [1,0,2]
+    assert events(p,"Story","","") == changed
+    assert events(p,"Text","","") == text_order
+    assert studio.get(p.entities[0].fields,"順序") == "2"
+    assert p.chapters[0].id == "current"
+}
+
+test "chronology rejects invalid calendar dates and preserves same-chapter source order" {
+    let p = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"c",title:"港"}],entities:[
+        timeline_example("evening","夕暮れ","c","","2027-02-31","通常"),
+        timeline_example("morning","朝","c","","2027年2月28日 09:00","通常")
+    ],facts:[
+        observation("Event","夕暮れ","説明","船が去った","c","採用"),
+        observation("Event","朝","説明","船が来た","c","採用")
+    ]}
+    p.facts[0].entity_id = "evening"
+    p.facts[0].start = 60
+    p.facts[0].end = 66
+    p.facts[1].entity_id = "morning"
+    let (chapter,offset) = text_position(p,p.entities[0])
+    assert chapter == 0 && offset == 60
+    assert events(p,"Text","","")[0] == 1
+    assert events(p,"Date","","")[0] == 1
+    assert event_time(p.entities[0]).family == 0
+    assert event_time(p.entities[1]).family == 1
+}
+
+test "chronology foreshadowing candidates retain references through introduction, development and resolution" {
+    let p = studio.Project {id:"p",title:"港",chapters:[
+        studio.Chapter {id:"c1",title:"始まり",summary:[studio.Field {key:"新規伏線",value:"既存の要約"}]},
+        studio.Chapter {id:"c2",title:"調査"},studio.Chapter {id:"c3",title:"終わり"}
+    ],facts:[
+        observation("Foreshadowing","古い鍵","新規伏線","鍵を見つけた","c1","未確認"),
+        observation("Foreshadowing","古い鍵","伏線の展開","鍵に刻印がある","c2","未確認"),
+        observation("Foreshadowing","古い鍵","回収済み伏線","鍵が倉庫を開けた","c3","未確認")
+    ]}
+    let t = Thread {id:"thread",title:"古い鍵",planned_resolution:"c3"}
+    assert attach_thread(mut t,p,p.facts[0]) && t.status == "Introduced" && t.introduced == "c1"
+    assert attach_thread(mut t,p,p.facts[1]) && t.status == "Developing" && t.developments[0] == "c2"
+    assert attach_thread(mut t,p,p.facts[2]) && t.status == "Resolved" && t.actual_resolution == "c3"
+    assert !attach_thread(mut t,p,p.facts[2])
+    p.foreshadowing.push(move t)
+    let restored = std.json.decode<studio.Project>(std.json.encode(p))?
+    let saved = restored.foreshadowing[0]
+    assert saved.sources.len() == 3 && find_source(restored,saved.sources[2]) == 2
+    assert saved.planned_resolution == "c3"
+    assert studio.get(restored.chapters[0].summary,"新規伏線") == "既存の要約"
+    assert restored.facts[0].decision == "未確認"
+}
+
+test "chronology age interpretation uses story dates and leaves the source facts intact" {
+    let p = studio.Project {id:"p",title:"旅",chapters:[
+        studio.Chapter {id:"c1",title:"第一章"},studio.Chapter {id:"c2",title:"第二章"},
+        studio.Chapter {id:"c3",title:"一年後"}
+    ],entities:[
+        timeline_example("e1","出会い","c1","1","第1日","通常"),
+        timeline_example("e2","旅行","c2","2","第2日","通常"),
+        timeline_example("e3","再会","c3","3","第367日","時間経過の省略")
+    ],facts:[
+        observation("Character","澪","年齢","20歳","c1","採用"),
+        observation("Character","澪","年齢","34歳","c2","未確認"),
+        observation("Character","澪","年齢","35歳","c3","未確認")
+    ]}
+    let candidates = setting_candidates(p)
+    assert candidates.len() == 2
+    assert candidates[0].suggested == "設定矛盾"
+    assert candidates[1].suggested == "正常な時間経過"
+    assert save_interpretation(mut p,0,1,"抽出誤り")
+    assert save_interpretation(mut p,1,2,"正常な時間経過")
+    assert setting_issues(p).is_empty()
+    assert p.facts[1].value == "34歳" && p.facts[1].decision == "未確認"
+    let reopened = std.json.decode<studio.Project>(std.json.encode(p))?
+    assert reopened.chronology_reviews.len() == 2
+    assert setting_candidates(reopened)[0].decision == "抽出誤り"
+}
+
+test "chronology relationship graph preserves chapter boundaries, direction and pending proposals" {
+    let p = studio.Project {id:"p",title:"港",chapters:[
+        studio.Chapter {id:"c1",title:"警戒"},
+        studio.Chapter {id:"c2",title:"旅"},
+        studio.Chapter {id:"c3",title:"信頼"}
+    ],entities:[
+        studio.Entity {id:"a",kind:"Character",name:"澪",links:[studio.Link {target:"b",kind:"信頼"}]},
+        studio.Entity {id:"b",kind:"Character",name:"葵",links:[studio.Link {target:"a",kind:"信頼"}]},
+        studio.Entity {id:"c",kind:"Character",name:"凪",fields:[studio.Field {key:"初登場章",value:"c3"}]}
+    ],facts:[
+        observation("Relationship","ミオ","警戒","アオイ","c1","採用"),
+        observation("Relationship","澪","信頼","葵","c2","未確認"),
+        observation("Relationship","葵","疑念","澪","c2","未確認"),
+        observation("Relationship","澪","信頼","葵","c3","採用")
+    ]}
+    p.facts[0].entity_id = "a"
+    p.facts[0].relation_target_id = "b"
+    p.facts[1].classification = "Inferred"
+    let first = relationship_graph(p,0)
+    assert first.people.len() == 2 && first.edges.len() == 1
+    assert first.edges[0].kind == "警戒" && first.people[first.edges[0].left].name == "澪"
+    let second = relationship_graph(p,1)
+    assert second.edges.len() == 3
+    assert second.edges[1].status == "未確認" && second.edges[1].classification == "Inferred"
+    assert second.people[second.edges[2].left].name == "葵" && second.edges[2].kind == "疑念"
+    let end = relationship_graph(p,2)
+    assert end.people.len() == 3 && end.edges.len() == 2
+    assert end.edges[0].kind == "信頼" && end.edges[0].status == "採用"
+    assert end.edges[1].kind == "疑念"
+    assert relationship_changes(p,2).len() == 4
+    p.entities.push(timeline_example("e1","会話","c1","2","第2日","通常"))
+    p.entities.push(timeline_example("e2","回想","c2","1","第1日","回想"))
+    let story = relationship_story_changes(p,1)
+    assert story.len() == 3 && story[0] == 1 && story[2] == 0
+    let chronological = relationship_graph(p,1,true)
+    assert chronological.edges.len() == 2
+    assert (for edge in chronological.edges { if edge.kind == "警戒" && edge.status == "採用" { break true } } else { false })
+    assert !(for edge in chronological.edges { if edge.kind == "信頼" { break true } } else { false })
+}

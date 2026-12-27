@@ -54,6 +54,10 @@ priv fn writing_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,infere
     (move run,move opts)
 }
 
+priv fn final_stage(j:studio.Job) -> str {
+    if studio.batch.enabled(j.options,"整合性検査") { "整合性検査" } else { "一括出力" }
+}
+
 priv fn finish_writing(mut j:studio.Job) {
     if j.kind == "Batch" && studio.batch.analysis_needed(j.options) {
         j.stage = "本文解析"
@@ -61,7 +65,7 @@ priv fn finish_writing(mut j:studio.Job) {
         j.cursor = 0
         j.chapter_id = j.chapters[0].clone()
     } else if j.kind == "Batch" {
-        j.stage = if studio.batch.metadata_needed(j.options) { "作品情報" } else { "一括出力" }
+        j.stage = if studio.batch.metadata_needed(j.options) { "作品情報" } else { final_stage(j) }
     } else {
         j.stage = "初稿完成"
         j.status = "Completed"
@@ -120,7 +124,8 @@ priv fn write_result(mut p:studio.Project,mut j:studio.Job,run:Run)
             let state = AppState { project:p.clone() }
             apply_planning(mut state,k,run.record.operation,"",choice)?
             p = state.project.clone()
-            j.stage = if k == .Idea { "設定" } else if k == .Setting { "人物" } else { "プロット" }
+            j.stage = if k == .Idea && studio.get(j.options,"モード") != "Shared World" { "設定" }
+                else if k == .Idea || k == .Setting { "人物" } else { "プロット" }
         }
     } else {
         if n >= p.chapters.len() || p.chapters[n].status == "Completed" || !p.chapters[n].body.is_empty() {
@@ -131,6 +136,7 @@ priv fn write_result(mut p:studio.Project,mut j:studio.Job,run:Run)
             fail store.Error { message:"前章とほぼ同じ本文が出力されました。指示を調整して再試行できます" }
         }
         p.chapters[n].body = run.record.output.clone()
+        p.chapters[n].analyzed = false
         p.chapters[n].updated = now
         p.chapters[n].status = "Draft"
         p.status = "Writing"
