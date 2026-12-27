@@ -99,6 +99,7 @@ priv fn vision_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Acti
         let path = try { std.sys.Fs.resolve(b.field.body.trim())? }
             catch { std.sys.IoError {..} => fail store.Error {message:"画像ファイルのパスを解決できません"} }
         let job = new_job(b.work,"Vision",VISION_OPERATION)?
+        if !configured.is_empty() { job.model = configured }
         job.stage = "画像解析"
         job.target = b.work.project.entities[index].id.clone()
         job.source = path.clone()
@@ -114,6 +115,9 @@ priv fn prepare_vision(s:AppState,j:studio.Job) -> (Run,inference.Options)
     needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
     let .Some(info) = s.model.loaded else {fail store.Error {message:"モデルをロードしてください"}}
     if !vision_arch(info) { fail store.Error {message:"このモデルの画像入力は利用できません"} }
+    if j.model != s.loaded_path || (j.model.is_empty() && info.backend != "fake") {
+        fail store.Error {message:"この画像ジョブのモデルとプロジェクターの組み合わせを確認してください"}
+    }
     let index = entity_index(s.project,j.target)
     if index >= s.project.entities.len() || s.project.entities[index].kind != "Character" {
         fail store.Error {message:"対象の人物が削除されています"}

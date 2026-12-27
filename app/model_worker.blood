@@ -404,11 +404,15 @@ priv fn execute_one(b:Bus,mut engine:inference.Engine,input:GroupInput) -> Updat
             if group_stopped(b,0) {return .Finished(inference.Stats {cancelled:true})}
             let deadline = std.perf.now_ns()+300_000_000_000
             let opts = input.options.clone()
-            inference.prepare_media(mut engine,mut opts)?
-            try { inference.begin(mut engine,prompt,opts)? } catch {
-                inference.Error { message, kind } => return .Failed {
-                    error: inference.Error { message, kind },
-                    stats: inference.Stats {}, loaded: inference.live_capabilities(engine)
+            try {
+                inference.prepare_media(mut engine,mut opts)?
+                if group_stopped(b,0) { return .Finished(inference.Stats {cancelled:true}) }
+                inference.begin(mut engine,prompt,opts)?
+            } catch {
+                inference.Error { message, kind } => {
+                    if group_stopped(b,0) { return .Finished(inference.Stats {cancelled:true}) }
+                    return .Failed {error:inference.Error {message,kind},stats:inference.Stats {},
+                        loaded:inference.live_capabilities(engine)}
                 }
             }
             defer inference.end(mut engine)

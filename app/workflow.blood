@@ -433,9 +433,10 @@ priv fn tick(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk:
     needs { std.sys.Clock, std.sys.Random, std.sys.Fs } {
     let changed = replies(mut b,mut l,disk)
     if b.work.quitting { app.model.stop(models,mut b.work.model) }
+    let configuring_vision = b.work.model.status == .Loading && b.work.loading_path.is_empty()
     if app.model.poll(models,mut b.work.model) {
         changed = true
-        models_update(mut b.work,disk)
+        models_update(mut b.work,disk,configuring_vision)
         semantic_history_update(mut b.work,disk)
         if b.work.model.failure is .Some(error) {
             let msg = error.message.clone()
