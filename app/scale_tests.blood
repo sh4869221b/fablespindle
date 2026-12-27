@@ -1,0 +1,219 @@
+namespace app
+
+// A serial adventure with a chapter per island, varying place names,
+// dialogue, Japanese paragraphs, linked settings and an existing map.
+priv fn long_work() -> studio.Project needs {std.sys.Random} fails {store.Error} {
+    let p = studio.Project {id:store.new_id()?,title:"潮を読む手紙",map:synthetic_map()}
+    let regions = ["白波","東雲","青葉","夕凪","秋月","遠野","霧島","本郷","砂丘","春日"]
+    let places = ["灯台","船着場","駅","商店街","入り江","造船所","坂道","桟橋","気象台","郵便局"]
+    for n in 0u64..1000u64 {
+        let name = "${regions[n/100]}第${n/10%10+1}${places[n%10]}"
+        p.map.nodes[n].title = name.clone()
+        let entity = studio.Entity {kind:"Location",id:"island$n",name,
+            fields:[studio.Field {key:"地域",value:regions[n/100].clone()},
+                studio.Field {key:"説明",value:"島の南側に風よけの石垣があり、満潮には回り道が必要。"}]}
+        if n>0 { entity.links.push(studio.Link {target:"island${n-1}",kind:"隣接"}) }
+        p.entities.push(move entity)
+    }
+    let cast = ["澪","蒼太","郵便局の局長","巡回中の看護師","宿の女主人","造船所の見習い"]
+    for n in 0u64..100u64 {
+        let title = "第${n+1}章　${p.entities[n*10].name}からの知らせ"
+        let c = studio.Chapter {id:"chapter$n",title,body:"第${n+1}日の記録。航海日誌の余白に、島の名前が一つ増えた。\n"}
+        let count = std.text.grapheme_count(c.body)
+        let i = 0u64
+        while count<10000 {
+            let place = p.entities[n*10+i%10].name
+            let who = cast[(n+i)%6]
+            let other = cast[(n+i+1)%6]
+            let passage = match i%4 {
+                0 => "　$place に着く頃には、夜明けの風が帆を押しはじめていた。$who は濡れた桟橋を慎重に進み、配達鞄の奥から封筒を取り出した。\n「宛先が違っているみたいです。もう一度、地図を見せてもらえますか」\n",
+                1 => "「この辺りでその名を知っている人は、今では数えるほどですよ」\n　$other の話では、$place と本島を結ぶ定期船はずいぶん前に廃止されたという。海図には、かつての航路が青い線で残されている。\n\n",
+                2 => "　目印は窓辺の小さな旗だった。白い壁に光が反射する。$who の手元で、古い方位磁針の針がゆっくりと北を向いた。$place まではそこから歩いて十分もかからない。\n",
+                _ => "「何か忘れていませんか」\n　呼び止めたのは $other だった。夕日を背にしたその人は、折り畳んだ紙を掲げている。$place で受け取ったはずの、次の島への乗船券だった。\n\n"
+            }
+            c.body.push(passage)
+            count += std.text.grapheme_count(passage)
+            i += 1
+        }
+        studio.set(mut c.outline,"場所",p.entities[n*10].name)
+        p.chapters.push(move c)
+    }
+    p
+}
+
+test "large production corpus preserves a million Japanese characters, settings and map through editing and recovery" {
+    provide {std.sys.Host,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,app.paint.Cairo,app.wire.Unix} {
+        let tmp = std.test.TempDir.with_prefix("spindle-scale")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = store.open(tmp.path())?
+        let p = long_work()?
+        let chars = 0u64
+        for c in p.chapters { chars += std.text.grapheme_count(c.body) }
+        assert chars >= 1000000 && p.entities.len() == 1000 && p.map.nodes.len() == 1000
+        let id = p.id.clone()
+        let begin = std.perf.now_ns()
+        store.save(s,p)?
+        let saved = std.perf.now_ns()
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        opened(mut b,mut l,store.load(s,id)?)
+        let loaded = std.perf.now_ns()
+        let window = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+            input:0,data:0,manager:0,viewport:0,fractional:0,width:1280,height:800}
+        let pixels = app.wire.buffer(window)?
+        defer app.wire.release(pixels)
+        go(mut b,.Manuscript)
+        editor_for(mut b,mut l,99)
+        app.editor.navigate(mut b.doc,.Finish,false)
+        let edit_begin = std.perf.now_ns()
+        for ch in ["船","長","は","無","線","機","を","置","い","た","。"] {
+            app.editor.insert(mut b.doc,ch)
+            edited_chapter(mut b)
+            arrange(mut b,window)
+            let _ = app.paint.workspace(pixels,window,b.work.frame,b,mut l,app.Controls {})?
+        }
+        let edits = std.perf.now_ns()
+        let arrange_time = 0u64
+        for _ in 0..24 {
+            let start = std.perf.now_ns()
+            arrange(mut b,window)
+            arrange_time += std.perf.now_ns()-start
+            let _ = app.paint.workspace(pixels,window,b.work.frame,b,mut l,app.Controls {})?
+        }
+        let redraw = std.perf.now_ns()
+        go(mut b,.Map)
+        arrange(mut b,window)
+        let _ = app.paint.workspace(pixels,window,b.work.frame,b,mut l,app.Controls {})?
+        let map = std.perf.now_ns()
+        store.save(s,b.work.project)?
+        let edited = std.perf.now_ns()
+        let hits = store.search(s,"無線機を置いた")?
+        assert hits.len()==1 && hits[0].target_id=="chapter99"
+        let chunks = studio.semantic.chunks(b.work.project)
+        assert chunks.len() > 1000
+        let searched = std.perf.now_ns()
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:12288,quantization:""})
+        let j = analysis_job(b,"Story State Only",0)?
+        let calls = 0u64
+        let total = 0u64
+        while j.status != "Completed" {
+            let (run,_) = analysis_request(b.work,b.work.project,j)?
+            assert run.record.context.len() <= 6000 && run.start==j.offset
+            total += run.record.context.len()
+            let text = run.record.context
+            let quote = text[..text.floor_char_boundary(std.num.min(text.len(),54u64))].trim()
+            run.record.output = if quote.is_empty() { "[]" } else {
+                "[{\"category\":\"State\",\"name\":\"章\",\"key\":\"現在地\",\"value\":\"島\",\"classification\":\"Explicit\",\"confidence\":92,\"evidence\":${std.json.encode(quote)}}]"
+            }
+            advance_work(mut b.work.project,mut j,run,b.work.settings)?
+            calls += 1
+            assert calls <= 1000
+        }
+        let bytes = 0u64
+        for c in b.work.project.chapters { bytes += c.body.len() }
+        assert total==bytes && calls>=500 && j.cursor==100
+        let profile = studio.style.analyze(b.work.project,"")
+        assert profile.sources.len() == 100
+        let analyzed = std.perf.now_ns()
+        go(mut b,.Analyze)
+        arrange(mut b,window)
+        let _ = app.paint.workspace(pixels,window,b.work.frame,b,mut l,app.Controls {})?
+        let review = std.perf.now_ns()
+        store.draft(s,b.work.project)?
+        let reopened = store.open(tmp.path())?
+        let .Some(draft) = store.recovery(reopened,id)? else { assert false; return }
+        assert draft.chapters[99].body.ends_with("無線機を置いた。") && draft.map.edges.len()==999
+        assert draft.entities.len()==1000 && draft.facts.len()==b.work.project.facts.len() && !draft.facts.is_empty()
+        let recovered = std.perf.now_ns()
+        std.sys.Stdio.eprintln("chars=$chars chapters=100 entities=1000 nodes=1000 chunks=${chunks.len()} requests=$calls")
+        std.sys.Stdio.eprintln("us save=${(saved-begin)/1000} open=${(loaded-saved)/1000} edit_frame=${(edits-edit_begin)/11000} redraw=${(redraw-edits)/24000} arrange=${arrange_time/24000} map=${(map-redraw)/1000} resave=${(edited-map)/1000} search_and_chunks=${(searched-edited)/1000} analyze=${(analyzed-searched)/1000} review=${(review-analyzed)/1000} draft_and_recover=${(recovered-review)/1000}")
+    }
+}
+
+test "large production batch queues one hundred novels, pauses after a checkpoint and exports each completed work" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
+        let tmp = std.test.TempDir.with_prefix("spindle-hundred")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled = true
+        let l = app.layout.Layout {}
+        scope {
+            let files = fork { provide { std.mem.Arena } { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Batch)
+            assert app.model.submit(models,mut b.work.model,.Load {device:0,backend:"fake",path:""})
+            app.model.answer(models,mut engine,"")?
+            let _ = tick(mut b,mut l,models,disk)
+            b.work.batch_fields = studio.batch.defaults(b.work.settings)
+            for (key,value) in [("作品数","100"),("章数","1"),("並行度","4"),("完了後 TXT","On"),("完了後 Markdown","On"),("完了後 EPUB","On")] {
+                studio.set(mut b.work.batch_fields,key,value)
+            }
+            let begin = std.perf.now_ns()
+            action(mut b,mut l,models,disk,Action {id:"batch-start"})?
+            action(mut b,mut l,models,disk,Action {id:"confirm"})?
+            idle_disk(mut b,mut l,disk)?
+            let created = std.perf.now_ns()
+            assert b.work.library.len()==100 && b.work.jobs.len()==100
+            let peak = 0u64
+            let writes = 0u64
+            let paused = false
+            let content = "「灯りが消えたら、合図をしてください」\n　岬までの道は、地図に描かれた細い線よりもずっと急だった。澪が肩に提げた鞄を直すと、手紙の束がかすかな音を立てた。水平線にはまだ夕日の名残がある。\n　振り向いた船長が手を振った。船はやがて岸壁を離れ、島の明かりの中に溶け込んでいった。\n"
+            loop {
+                pump(mut b,mut l,models,disk)?
+                if b.work.workers.is_empty() { break }
+                let count = b.work.working.len()
+                assert count<=4 && count==b.work.workers.len()
+                peak = std.num.max(peak,count)
+                let kind = b.work.workers[0].kind
+                if kind is .Some(k) { app.model.answer(models,mut engine,response(k))? }
+                else {
+                    writes += count
+                    app.model.answer(models,mut engine,content)?
+                }
+                let _ = tick(mut b,mut l,models,disk)
+                if !paused && writes>=8 {
+                    idle_disk(mut b,mut l,disk)?
+                    action(mut b,mut l,models,disk,Action {id:"batch-pause"})?
+                    idle_disk(mut b,mut l,disk)?
+                    let saved = store.recover_jobs(store.open(root)?)?
+                    assert saved.len()==100 && saved[0].status=="Completed" && saved[99].status=="Paused"
+                    b.work.jobs = move saved
+                    action(mut b,mut l,models,disk,Action {id:"batch-resume"})?
+                    paused = true
+                }
+            }
+            let done = std.perf.now_ns()
+            assert writes==100 && paused && peak==4
+            assert b.work.library.len()==100 && b.work.working.is_empty()
+            for work in b.work.library {
+                for c in work.chapters { assert c.body.is_empty() }
+            }
+            let outputs = 0u64
+            for job in b.work.jobs {
+                assert job.status=="Completed" && batch_percent(job)==100
+                for key in ["TXT","Markdown","EPUB"] {
+                    assert std.sys.Fs.stat(studio.get(job.options,"出力済み $key"))?.len>0
+                    outputs += 1
+                }
+            }
+            assert outputs==300
+            let s = store.open(root)?
+            let first = store.load(s,b.work.jobs[0].project_id)?
+            first.chapters[0].body.push("\n翌朝、手紙が届いた。")
+            store.save(s,first)?
+            assert store.load(s,b.work.jobs[99].project_id)?.chapters[0].body==content
+            std.sys.Stdio.eprintln("works=$writes peak=$peak files=$outputs ms create=${(created-begin)/1000000} produce_and_export=${(done-created)/1000000}")
+        }
+    }
+}

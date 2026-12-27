@@ -251,6 +251,14 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
                 if !ch.body.is_empty() && !ch.body.ends_with("\n") && !other.body.starts_with("\n") { ch.body.push("\n\n") }
                 ch.body.push(other.body)
             }
+            let offset = ch.body.len()-other.body.len()
+            for existing in other.marks {
+                let m = existing.clone()
+                m.start += offset
+                m.end += offset
+                ch.marks.push(move m)
+            }
+            ch.analyzed = false
             outline_merge_fields(mut ch.outline,other.outline)
             outline_merge_fields(mut ch.summary,other.summary)
             outline_merge_fields(mut ch.state,other.state)
@@ -297,6 +305,18 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
                 id:store.new_id()?, title:"${original.title}（後半）", status:original.status.clone(),
                 body:move after, outline:original.outline.clone(), created:now, updated:now
             }
+            let split = before.len()
+            for m in original.marks {
+                if m.start < split && m.end <= split { continue }
+                let tail = m.clone()
+                if m.start < split { tail.id = store.new_id()? }
+                tail.start = std.num.max(m.start,split)-split
+                tail.end = m.end-split
+                next.marks.push(move tail)
+            }
+            b.work.project.chapters[n].marks.retain({ m => m.start < split })
+            for m in mut b.work.project.chapters[n].marks { m.end = std.num.min(m.end,split) }
+            b.work.project.chapters[n].analyzed = false
             b.work.project.chapters[n].body = move before
             b.work.project.chapters[n].updated = now
             try { b.work.project.chapters.insert(n+1,move next)? } catch {

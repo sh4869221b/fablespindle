@@ -109,7 +109,8 @@ priv fn library_preview(mut f: app.ui.Frame, s: AppState, mut side: f64, index: 
 
 priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
     if s.nav.page == .Library {
-        button(mut f,.Center,mut y,"TXT・Markdownを取り込む…","import_text",false)
+        button(mut f,.Center,mut y,"TXT・Markdown・EPUB を取り込む…","import_text",false)
+        button(mut f,.Center,mut y,"Project Package を取り込む…","import_text",false)
         if s.library.is_empty() {
             heading(mut f,.Center,mut y,"物語の始まり")
             paragraph(mut f,.Center,mut y,"新しい作品を作って、アイデアや原稿をここから育てましょう。")
@@ -165,6 +166,16 @@ priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64
     for i in 0..library_meta_keys().len() {
         let key = library_meta_keys()[i]
         entry(mut f,.Center,mut y,key,studio.get(p.meta,key),"library_edit_meta",i)
+    }
+    button(mut f,.Center,mut y,"派生作品を作成…","derive-menu",false)
+    if !p.parent_id.is_empty() {
+        caption(mut f,.Center,mut y,"派生の種類  ·  ${p.relation}")
+        for n in 0..s.library.len() {
+            if s.library[n].id == p.parent_id {
+                row(mut f,.Center,mut y,40.0,card_item(.Menu,"親作品へ  ·  ${s.library[n].title}","","open_project",n))
+            }
+        }
+        for field in p.initial_state { paragraph(mut f,.Center,mut y,"${field.key}　${field.value}") }
     }
     caption(mut f,.Right,mut side,"制作状態")
     let statuses = library_statuses()

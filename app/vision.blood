@@ -1,0 +1,205 @@
+namespace app
+
+const VISION_OPERATION:str = "画像から人物の外見候補"
+
+priv fn vision_arch(info:inference.Capabilities) -> bool {
+    info.architecture == "gemma4" || info.backend == "fake"
+}
+
+priv fn vision_reason(s:AppState) -> str {
+    if app.model.busy(s.model) || !s.running.is_empty() { return "実行中の処理が完了してから画像を解析してください" }
+    if s.generation.review.is_some() { return "前の生成候補を確認してください" }
+    let configured = studio.profiles.assigned(s.settings,"画像")
+    if !configured.is_empty() {
+        if studio.get(s.settings.options,"Image Projector: $configured").is_empty() { return "指定モデルの画像プロジェクターを確認してください" }
+        return ""
+    }
+    let .Some(info) = s.model.loaded else { return "画像入力にはモデルのロードが必要です" }
+    if !vision_arch(info) { return "このモデルの画像入力は未対応です（対応：Gemma 4）" }
+    if !info.vision { return "モデル画面で画像プロジェクターを指定して対応能力を確認してください" }
+    ""
+}
+
+priv fn vision_projector_key(s:AppState) -> str { "Image Projector: ${s.loaded_path}" }
+
+priv fn vision_model_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    heading(mut f,.Center,mut y,"画像入力")
+    let .Some(info) = s.model.loaded else {
+        paragraph(mut f,.Center,mut y,"画像入力用のプロジェクターはロード済みモデルと組み合わせます。")
+        return
+    }
+    if !vision_arch(info) {
+        paragraph(mut f,.Center,mut y,"このモデルの画像入力経路は未対応です（対応：Gemma 4）")
+        return
+    }
+    if info.vision {
+        paragraph(mut f,.Center,mut y,"画像入力対応を確認済み")
+        paragraph(mut f,.Center,mut y,info.projector_path)
+    } else { paragraph(mut f,.Center,mut y,"画像入力対応の確認が必要です。モデルと対応する mmproj GGUF を選んでください。") }
+    if !app.model.busy(s.model) && s.running.is_empty() && s.generation.review.is_none() {
+        button(mut f,.Center,mut y,"画像プロジェクターの指定・確認…","vision-model",true)
+    }
+}
+
+priv fn vision_character_view(mut f:app.ui.Frame,s:AppState,mut side:f64) {
+    heading(mut f,.Right,mut side,"画像から外見を抽出")
+    if s.nav.entity < s.project.entities.len() {
+        for key in studio.vision.keys() {
+            let value = studio.get(s.project.entities[s.nav.entity].fields,key)
+            if !value.is_empty() { paragraph(mut f,.Right,mut side,"$key　$value") }
+        }
+    }
+    let reason = vision_reason(s)
+    if reason.is_empty() {
+        button(mut f,.Right,mut side,"画像ファイルから候補を生成…","vision-image",true)
+        caption(mut f,.Right,mut side,"PNG / JPEG　確認した項目を採用")
+    } else { paragraph(mut f,.Right,mut side,reason) }
+}
+
+priv fn vision_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action) -> bool
+    needs {std.sys.Clock,std.sys.Random,std.sys.Fs} fails {store.Error} {
+    if cmd.id == "vision-model" {
+        let .Some(info) = b.work.model.loaded else { fail store.Error {message:"モデルをロードしてください"} }
+        if !vision_arch(info) { fail store.Error {message:"このモデルは画像入力を使用できません"} }
+        input(mut b,"対応する mmproj GGUF のパス","vision-projector-path",0,studio.get(b.work.settings.options,vision_projector_key(b.work)))
+        return true
+    }
+    if cmd.id == "apply" && b.work.nav.key == "vision-projector-path" {
+        let full = try { std.sys.Fs.resolve(b.field.body.trim())? }
+            catch { std.sys.IoError {..} => fail store.Error {message:"プロジェクターのパスを解決できません"} }
+        if !full.ends_with(".gguf") { fail store.Error {message:"GGUF ファイルを指定してください"} }
+        if !app.model.submit(models,mut b.work.model,.ConfigureVision(full.clone())) {
+            fail store.Error {message:"モデル処理が実行中です"}
+        }
+        dismiss(mut b)
+        notice(mut b.work,"画像入力の確認結果はモデル画面に表示されます",false)
+        return true
+    }
+    if cmd.id == "vision-image" {
+        let reason = vision_reason(b.work)
+        if !reason.is_empty() { fail store.Error {message:reason} }
+        let index = b.work.nav.entity
+        if index >= b.work.project.entities.len() || b.work.project.entities[index].kind != "Character" {
+            fail store.Error {message:"対象の人物を選択してください"}
+        }
+        input(mut b,"人物の PNG / JPEG ファイルのパス","vision-image-path",index,"")
+        return true
+    }
+    if cmd.id == "apply" && b.work.nav.key == "vision-image-path" {
+        let reason = vision_reason(b.work)
+        if !reason.is_empty() { fail store.Error {message:reason} }
+        let configured = studio.profiles.assigned(b.work.settings,"画像")
+        let projector = if !configured.is_empty() { studio.get(b.work.settings.options,"Image Projector: $configured") }
+            else if b.work.model.loaded is .Some(info) { info.projector_path.clone() }
+            else { fail store.Error {message:"画像モデルをロードしてください"} }
+        let index = b.work.nav.index
+        if index >= b.work.project.entities.len() || b.work.project.entities[index].kind != "Character" {
+            fail store.Error {message:"対象の人物が削除されています"}
+        }
+        let path = try { std.sys.Fs.resolve(b.field.body.trim())? }
+            catch { std.sys.IoError {..} => fail store.Error {message:"画像ファイルのパスを解決できません"} }
+        let job = new_job(b.work,"Vision",VISION_OPERATION)?
+        job.stage = "画像解析"
+        job.target = b.work.project.entities[index].id.clone()
+        job.source = path.clone()
+        studio.set(mut job.options,"画像プロジェクター",projector)
+        dismiss(mut b)
+        dispatch_run(mut b.work,models,disk,job)?
+        return true
+    }
+    false
+}
+
+priv fn prepare_vision(s:AppState,j:studio.Job) -> (Run,inference.Options)
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let .Some(info) = s.model.loaded else {fail store.Error {message:"モデルをロードしてください"}}
+    if !vision_arch(info) { fail store.Error {message:"このモデルの画像入力は利用できません"} }
+    let index = entity_index(s.project,j.target)
+    if index >= s.project.entities.len() || s.project.entities[index].kind != "Character" {
+        fail store.Error {message:"対象の人物が削除されています"}
+    }
+    let projector = studio.get(j.options,"画像プロジェクター")
+    if projector.is_empty() || j.source.is_empty() {fail store.Error {message:"画像とプロジェクターを指定してください"}}
+    let opts = inference.Options {context:std.num.min(info.context,8192u32),max_tokens:1024,temperature:0.0,
+        grammar:studio.vision.grammar(),image_path:j.source.clone(),projector_path:projector.clone()}
+    tune_job(j,info.context,mut opts)?
+    let prompt = studio.vision.instruction()
+    prompt.push(studio.profiles.instructions(s.settings,j))
+    let extra = studio.get(j.options,"追加指示")
+    if !extra.is_empty() { prompt.push("\n$extra") }
+    let record = studio.Generation {
+        id:store.new_id()?,project_id:s.project.id.clone(),job_id:j.id.clone(),
+        operation:VISION_OPERATION,model:info.model_name.clone(),quantization:info.quantization.clone(),
+        prompt,context:"画像：${j.source}\n対象人物：${s.project.entities[index].name}",
+        parameters:"backend=${info.backend}  device=${info.device_index}  projector=$projector  max_tokens=${opts.max_tokens}  context=${opts.context}",
+        status:"生成中",seed:opts.seed,created:std.sys.Clock.wall().ns
+    }
+    (Run {record,entity_id:j.target.clone(),source:j.source.clone(),limit:opts.max_tokens},move opts)
+}
+
+priv fn vision_result(mut run:Run,model:app.model.Manager) -> Vec<studio.ai.Candidate> {
+    if model.failure is .Some(error) { run.record.status = error.message.clone(); return [] }
+    if run.record.status != "生成完了" { return [] }
+    let candidate = try { studio.vision.validate(model.output)? } catch {
+        studio.ai.Invalid {message,..} => {run.record.status = message;return []}
+    }
+    [candidate]
+}
+
+priv fn vision_candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64,run:Run) {
+    let index = entity_index(s.project,run.entity_id)
+    if index >= s.project.entities.len() || s.generation.proposals.is_empty() {
+        paragraph(mut f,.Overlay,mut y,"候補または対象人物がありません。")
+        button(mut f,.Overlay,mut y,"閉じる","reject",false)
+        return
+    }
+    let entity = s.project.entities[index]
+    caption(mut f,.Overlay,mut y,"${entity.name}　·　画像解析 Draft")
+    paragraph(mut f,.Overlay,mut y,"採用する項目を選んでください。推定年代と印象は画像に基づく候補です。")
+    let fields = s.generation.proposals[0].fields
+    for i in 0..fields.len() {
+        let field = fields[i]
+        let previous = studio.get(entity.fields,field.key)
+        let value = if previous.is_empty() {field.value.clone()} else {"$previous → ${field.value}"}
+        if !studio.vision.usable(field.value) {
+            caption(mut f,.Overlay,mut y,"${field.key}　${field.value}")
+            continue
+        }
+        let item = card_item(.Item,field.key,value,"vision-select",i)
+        item.selected = s.generation.candidate & (1u64<<i.to_u32()) != 0
+        row(mut f,.Overlay,mut y,64.0,move item)
+    }
+    if s.generation.candidate != 0 { button(mut f,.Overlay,mut y,"選択した外見候補を採用","vision-adopt",true) }
+    button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
+}
+
+priv fn vision_accept(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool
+    needs {std.sys.Clock} fails {store.Error} {
+    if cmd.id != "vision-select" && cmd.id != "vision-adopt" {return false}
+    let .Some(pending) = b.work.generation.review else {return true}
+    let run = pending.clone()
+    if run.record.operation != VISION_OPERATION || run.record.project_id != b.work.project.id ||
+        b.work.generation.proposals.is_empty() {return true}
+    let index = entity_index(b.work.project,run.entity_id)
+    if index >= b.work.project.entities.len() || b.work.project.entities[index].kind != "Character" {
+        fail store.Error {message:"対象の人物が削除されています"}
+    }
+    let fields = b.work.generation.proposals[0].fields.clone()
+    if cmd.id == "vision-select" {
+        if cmd.index < fields.len() && studio.vision.usable(fields[cmd.index].value) {
+            b.work.generation.candidate = b.work.generation.candidate ^ (1u64<<cmd.index.to_u32())
+        }
+        return true
+    }
+    let names = Vec.new<str>()
+    for i in 0..fields.len() {
+        if b.work.generation.candidate & (1u64<<i.to_u32()) == 0 || !studio.vision.usable(fields[i].value) {continue}
+        studio.set(mut b.work.project.entities[index].fields,fields[i].key,fields[i].value)
+        names.push(fields[i].key.clone())
+    }
+    if names.is_empty() {fail store.Error {message:"採用する項目を選択してください"}}
+    b.work.project.entities[index].updated = std.sys.Clock.wall().ns
+    modified(mut b.work)
+    review_close(mut b,disk,"採用：${std.text.join(names,"、")}")
+    true
+}

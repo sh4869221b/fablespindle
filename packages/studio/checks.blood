@@ -1,0 +1,187 @@
+namespace studio.checks
+
+// Reuse a decision only for the same problem at the same cited passage.
+// The original model, confidence and source describe what the user judged.
+pub fn collect(mut saved:Vec<studio.chronology.Issue>,fresh:[studio.chronology.Issue]) {
+    let previous = saved.len()
+    for item in fresh {
+        let match_index = for i in 0..previous {
+            let old = saved[i]
+            if old.previous && old.chapter_id==item.chapter_id && old.start==item.start && old.end==item.end &&
+                old.type==item.type && old.severity==item.severity && old.entity_id==item.entity_id &&
+                old.evidence==item.evidence && old.other_fact_index==item.other_fact_index &&
+                old.description==item.description && old.suggested_fix==item.suggested_fix {
+                break i
+            }
+        } else { previous }
+        if match_index==previous { saved.push(item.clone()) }
+        else { saved[match_index].previous=false }
+    }
+}
+
+pub fn active_count(p:studio.Project) -> u64 {
+    let count = 0u64
+    for item in p.findings { if !item.previous {count+=1} }
+    count
+}
+
+pub fn current(p:studio.Project,finding:studio.chronology.Issue) -> bool {
+    let n = studio.chronology.chapter_index(p,finding.chapter_id)
+    if n >= p.chapters.len() || finding.evidence.is_empty() || finding.start >= finding.end { return false }
+    let body = p.chapters[n].body
+    finding.end <= body.len() && body.is_char_boundary(finding.start) && body.is_char_boundary(finding.end) &&
+        body[finding.start..finding.end] == finding.evidence
+}
+
+fn issue(c:studio.Chapter,start:u64,end:u64,classification:(str,str),message:(str,str)) -> studio.chronology.Issue {
+    let (severity,kind) = classification
+    let (description,fix) = message
+    studio.chronology.Issue {severity:severity.clone(),type:kind.clone(),chapter_id:c.id.clone(),start,end,
+        description:description.clone(),suggested_fix:fix.clone(),evidence:c.body[start..end].clone()}
+}
+
+@derive(Copy)
+struct Delimiter { scalar:u32, start:u64 }
+
+fn utf8_width(scalar:u32) -> u64 {
+    if scalar < 128 {1} else if scalar < 2048 {2} else if scalar < 65536 {3} else {4}
+}
+
+fn opening(ch:u32) -> u32 {
+    match ch { 0x300c => 0x300d, 0x300e => 0x300f, 0xff08 => 0xff09, _ => 0u32 }
+}
+
+fn closing(ch:u32) -> bool {ch == 0x300d || ch == 0x300f || ch == 0xff09}
+
+fn prose_issues(c:studio.Chapter,mut results:Vec<studio.chronology.Issue>) {
+    let body = c.body
+    let delimiters = Vec.new<Delimiter>()
+    let offset = 0u64
+    let sentence = 0u64
+    let previous = ""
+    let previous_comma = false
+    let previous_period = false
+    for ch in body.chars() {
+        let next = offset+utf8_width(ch)
+        let expected = opening(ch)
+        if expected != 0 { delimiters.push(Delimiter {scalar:expected,start:offset}) }
+        else if closing(ch) {
+            if delimiters.is_empty() || delimiters[delimiters.len()-1].scalar != ch {
+                results.push(issue(c,offset,next,("Warning","Grammar"),("対応する始め括弧がありません。",
+                    "引用・括弧の対応と意図した会話範囲を確認してください。")))
+            } else { let _ = delimiters.pop() ?? Delimiter {scalar:0,start:0} }
+        }
+        if (ch == 0x3001 && previous_comma) || (ch == 0x3002 && previous_period) {
+            results.push(issue(c,offset-utf8_width(ch),next,("Warning","Orthography"),("同じ句読点が続いています。",
+                "意図した表現か確認し、不要な場合は句読点を一つにしてください。")))
+        }
+        if ch == 0x3002 || ch == 0xff01 || ch == 0xff1f || ch == 10 {
+            let segment = body[sentence..next]
+            let text = segment.trim()
+            if text.len() >= 24 && text == previous {
+                let at = segment.find(text) ?? 0u64
+                results.push(issue(c,sentence+at,sentence+at+text.len(),("Warning","Repetition"),
+                    ("直前と同じ文が続いています。","意図した反復か確認し、不要であれば整理してください。")))
+            }
+            if !text.is_empty() { previous = text.clone() }
+            sentence = next
+        }
+        offset = next
+        previous_comma = ch == 0x3001
+        previous_period = ch == 0x3002
+    }
+    for delimiter in delimiters {
+        results.push(issue(c,delimiter.start,delimiter.start+3,("Warning","Grammar"),
+            ("章内で閉じられていない括弧があります。","会話の継続や引用の閉じ括弧を確認してください。")))
+    }
+    for (a,b) in [("…","..."),("―","—")] {
+        if !body.contains(a) { continue }
+        let at = body.find(b) ?? body.len()
+        if at < body.len() {
+            results.push(issue(c,at,at+b.len(),("Info","Orthography"),("同じ種類の記号で異なる表記が混在しています。",
+                "作品の表記方針に合わせて統一するか、意図した違いかを確認してください。")))
+        }
+    }
+}
+
+fn known(value:str) -> bool {
+    let clean = value.trim()
+    !clean.is_empty() && clean != "なし" && clean != "不明"
+}
+
+fn stable_key(key:str) -> bool {
+    let keys:Vec<str> = ["年齢","性別","外見","髪","目","種族","出身","経歴","職業","所属","一人称","話し方","能力",
+        "世界のルール","制約","地理","国家","政治","経済","宗教","文化","歴史","技術","魔法","法律","慣習","用語",
+        "地域","外観","内部","種類","目的","思想","組織構造","由来"]
+    keys.contains(key)
+}
+
+// Facts preserve both the passage and the model's interpretation. Compare
+// current accepted settings against observed, still-identifiable passages.
+fn stored_value(p:studio.Project,f:studio.Fact) -> (str,str) {
+    if f.category == "Plot" { return ("Plot",studio.get(p.plot,f.key)) }
+    let n = studio.chronology.chapter_index(p,f.chapter_id)
+    if n < p.chapters.len() {
+        let c = p.chapters[n]
+        if f.category == "Outline" {
+            return ("Outline",if f.key == "タイトル" {c.title.clone()} else {studio.get(c.outline,f.key)})
+        }
+        if f.category == "State" {return ("Story State",studio.get(c.state,f.key))}
+        if f.category == "Summary" {return ("Summary",studio.get(c.summary,f.key))}
+    }
+    if !stable_key(f.key) { return ("","") }
+    let kind = studio.analysis.entity_kind(f.category)
+    if kind.is_empty() {return ("","")}
+    let index = studio.chronology.entity_index(p,f.entity_id)
+    if index >= p.entities.len() {
+        let matches = studio.analysis.entities_named(p,kind,f.name)
+        if matches.len() != 1 {return ("","")}
+        index = matches[0]
+    }
+    let entity = p.entities[index]
+    if entity.kind != kind {return ("","")}
+    ("Story Bible",studio.get(entity.fields,f.key))
+}
+
+fn fact_issues(p:studio.Project,mut results:Vec<studio.chronology.Issue>) {
+    let seen = Set.new<str>()
+    for i in 0..p.facts.len() {
+        let fact = p.facts[i]
+        if !studio.chronology.active(fact) || fact.classification != "Explicit" || fact.confidence < 75 ||
+            fact.evidence.is_empty() || !known(fact.value) {continue}
+        let n = studio.chronology.chapter_index(p,fact.chapter_id)
+        if n >= p.chapters.len() {continue}
+        let c = p.chapters[n]
+        if fact.start >= fact.end || fact.end > c.body.len() || !c.body.is_char_boundary(fact.start) ||
+            !c.body.is_char_boundary(fact.end) || c.body[fact.start..fact.end] != fact.evidence {continue}
+        let (kind,stored) = stored_value(p,fact)
+        if !known(stored) || stored.trim() == fact.value.trim() {continue}
+        let parts:Vec<str> = [kind.clone(),fact.name.clone(),fact.key.clone(),fact.value.clone(),fact.chapter_id.clone(),"${fact.start}"]
+        let identity = std.json.encode(parts)
+        if !seen.insert(identity) {continue}
+        let finding = issue(c,fact.start,fact.end,("Warning",kind),
+            ("${fact.name}・${fact.key}：保存設定「$stored」と本文抽出「${fact.value}」が異なります。",
+            "本文の根拠と設定を照合し、時間経過・言い換え・抽出誤り・設定変更の可能性を確認してください。"))
+        finding.fact_index = i
+        finding.entity_id = fact.entity_id.clone()
+        finding.model = fact.model.clone()
+        finding.source_run = fact.run_id.clone()
+        finding.confidence = fact.confidence
+        results.push(move finding)
+    }
+}
+
+pub fn inspect(p:studio.Project) -> Vec<studio.chronology.Issue> {
+    let results = studio.chronology.issues(p)
+    for finding in mut results {
+        if finding.fact_index < p.facts.len() {
+            let fact = p.facts[finding.fact_index]
+            finding.model = fact.model.clone()
+            finding.source_run = fact.run_id.clone()
+            finding.confidence = fact.confidence
+        }
+    }
+    fact_issues(p,mut results)
+    for c in p.chapters {prose_issues(c,mut results)}
+    results
+}

@@ -1,7 +1,7 @@
 namespace app.model
 
 // Drive the actual command and event queues with deterministic fake output.
-pub fn answer(b:Bus,mut engine:inference.Engine,script:str) needs { inference.Native,std.sys.Fs,std.sys.Stdio } fails { inference.Error } {
+pub fn answer(b:Bus,mut engine:inference.Engine,script:str) needs { inference.Native,std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { inference.Error } {
     let .Ok(request) = b.requests.try_recv() else { assert false; return }
     let cmd = match move request {
         .Generate { prompt,options } => {
@@ -16,6 +16,11 @@ pub fn answer(b:Bus,mut engine:inference.Engine,script:str) needs { inference.Na
             }
             Request.GenerateGroup(move group)
         },
+        .GenerateSemantic(input) => {
+            let request=move input
+            if !script.is_empty() {request.options.fake_text=[script.clone()]}
+            Request.GenerateSemantic(move request)
+        },
         other => move other
     }
     let event = execute(b,mut engine,cmd)?
@@ -24,7 +29,7 @@ pub fn answer(b:Bus,mut engine:inference.Engine,script:str) needs { inference.Na
 
 namespace app
 
-priv fn idle_disk(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus) needs { std.tasks.Tasks } fails { std.tasks.Cancelled } {
+priv fn idle_disk(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus) needs { std.tasks.Tasks,std.sys.Clock } fails { std.tasks.Cancelled } {
     let deadline = std.perf.now_ns()+15_000_000_000
     while b.work.pending != 0 && std.perf.now_ns() < deadline {
         if !replies(mut b,mut l,disk) { std.tasks.sleep(std.time.millis(1))? }
@@ -53,7 +58,7 @@ priv fn response(kind:studio.ai.Kind) -> str {
 }
 
 test "offline novel from idea to a reviewed draft, durable reopen and two exports" {
-    provide { std.sys.Host, std.tasks.PoolTasks, inference.Llama, std.Unsafe, std.mem.Arena, app.mapgfx.Cairo } {
+    provide { std.sys.Host, std.tasks.PoolTasks, inference.Llama, std.Unsafe, std.mem.Arena, app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
         let tmp = std.test.TempDir.with_prefix("fablespindle-novel")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -67,7 +72,7 @@ test "offline novel from idea to a reviewed draft, durable reopen and two export
         b.work.enabled = true
         let l = app.layout.Layout {}
         scope {
-            let files = fork { app.disk.run(disk,root) }
+            let files = fork { provide { std.mem.Arena } { app.disk.run(disk,root) } }
             defer std.tasks.Task.join_ok(move files)
             defer app.disk.shutdown(disk)
             send_disk(mut b.work,disk,.Start)

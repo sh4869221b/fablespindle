@@ -1,0 +1,50 @@
+namespace app
+
+priv fn derivative_menu(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    paragraph(mut f,.Overlay,mut y,"採用したプロットで新しい作品を作成し、元の作品を保持します。別視点版・別の結末・改稿版には本文のコピーも引き継ぎます。")
+    let state = studio.closing_state(s.project)
+    if state.is_empty() {
+        paragraph(mut f,.Overlay,mut y,"続編は章末の物語状態を確認・採用してから作成できます。")
+        button(mut f,.Overlay,mut y,"章ごとの状態を抽出する","derive-state",false)
+    } else {
+        caption(mut f,.Overlay,mut y,"続編に引き継ぐ確定状態")
+        for field in state { paragraph(mut f,.Overlay,mut y,"${field.key}　${field.value}") }
+    }
+    let kinds = studio.derivative_types()
+    for i in 0..kinds.len() {
+        row(mut f,.Overlay,mut y,36.0,card_item(.Button,"${kinds[i]}のプロットを提案","","derive-start",i))
+    }
+}
+
+priv fn derivative_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action) -> bool
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    if cmd.id == "derive-menu" {
+        dialog(mut b,"derivative","派生作品を作成","",0)
+    } else if cmd.id == "derive-state" {
+        dismiss(mut b)
+        b.work.action = Action {id:"analyze",name:"Story State Only"}
+    } else if cmd.id == "derive-start" {
+        let kind = studio.derivative_types()[cmd.index].clone()
+        if kind == "続編" && studio.closing_state(b.work.project).is_empty() {
+            fail store.Error {message:"先に物語状態を確認し、必要な項目を採用してください"}
+        }
+        if !safe_switch(mut b.work) { return true }
+        let j = new_job(b.work,"Derivative","$kind のプロット案")?
+        j.stage = "プロット"
+        j.target = kind
+        dispatch_run(mut b.work,models,disk,j)?
+        dismiss(mut b)
+    } else { return false }
+    true
+}
+
+priv fn derivative_brief(s:AppState,kind:str) -> str {
+    let line = "現在の作品から「$kind」を独立した新作として企画します。元の世界設定を維持し、新作だけのプロットを作ります。"
+    if kind == "続編" {
+        line.push("以下は前作の確定した最終状態です。結末の後の出来事から始めてください。")
+        for f in studio.closing_state(s.project) { line.push("\n${f.key}　${f.value}") }
+    } else if kind == "前日譚" { line.push("本編の冒頭より前に起きた事件を描き、後の情報を先取りしないでください。") }
+    else if kind == "別の結末" { line.push("冒頭から転換点までは保持し、以前の結末とは異なる解決を描いてください。") }
+    else if kind == "別視点版" { line.push("同じ事件を別の登場人物の視点で組み立ててください。") }
+    line
+}

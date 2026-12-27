@@ -1,0 +1,223 @@
+namespace studio.chronology
+
+pub struct Person {
+    pub name:str
+    pub entity:u64 = std.u64.MAX
+}
+
+pub struct Relation {
+    pub left:u64
+    pub right:u64
+    pub kind:str
+    pub status:str
+    pub classification:str = ""
+    pub confidence:u32 = 0
+    pub fact_index:u64 = std.u64.MAX
+}
+
+pub struct RelationGraph {
+    pub people:Vec<Person> = []
+    pub edges:Vec<Relation> = []
+}
+
+pub fn directional_relation(kind:str) -> bool {
+    kind == "信頼" || kind == "警戒" || kind == "疑念"
+}
+
+priv fn named_character(p:studio.Project,id:str,name:str) -> u64 {
+    let index = entity_index(p,id)
+    if index < p.entities.len() && p.entities[index].kind == "Character" { return index }
+    let named = studio.analysis.entities_named(p,"Character",name)
+    if named.len() == 1 { return named[0] }
+    std.u64.MAX
+}
+
+priv fn graph_person(mut g:RelationGraph,p:studio.Project,entity:u64,name:str) -> u64 {
+    // Preserve distinct confirmed identities when names coincide. Unknown
+    // participants stay candidates and never create a Story Bible entry.
+    for i in 0..g.people.len() {
+        let known = g.people[i]
+        if entity != std.u64.MAX && known.entity == entity { return i }
+        if entity == std.u64.MAX && known.entity == std.u64.MAX && known.name == name { return i }
+    }
+    let title = if entity < p.entities.len() { p.entities[entity].name.clone() } else { name.clone() }
+    g.people.push(Person {entity,name:title})
+    g.people.len()-1
+}
+
+priv fn pair_id(left:u64,right:u64) -> str {
+    "${std.num.min(left,right)}:${std.num.max(left,right)}"
+}
+
+priv fn appears_by(p:studio.Project,e:studio.Entity,cutoff:u64) -> bool {
+    let first = studio.get(e.fields,"初登場章")
+    if !first.is_empty() {
+        let index = chapter_index(p,first)
+        if index < p.chapters.len() { return index <= cutoff }
+    }
+    let references = studio.get(e.fields,"登場章")
+    if references.is_empty() { return true }
+    let valid = false
+    for reference in references.split("、") {
+        let index = chapter_index(p,reference.trim())
+        if index < p.chapters.len() {
+            valid = true
+            if index <= cutoff { return true }
+        }
+    }
+    !valid
+}
+
+pub fn relationship_changes(p:studio.Project,cutoff:u64) -> Vec<u64> {
+    let ordered = Vec.new<u64>()
+    for i in 0..p.facts.len() {
+        let f = p.facts[i]
+        if f.category != "Relationship" || !active(f) { continue }
+        let chapter = chapter_index(p,f.chapter_id)
+        if chapter < p.chapters.len() && chapter <= cutoff { ordered.push(i) }
+    }
+    ordered.sort_by(|a:u64,b:u64| -> std.Ordering {
+        let first = p.facts[a]
+        let second = p.facts[b]
+        let ca = chapter_index(p,first.chapter_id)
+        let cb = chapter_index(p,second.chapter_id)
+        if ca != cb { return ca.cmp(cb) }
+        if first.start != second.start { return first.start.cmp(second.start) }
+        a.cmp(b)
+    })
+    ordered
+}
+
+// Associate an observation with a dated or ordered event in the chapter.
+// If a chapter contains multiple events, a verified preceding occurrence
+// is needed to locate the observation. Unplaced observations keep text order.
+pub fn relationship_event(p:studio.Project,f:studio.Fact) -> u64 {
+    let chapter = chapter_index(p,f.chapter_id)
+    let count = 0u64
+    let only = std.u64.MAX
+    let best = std.u64.MAX
+    let offset = 0u64
+    let ambiguous = false
+    for i in 0..p.entities.len() {
+        let event = p.entities[i]
+        if event.kind != "Event" { continue }
+        let (at,position) = text_position(p,event)
+        if at != chapter { continue }
+        count += 1
+        only = i
+        if position != std.u64.MAX && position <= f.start && (best == std.u64.MAX || position > offset) {
+            offset = position
+            best = i
+            ambiguous = false
+        } else if best != std.u64.MAX && position == offset { ambiguous = true }
+    }
+    if count == 1 { only } else if ambiguous { std.u64.MAX } else { best }
+}
+
+pub fn relationship_story_changes(p:studio.Project,cutoff:u64) -> Vec<u64> {
+    let by_text = relationship_changes(p,cutoff)
+    let ranks = Map.new<u64,u64>()
+    let sorted_events = events(p,"Story","","")
+    for i in 0..sorted_events.len() {
+        let e = p.entities[sorted_events[i]]
+        if (std.num.parse_u64(studio.get(e.fields,"順序")) ?? std.u64.MAX) != std.u64.MAX ||
+            event_time(e).family != 0 { ranks.insert(sorted_events[i],i) }
+    }
+    let positions = Map.new<u64,u64>()
+    let narrative = Map.new<u64,u64>()
+    for i in 0..by_text.len() {
+        let at = by_text[i]
+        let rank = ranks.lookup(relationship_event(p,p.facts[at])) ?? std.u64.MAX
+        positions.insert(at,rank)
+        narrative.insert(at,i)
+    }
+    by_text.sort_by(|a:u64,b:u64| -> std.Ordering {
+        let pa = positions.lookup(a) ?? std.u64.MAX
+        let pb = positions.lookup(b) ?? std.u64.MAX
+        if pa != pb { return pa.cmp(pb) }
+        (narrative.lookup(a) ?? 0u64).cmp(narrative.lookup(b) ?? 0u64)
+    })
+    by_text
+}
+
+pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> RelationGraph {
+    let graph = RelationGraph {}
+    let sourced = Set.new<str>()
+    for f in p.facts {
+        // Global Story Bible links from a later accepted fact must not be
+        // exposed in the graph for an earlier chapter.
+        if f.category != "Relationship" || f.decision != "採用" { continue }
+        let from = named_character(p,f.entity_id,f.name)
+        let to = named_character(p,f.relation_target_id,f.value)
+        if from < p.entities.len() && to < p.entities.len() { let _ = sourced.insert(pair_id(from,to)) }
+    }
+    for i in 0..p.entities.len() {
+        let e = p.entities[i]
+        if e.kind != "Character" || !appears_by(p,e,cutoff) { continue }
+        let _ = graph_person(mut graph,p,i,e.name)
+    }
+    for i in 0..p.entities.len() {
+        let e = p.entities[i]
+        if e.kind != "Character" || !appears_by(p,e,cutoff) { continue }
+        for link in e.links {
+            let target = entity_index(p,link.target)
+            if target >= p.entities.len() || target == i || p.entities[target].kind != "Character" ||
+                sourced.contains(pair_id(i,target)) || !appears_by(p,p.entities[target],cutoff) { continue }
+            if target < i && !directional_relation(link.kind) {
+                // Reciprocal links are normally stored at both endpoints.
+                // Retain legacy one-sided links if the reciprocal is missing.
+                let reciprocal = if link.kind == "上司" { "部下" } else if link.kind == "部下" { "上司" } else { link.kind.clone() }
+                let exists = for other in p.entities[target].links {
+                    if other.target == e.id && other.kind == reciprocal { break true }
+                } else { false }
+                if exists { continue }
+            }
+            let a = graph_person(mut graph,p,i,e.name)
+            let b = graph_person(mut graph,p,target,p.entities[target].name)
+            graph.edges.push(Relation {left:a,right:b,kind:link.kind.clone(),status:"設定",classification:"確定"})
+        }
+    }
+    let accepted = Map.new<str,u64>()
+    let proposals = Map.new<str,u64>()
+    let history = if story { relationship_story_changes(p,cutoff) } else { relationship_changes(p,cutoff) }
+    let ordered = Map.new<u64,u64>()
+    for n in 0..history.len() {
+        let i = history[n]
+        ordered.insert(i,n)
+        let f = p.facts[i]
+        let a = graph_person(mut graph,p,named_character(p,f.entity_id,f.name),f.name)
+        let b = graph_person(mut graph,p,named_character(p,f.relation_target_id,f.value),f.value)
+        if a == b { continue }
+        let id = "$a:$b"
+        let confirmed = f.decision == "採用"
+        let edge = Relation {left:a,right:b,kind:f.key.clone(),
+            status:if confirmed { "採用" } else { "未確認" },classification:f.classification.clone(),
+            confidence:f.confidence,fact_index:i}
+        if confirmed {
+            let previous = accepted.lookup(id) ?? graph.edges.len()
+            if previous < graph.edges.len() { graph.edges[previous] = edge }
+            else { accepted.insert(id,graph.edges.len()); graph.edges.push(move edge) }
+        } else {
+            let previous = proposals.lookup(id) ?? graph.edges.len()
+            if previous < graph.edges.len() { graph.edges[previous] = edge }
+            else { proposals.insert(id,graph.edges.len()); graph.edges.push(move edge) }
+        }
+    }
+    // Keep the latest unconfirmed candidate visible only when it follows
+    // the accepted observation for the same pair.
+    let edges = std.mem.replace(mut graph.edges,[])
+    for edge in edges {
+        let include = if edge.status != "未確認" { true }
+        else {
+            let found = accepted.lookup("${edge.left}:${edge.right}") ?? std.u64.MAX
+            if found >= edges.len() { true }
+            else {
+                let confirmed = ordered.lookup(edges[found].fact_index) ?? 0u64
+                let proposal = ordered.lookup(edge.fact_index) ?? 0u64
+                proposal > confirmed
+            }
+        }
+        if include { graph.edges.push(edge.clone()) }
+    }
+    graph
+}

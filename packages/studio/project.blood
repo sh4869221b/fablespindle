@@ -30,11 +30,23 @@ pub struct Entity {
 }
 
 @derive(std.Json)
+pub struct Mark {
+    pub id:str
+    pub kind:str
+    pub text:str
+    pub start:u64
+    pub end:u64
+    pub color:u32 = 0
+}
+
+@derive(std.Json)
 pub struct Chapter {
     pub id: str
     pub title: str
     pub status: str = "Not Started"
     pub body: str = ""
+    pub marks: Vec<Mark> = []
+    pub analyzed: bool = false
     pub outline: Vec<Field> = []
     pub summary: Vec<Field> = []
     pub state: Vec<Field> = []
@@ -48,6 +60,12 @@ pub struct Project {
     pub title: str
     pub status: str = "Idea"
     pub favorite: bool = false
+    pub parent_id: str = ""
+    pub relation: str = ""
+    pub initial_state: Vec<Field> = []
+    pub style_profiles:Vec<studio.style.Profile> = []
+    pub style_selected:str = ""
+    pub style_draft:Option<studio.style.Profile> = .None
     pub created: i64 = 0
     pub updated: i64 = 0
     pub opened: i64 = 0
@@ -59,4 +77,7 @@ pub struct Project {
     pub current: u64 = 0
     pub map: MindMap = MindMap {}
     pub facts: Vec<Fact> = []
+    pub findings: Vec<studio.chronology.Issue> = []
+    pub foreshadowing: Vec<studio.chronology.Thread> = []
+    pub chronology_reviews: Vec<studio.chronology.ReviewDecision> = []
 }

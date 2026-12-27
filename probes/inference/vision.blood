@@ -1,0 +1,253 @@
+namespace inference
+
+// libmtmd C ABI from the same llama.cpp b13368 release as libllama.
+@repr(C)
+struct VisionParams {
+    use_gpu:bool
+    device:u64
+    print_timings:bool
+    threads:i32
+    image_marker:u64
+    media_marker:u64
+    flash_attention:i32
+    warmup:bool
+    image_min_tokens:i32
+    image_max_tokens:i32
+    eval_callback:u64
+    eval_data:u64
+    batch_max_tokens:i32
+    progress_callback:u64
+    progress_data:u64
+}
+
+@repr(C) @derive(Copy)
+struct VideoOptions {
+    fps_target:f32
+    ffmpeg_directory:u64
+    timestamp_interval:i64
+    no_soundtrack:bool
+    decoder:u64
+    no_pixel_aspect:bool
+}
+
+@repr(C) @derive(Copy)
+struct MediaOptions { video:VideoOptions, audio_resample_sinc:bool }
+
+@repr(C) @derive(Copy)
+struct MediaInfo {
+    kind:i32 = 0
+    width:u32 = 0
+    height:u32 = 0
+    sample_rate:i32 = 0
+    duration:f32 = 0.0
+    frames:i32 = 0
+}
+
+@repr(C) @derive(Copy)
+struct MediaBitmap { bitmap:u64, video:u64 }
+@repr(C) @derive(Copy)
+struct MediaText {
+    text:u64
+    size:u64
+    special:bool
+    parse:bool
+}
+@repr(transparent) @derive(Copy) struct MediaContext { priv raw:u64 }
+@repr(transparent) @derive(Copy) struct MediaChunks { priv raw:u64 }
+@repr(transparent) @derive(Copy) struct MediaChunk { priv raw:u64 }
+
+// Providing an empty video decoder makes the helper's video fallback fail
+// locally if its built-in still image decoder rejects corrupt input.
+fn still_decoder() -> u64 needs {Native} fails {Error} {
+    let decoder = Llama.alloc(6*8)
+    if decoder == 0 { fail Error {kind:.Memory,message:"画像入力領域を確保できません"} }
+    let ptr = std.ffi.MutPtr.from_raw<u64>(decoder)
+    for i in 0..6 { ptr.write_at(i,0) }
+    decoder
+}
+
+fn still_options(decoder:u64) -> MediaOptions needs {Llama} {
+    let opts = Llama.media_options()
+    opts.video.decoder = decoder
+    opts
+}
+
+// Verify the selected pair through libmtmd itself before presenting it as
+// image-capable. Gemma 4 uses ordinary token positions in the decoder.
+pub fn configure_vision(mut engine:Engine,path:str) needs {Native,std.sys.Fs} fails {Error} {
+    if any_active(engine) { fail Error {kind:.Busy,message:"画像モデルを設定する前に生成を終了してください"} }
+    let .Some(info) = capabilities(engine) else { fail Error {kind:.Model,message:"言語モデルを読み込んでください"} }
+    if info.vision && info.projector_path == path { return }
+    if engine.media is .Some(old) { Llama.vision_free(old) }
+    engine.media = .None
+    info.vision = false
+    info.projector_path = ""
+    engine.info = .Some(info.clone())
+    if info.backend == "fake" {
+        info.vision = true
+        info.projector_path = path.clone()
+        engine.info = .Some(info)
+        return
+    }
+    let .Some(model) = engine.model else { fail Error {kind:.Model,message:"言語モデルを読み込んでください"} }
+    if info.architecture != "gemma4" {
+        fail Error {kind:.Unsupported,message:"この言語モデルの画像入力経路は未検証です（対応：Gemma 4）"}
+    }
+    try {
+        if !path.ends_with(".gguf") { fail Error {kind:.Settings,message:"画像プロジェクターの GGUF を指定してください"} }
+        let header = std.sys.Fs.stat(path)?
+        if header.kind != .File || header.len < 8 { fail Error {kind:.Corrupt,message:"プロジェクターファイルが不正です"} }
+        let .Some(gguf) = Llama.gguf_open(std.ffi.CStr.from_str(path)?,GgufParams {}) else {
+            fail Error {kind:.Model,message:"画像プロジェクターのGGUFを開けません"}
+        }
+        defer Llama.gguf_free(gguf)
+        if gguf_text(gguf,c"general.architecture")? != "clip" {
+            fail Error {kind:.Unsupported,message:"画像プロジェクターの GGUF ではありません"}
+        }
+        if gguf_text(gguf,c"clip.vision.projector_type")? != "gemma4v" ||
+            (gguf_number(gguf,c"clip.vision.projection_dim")? ?? 0u32) != Llama.model_embedding(model).to_u32() {
+            fail Error {kind:.Unsupported,message:"この画像プロジェクターはロード済みの Gemma 4 に対応していません"}
+        }
+        let data = Llama.gguf_data_offset(gguf)
+        if data > header.len { fail Error {kind:.Corrupt,message:"画像プロジェクターが途中で切れています"} }
+        for i in 0..Llama.gguf_tensor_count(gguf).to_u64() {
+            let offset = Llama.gguf_tensor_offset(gguf,i.to_i64())
+            let size = Llama.gguf_tensor_size(gguf,i.to_i64())
+            if offset > header.len-data || size > header.len-data-offset {
+                fail Error {kind:.Corrupt,message:"画像プロジェクターが途中で切れています"}
+            }
+        }
+        let params = Llama.vision_params()
+        params.threads = 8
+        params.warmup = false
+        params.print_timings = false
+        params.use_gpu = false
+        if engine.gpu_device is .Some(device) {
+            let available = 0u64
+            let total = 0u64
+            Llama.device_memory(device,mut available,mut total)
+            if available < header.len+1024*1024*1024 {
+                fail Error {kind:.Memory,message:"画像プロジェクターを読み込むGPUメモリーが不足しています"}
+            }
+            params.use_gpu = true
+            params.device = device.raw
+        }
+        let .Some(media) = Llama.vision_load(std.ffi.CStr.from_str(path)?,model,move params) else {
+            fail Error {kind:.Model,message:"言語モデルと画像プロジェクターを組み合わせられません"}
+        }
+        if !Llama.vision_supported(media) || Llama.vision_mrope(media) {
+            Llama.vision_free(media)
+            fail Error {kind:.Unsupported,message:"この組み合わせでは検証済みの画像入力を利用できません"}
+        }
+        engine.media = .Some(media)
+        info.vision = true
+        info.projector_path = path.clone()
+        engine.info = .Some(info)
+    } catch {
+        std.sys.IoError {..} => fail Error {kind:.Model,message:"画像プロジェクターを読み込めません"},
+        std.Malformed {..} => fail Error {kind:.Model,message:"画像プロジェクターの情報が不正です"},
+        Error {message,kind} => fail Error {message,kind}
+    }
+}
+
+// Process only PNG and JPEG still images. Other media formats can use
+// external decoders within the upstream helper, which are unnecessary here.
+pub fn prepare_media(mut engine:Engine,mut options:Options) needs {Native,std.sys.Fs} fails {Error} {
+    if options.image_path.is_empty() { return }
+    try {
+        let path = options.image_path.clone()
+        let file = std.sys.Fs.stat(path)?
+        if file.kind != .File || file.len < 8 || file.len > 32*1024*1024 {
+            fail Error {kind:.Settings,message:"32MiBまでの PNG または JPEG ファイルを指定してください"}
+        }
+        let fd = std.sys.Fs.open(path,.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let data = std.sys.Fs.read_exact_at(fd,0,file.len)?
+        let png = data[..8] == [137u8,80u8,78u8,71u8,13u8,10u8,26u8,10u8]
+        let jpeg = data[..3] == [255u8,216u8,255u8]
+        if !png && !jpeg { fail Error {kind:.Unsupported,message:"PNG または JPEG 形式の静止画を指定してください"} }
+        let metadata = MediaInfo {}
+        let decoder = still_decoder()?
+        defer Llama.free(decoder)
+        if Llama.media_metadata(data,data.len(),still_options(decoder),mut metadata) != 0 ||
+            metadata.kind != 1 || metadata.width == 0 || metadata.height == 0 ||
+            metadata.width.to_u64()*metadata.height.to_u64() > 16_777_216 {
+            fail Error {kind:.Corrupt,message:"画像の形式または寸法を読み取れません（最大1677万画素）"}
+        }
+        configure_vision(mut engine,options.projector_path)?
+        options.image_bytes = move data
+    } catch {
+        std.sys.IoError {..} => fail Error {kind:.Settings,message:"画像ファイルを読み込めません"},
+        Error {message,kind} => fail Error {message,kind}
+    }
+}
+
+fn media_prompt(mut session:Session,vision:MediaContext,architecture:str,prompt:str,options:Options,capacity:u32) -> u32
+    needs {Native} fails {Error,std.Malformed} {
+    let decoder = still_decoder()?
+    defer Llama.free(decoder)
+    let bitmap = Llama.media_bitmap(vision,options.image_bytes,options.image_bytes.len(),false,still_options(decoder))
+    if bitmap.bitmap == 0 { fail Error {kind:.Corrupt,message:"画像をデコードできません"} }
+    defer Llama.bitmap_free(bitmap.bitmap)
+    let marker = Llama.media_marker(vision).to_str()?
+    let body = if architecture == "gemma4" { "<|turn>user\n$marker\n$prompt<turn|>\n<|turn>model\n" }
+        else { "$marker\n$prompt" }
+    let address = Llama.alloc(body.len()+1)
+    if address == 0 { fail Error {kind:.Memory,message:"画像の指示を格納できません"} }
+    defer Llama.free(address)
+    let ptr = std.ffi.MutPtr.from_raw<u8>(address)
+    for i in 0..body.len() { ptr.write_at(i,body.byte(i)) }
+    ptr.write_at(body.len(),0)
+    let raw = MediaText {text:address,size:body.len(),special:true,parse:true}
+    let .Some(chunks) = Llama.chunks_init() else { fail Error {kind:.Memory,message:"画像入力領域を確保できません"} }
+    session.media = .Some(chunks)
+    if Llama.media_tokenize(vision,chunks,[raw],[bitmap.bitmap],1) != 0 {
+        fail Error {kind:.Context,message:"プロンプトを画像トークンへ変換できません"}
+    }
+    let count = Llama.media_tokens(chunks)
+    let pos = Llama.media_positions(chunks)
+    if count == 0 || pos <= 0 || std.num.max(count,pos.to_u64())+options.max_tokens.to_u64() > capacity.to_u64() {
+        fail Error {kind:.Context,message:"画像と指示と出力上限がコンテキストを超えています"}
+    }
+    count.to_u32()
+}
+
+fn media_prefill(mut session:Session,vision:MediaContext,ctx:Context,chunks:MediaChunks) -> bool needs {Llama} fails {Error} {
+    let index = session.media_index
+    let count = Llama.chunks_size(chunks)
+    let .Some(chunk) = Llama.chunks_get(chunks,index) else { fail Error {message:"画像入力のチャンクがありません"} }
+    let next = session.decode_start.to_i32()
+    if Llama.media_eval(vision,ctx,chunk,session.decode_start.to_i32(),0,BATCH.to_i32(),index+1 == count,mut next) != 0 || next < 0 {
+        fail Error {kind:.Generation,message:"画像の埋め込みを処理できません"}
+    }
+    session.decode_start = next.to_u32()
+    session.media_index += 1
+    if session.media_index < count { return false }
+    Llama.chunks_free(chunks)
+    session.media = .None
+    Llama.synchronize(ctx)
+    true
+}
+
+test "libmtmd b13368 C struct layout on Linux x86-64" {
+    assert std.mem.size_of<VisionParams>() == 96
+    assert std.mem.size_of<MediaText>() == 24
+    assert std.mem.size_of<MediaOptions>() == 56
+    assert std.mem.size_of<MediaBitmap>() == 16
+    assert std.mem.size_of<MediaInfo>() == 24
+}
+
+test "image input rejects nonimage and corrupt static files before projector configuration" {
+    provide {Llama,std.Unsafe,std.mem.Arena,std.sys.MemFs,std.sys.Stdio.Capture} {
+        let engine = new()
+        defer close(mut engine)
+        load_model(mut engine,"fake","")?
+        let opts = Options {image_path:"test.png",projector_path:"fake.gguf"}
+        std.sys.Fs.write("test.png",[0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8])?
+        assert (try prepare_media(mut engine,mut opts)).is_err()
+        std.sys.Fs.write("test.png",[137u8,80u8,78u8,71u8,13u8,10u8,26u8,10u8])?
+        assert (try prepare_media(mut engine,mut opts)).is_err()
+        let info = capabilities(engine) ?? fail Error {message:"モデル情報がありません"}
+        assert !info.vision
+    }
+}

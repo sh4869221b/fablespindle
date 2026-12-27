@@ -1,0 +1,41 @@
+namespace store
+
+test "semantic index reserves vectors for a work and replaces changed rows and deletes removed sources" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("spindle-semantic")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=tmp.path().clone()
+        let db=open(root)?
+        let a=studio.Project {id:new_id()?,title:"海"}
+        let b=studio.Project {id:new_id()?,title:"山"}
+        save(db,a)?
+        save(db,b)?
+        let first=SemanticCache {root:root.clone(),project_id:a.id.clone(),model:"local-model"}
+        let second=SemanticCache {root:root.clone(),project_id:b.id.clone(),model:"local-model"}
+        let row=SemanticEntry {key:"chapter",model:first.model.clone(),source_text:"海で魚を取る",vector:[0.5f32,0.25f32,-0.1f32]}
+        let removed=SemanticEntry {key:"character",model:first.model.clone(),source_text:"海の人物",vector:[1.0f32,0.0f32,0.0f32]}
+        semantic_store(first,[row.clone(),removed],[])?
+        let other=row.clone()
+        other.source_text="山で植物を育てる"
+        semantic_store(second,[other],[])?
+        let fresh=semantic_cached(first)?
+        assert fresh.len()==2
+        assert (for item in fresh {
+            if item.key=="chapter" {break item.source_text==row.source_text && item.vector==row.vector}
+        } else {false})
+        let changed=row.clone()
+        changed.source_text="海岸で舟を探す"
+        changed.vector=[0.0f32,0.0f32,1.0f32]
+        semantic_store(first,[changed.clone()],["character"])?
+        let next=semantic_cached(first)?
+        assert next.len()==1 && next[0].source_text==changed.source_text && next[0].vector==changed.vector
+        assert semantic_cached(second)?[0].source_text=="山で植物を育てる"
+        let later=first.clone()
+        later.model="updated-model"
+        semantic_store(later,[changed],[])?
+        assert semantic_cached(first)?[0].model=="updated-model"
+        remove(db,a.id)?
+        assert semantic_cached(first)?.is_empty()
+        assert semantic_cached(second)?.len()==1
+    }
+}

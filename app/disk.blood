@@ -4,6 +4,7 @@ pub enum Request {
     Start,
     Search(str),
     Import(str),
+    AnalyzeStyle {project_id:str,chapter_id:str},
     UpdateJobs { changed:Vec<studio.Job>,removed:Vec<str> },
     BeginJob(studio.Job),
     CreateBatch(studio.batch.Plan),
@@ -12,11 +13,13 @@ pub enum Request {
     Save { project: studio.Project, existing: bool, backup: bool },
     Draft(studio.Project),
     Discard(str),
+    Protect { project:studio.Project, action:app.Action },
     Archive { project: studio.Project, backup: bool },
     ListSnapshots(str),
     Restore(str),
     InspectBackup(str),
     Duplicate(str),
+    Derive {parent:str,relation:str,plot:Vec<studio.Field>,record:studio.Generation},
     Publish(studio.Job),
     BatchExport(studio.Job),
     Remove(str),
@@ -25,6 +28,7 @@ pub enum Request {
 }
 
 pub enum Reply {
+    StyleAnalyzed {project_id:str,draft:studio.style.Profile},
     Found { query:str,hits:Vec<studio.Hit> },
     JobReady { project:studio.Project, job:studio.Job },
     JobSaved { job:studio.Job, project:studio.Project, runs:Vec<studio.Generation> },
@@ -38,6 +42,7 @@ pub enum Reply {
     Recorded,
     Drafted,
     Discarded,
+    Protected(app.Action),
     Archived(str),
     Snapshots(Vec<str>),
     BackupSettings(studio.Settings),
@@ -80,10 +85,14 @@ priv fn open_work(s: store.ProjectStore, move project: studio.Project) -> Reply
 }
 
 priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo } fails { store.Error } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, std.mem.Arena } fails { store.Error } {
     match cmd {
         .Search(query) => .Found { query:query.clone(),hits:store.search(s,query)? },
-        .Import(path) => open_work(s,store.import_text(s,path)?)?,
+        .AnalyzeStyle {project_id,chapter_id} => {
+            let p = store.load(s,project_id)?
+            .StyleAnalyzed {project_id:project_id.clone(),draft:studio.style.analyze(p,chapter_id)}
+        },
+        .Import(path) => open_work(s,store.import_source(s,path)?)?,
         .UpdateJobs { changed,removed } => { store.update_jobs(s,changed,removed)?; .Recorded },
         .CreateBatch(plan) => {
             let id = store.create_batch(s,plan)?
@@ -93,13 +102,46 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             if store.recovery(s,job.project_id)?.is_some() { fail store.Error { message:"未保存の下書きを先に確認してください" } }
             let project = store.load(s,job.project_id)?
             store.update_jobs(s,[job.clone()],[])?
-            .JobReady { project,job:job.clone() }
+            if job.stage == "整合性検査" {
+                let next = job.clone()
+                let findings = studio.checks.inspect(project)
+                for prior in mut project.findings { prior.previous=true }
+                studio.checks.collect(mut project.findings,findings)
+                next.chapters.clear()
+                for c in project.chapters { if !c.body.trim().is_empty() { next.chapters.push(c.id.clone()) } }
+                next.cursor = 0
+                next.offset = 0
+                next.total = next.chapters.len()
+                next.attempts = 0
+                next.status = "Pending"
+                studio.set(mut next.options,"静的検査","${findings.len()}件")
+                if next.target == "Static" || next.chapters.is_empty() {
+                    if next.kind == "Batch" { next.stage = "一括出力" }
+                    else { next.stage = "検査完了"; next.status = "Completed" }
+                    next.cursor = next.total
+                } else {
+                    next.stage = "詳細レビュー"
+                    next.chapter_id = next.chapters[0].clone()
+                }
+                store.checkpoint(s,project,next,[])?
+                .JobSaved { job:move next,project:move project,runs:[] }
+            } else { .JobReady { project,job:job.clone() } }
         },
         .Checkpoint { project,job,runs } => {
-            store.checkpoint(s,project,job,runs)?
-            .JobSaved { job:job.clone(), project:project.clone(), runs:runs.clone() }
+            let updated = project.clone()
+            if job.target == "Reconstruct Project" && job.stage != "本文解析" && !runs.is_empty() &&
+                runs[0].operation == studio.analysis.mode_label("Foreshadowing Details") {
+                updated.style_draft = .Some(studio.style.analyze(updated,""))
+            }
+            store.checkpoint(s,updated,job,runs)?
+            .JobSaved { job:job.clone(), project:move updated, runs:runs.clone() }
         },
         .Start => .Started { jobs:store.recover_jobs(s)?,root:root.clone(), prefs:store.settings(s)?, works:store.list(s)? },
+        .Derive {parent,relation,plot,record} => {
+            let p = store.derive_project(s,parent,relation,plot)?
+            store.record(s,record)?
+            open_work(s,move p)?
+        },
         .Open(id) => open_work(s,store.load(s,id)?)?,
         .Save { project, existing, backup } => {
             if existing { store.draft(s,project)? }
@@ -109,6 +151,10 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         },
         .Draft(p) => { store.draft(s,p)?; .Drafted },
         .Discard(id) => { store.discard_draft(s,id)?; .Discarded },
+        .Protect { project, action } => {
+            let _ = store.snapshot_current(s,project)?
+            .Protected(action.clone())
+        },
         .Archive { project, backup } => {
             store.draft(s,project)?
             store.save(s,project)?
@@ -124,7 +170,8 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
                 let p = store.load(s,job.project_id)?
                 let directory = std.path.join(store.project_dir(s,job.project_id)?,"exports")
                 provide { std.mem.Arena } { app.map_export(p,directory,job.stage)? }
-            } else { store.publish_named(s,job.project_id,job.stage,studio.get(job.options,"接頭辞"))? }
+            } else if job.stage == "package" { store.export_package(s,job.project_id)? }
+            else { store.publish_named(s,job.project_id,job.stage,studio.get(job.options,"接頭辞"))? }
             let done = job.clone()
             done.status = "Completed"
             done.cursor = 1
@@ -153,7 +200,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
 }
 
 // All SQLite and manuscript I/O runs serially here, including the final flush.
-pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo } {
+pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, std.mem.Arena } {
     let .Ok(first) = try b.commands.recv() else { return }
     try {
         std.sys.Fs.make_dir_all(root)?

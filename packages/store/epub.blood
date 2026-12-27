@@ -17,7 +17,81 @@ priv fn epub_pref(p:studio.Project,k:str,fallback:str) -> str {
     if value.trim().is_empty() { fallback.clone() } else { value }
 }
 
-priv fn epub_text_body(body:str) -> str fails {Error} {
+priv struct EpubMaterials {
+    images:Map<str,str> = Map.new<str,str>()
+    manifest:str = ""
+}
+
+priv fn epub_material(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,relative:str) -> str
+    needs {std.sys.Fs} fails {Error} {
+    if materials.images.get_cloned(relative) is .Some(image) { return image }
+    if !relative.starts_with("assets/epub/") || !import_archive_path(relative) {
+        fail Error {message:"EPUB本文の素材パスが不正です"}
+    }
+    let bytes = try {
+        if std.sys.Fs.lstat(directory)?.kind != .Dir { fail Error {message:"EPUB作品フォルダーが不正です"} }
+        let path = directory.clone()
+        let parts = std.text.split(relative,"/")
+        for i in 0..parts.len() {
+            path = std.path.join(path,parts[i])
+            let info = std.sys.Fs.lstat(path)?
+            if i+1 == parts.len() {
+                if info.kind != .File || info.len > 134217728 {
+                    fail Error {message:"EPUB本文の素材ファイルが不正です"}
+                }
+            } else if info.kind != .Dir { fail Error {message:"EPUB本文の素材フォルダーが不正です"} }
+        }
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError {..} => fail Error {message:"EPUB本文の素材を読み込めません: $relative"}
+        e => fail e
+    }
+    let (ext,mime) = if bytes.len()>=8 && std.bytes.eq(bytes[..8],[137u8,80u8,78u8,71u8,13u8,10u8,26u8,10u8]) {
+        ("png","image/png")
+    } else if bytes.len()>=3 && std.bytes.eq(bytes[..3],[255u8,216u8,255u8]) {
+        ("jpg","image/jpeg")
+    } else if bytes.len()>=6 && (std.bytes.eq(bytes[..6],b"GIF87a") || std.bytes.eq(bytes[..6],b"GIF89a")) {
+        ("gif","image/gif")
+    } else { fail Error {message:"EPUB本文の素材には PNG、JPEG または GIF 画像を使用してください: $relative"} }
+    let id = "material${materials.images.len()+1}"
+    let image = "$id.$ext"
+    add_epub_entry(mut zip,"EPUB/$image",bytes)?
+    materials.manifest.push("<item id=\"$id\" href=\"$image\" media-type=\"$mime\"/>")
+    let _ = materials.images.insert(relative.clone(),image.clone())
+    image
+}
+
+priv fn epub_inline(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,line:str) -> str
+    needs {std.sys.Fs} fails {Error} {
+    let result = ""
+    let rest = line.clone()
+    let prefix = "](<"
+    loop {
+        let start = rest.find("![") ?? rest.len()
+        if start == rest.len() { break }
+        result.push(epub_xml(rest[..start].clone())?)
+        let tail = rest[start+2..].clone()
+        let at = tail.find("]") ?? tail.len()
+        if tail[at..].starts_with("](<assets/epub/") {
+            let path = tail[at+prefix.len()..].clone()
+            let end = path.find(">)") ?? path.len()
+            if end < path.len() {
+                let image = epub_material(mut zip,mut materials,directory,path[..end].clone())?
+                let alt = epub_xml(tail[..at].clone())?
+                result.push("<img src=\"$image\" alt=\"$alt\"/>")
+                rest = path[end+2..].clone()
+                continue
+            }
+        }
+        result.push("![")
+        rest = tail
+    }
+    result.push(epub_xml(rest)?)
+    result
+}
+
+priv fn epub_text_body(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,body:str) -> str
+    needs {std.sys.Fs} fails {Error} {
     let result = ""
     // ATX headings are commonly used as section breaks in the chapter Markdown.
     // Keep the text of the manuscript, including literal HTML-looking text.
@@ -30,18 +104,18 @@ priv fn epub_text_body(body:str) -> str fails {Error} {
         let heading = 0u64
         let label = ""
         if !mark.is_empty() && (fence.is_empty() || mark==fence) {
-            fence = if fence.is_empty() { mark } else { "" }
+            fence = if fence.is_empty() { mark.clone() } else { "" }
         } else if fence.is_empty() { let (at,name) = markdown_heading(line); heading = at; label = name }
         if heading > 0 {
             if open { result.push("</p>\n"); open = false }
             let level = std.num.min(6u64,heading+1)
-            result.push("<h$level>${epub_xml(label)?}</h$level>\n")
+            result.push("<h$level>${epub_inline(mut zip,mut materials,directory,label)?}</h$level>\n")
         } else if line.is_empty() && fence.is_empty() {
             if open { result.push("</p>\n"); open = false }
         } else {
             if !open { result.push("<p>"); open = true }
             else { result.push("<br/>") }
-            result.push(epub_xml(line)?)
+            result.push(if fence.is_empty() && mark.is_empty() { epub_inline(mut zip,mut materials,directory,line)? } else { epub_xml(line)? })
         }
     }
     if open { result.push("</p>\n") }
@@ -92,7 +166,7 @@ priv fn epub_meta(title:str,subtitle:str,p:studio.Project, lang:str, now:std.tim
     body
 }
 
-priv fn epub_data(p:studio.Project, now:std.time.Timestamp) -> Vec<u8>
+priv fn epub_data(p:studio.Project, directory:str, now:std.time.Timestamp) -> Vec<u8>
     needs {std.sys.Fs} fails {Error} {
     let title = epub_pref(p,"EPUB タイトル",p.title)
     if title.trim().is_empty() { fail Error { message:"EPUBのタイトルを指定してください" } }
@@ -103,6 +177,7 @@ priv fn epub_data(p:studio.Project, now:std.time.Timestamp) -> Vec<u8>
     let direction = if vertical { "rtl" } else { "ltr" }
 
     let zip = EpubZip {}
+    let materials = EpubMaterials {}
     add_epub_text(mut zip,"mimetype","application/epub+zip")?
     add_epub_text(mut zip,"META-INF/container.xml","<?xml version=\"1.0\" encoding=\"UTF-8\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"EPUB/package.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>")?
     let writing = if vertical { "writing-mode:vertical-rl;-epub-writing-mode:vertical-rl;" } else { "writing-mode:horizontal-tb;-epub-writing-mode:horizontal-tb;" }
@@ -128,7 +203,7 @@ priv fn epub_data(p:studio.Project, now:std.time.Timestamp) -> Vec<u8>
     for i in 0..p.chapters.len() {
         let chapter = p.chapters[i]
         let id = "chapter${i+1}"
-        let content = "<section epub:type=\"chapter\"><h1>${epub_xml(chapter.title)?}</h1>${epub_text_body(chapter.body)?}</section>"
+        let content = "<section epub:type=\"chapter\"><h1>${epub_xml(chapter.title)?}</h1>${epub_text_body(mut zip,mut materials,directory,chapter.body)?}</section>"
         add_epub_text(mut zip,"EPUB/$id.xhtml",epub_page(chapter.title,lang,content)?)?
         manifest.push("<item id=\"$id\" href=\"$id.xhtml\" media-type=\"application/xhtml+xml\"/>")
         spine.push("<itemref idref=\"$id\"/>")
@@ -136,13 +211,15 @@ priv fn epub_data(p:studio.Project, now:std.time.Timestamp) -> Vec<u8>
     }
     let colophon = studio.get(p.meta,"EPUB 奥付")
     if !colophon.is_empty() {
-        add_epub_text(mut zip,"EPUB/colophon.xhtml",epub_page("奥付",lang,"<section epub:type=\"colophon\"><h1>奥付</h1>${epub_text_body(colophon)?}</section>")?)?
+        let body = epub_text_body(mut zip,mut materials,directory,colophon)?
+        add_epub_text(mut zip,"EPUB/colophon.xhtml",epub_page("奥付",lang,"<section epub:type=\"colophon\"><h1>奥付</h1>$body</section>")?)?
         manifest.push("<item id=\"colophon\" href=\"colophon.xhtml\" media-type=\"application/xhtml+xml\"/>")
         spine.push("<itemref idref=\"colophon\"/>")
         navigation.push("<li><a href=\"colophon.xhtml\">奥付</a></li>")
     }
     add_epub_text(mut zip,"EPUB/nav.xhtml",epub_page("目次",lang,"<nav epub:type=\"toc\" id=\"toc\"><h1>目次</h1><ol>$navigation</ol></nav>")?)?
     let metadata = epub_meta(title,subtitle,p,lang,now)?
+    manifest.push(materials.manifest)
     let package = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"work-id\" version=\"3.0\" xml:lang=\"$lang\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">$metadata</metadata><manifest>$manifest</manifest><spine page-progression-direction=\"$direction\">$spine</spine></package>"
     add_epub_text(mut zip,"EPUB/package.opf",package)?
     finish_epub(move zip)?

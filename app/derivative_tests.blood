@@ -1,0 +1,100 @@
+namespace app
+
+test "new sequel and shared world novels preserve the parent, reviewed state and independent cast" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-world")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let s = store.open(root)?
+        let parent = studio.Project {id:store.new_id()?,title:"水の町",status:"Completed",chapters:[
+            studio.Chapter {id:"1",title:"到着",body:"花は駅に着いた。",state:[studio.Field {key:"現在地",value:"駅"}]},
+            studio.Chapter {id:"2",title:"出発",body:"花は船に乗った。",state:[studio.Field {key:"現在地",value:"遠洋船"}]}
+        ],entities:[
+            studio.Entity {id:"hana",name:"花"},
+            studio.Entity {id:"town",kind:"Location",name:"水の町",fields:[studio.Field {key:"歴史",value:"海上の集落"}],
+                links:[studio.Link {target:"hana",kind:"関連人物"}]}
+        ]}
+        store.save(s,parent)?
+        b.work.enabled = true
+        scope {
+            let files = fork { provide { std.mem.Arena } { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            assert app.model.submit(models,mut b.work.model,.Load {device:0,backend:"fake",path:""})
+            app.model.answer(models,mut engine,"")?
+            let _ = tick(mut b,mut l,models,disk)
+            action(mut b,mut l,models,disk,Action {id:"derive-menu"})?
+            action(mut b,mut l,models,disk,Action {id:"derive-start",index:0})?
+            assert b.work.history[0].prompt.contains("遠洋船")
+            app.model.answer(models,mut engine,response(.Plot))?
+            let _ = tick(mut b,mut l,models,disk)
+            assert b.work.project.id == parent.id && b.work.project.plot.is_empty()
+            action(mut b,mut l,models,disk,Action {id:"accept"})?
+            idle_disk(mut b,mut l,disk)?
+            let child = store.load(s,b.work.project.id)?
+            assert child.id != parent.id && child.parent_id == parent.id && child.relation == "続編"
+            assert studio.get(child.initial_state,"現在地") == "遠洋船"
+            assert !child.plot.is_empty() && child.chapters.is_empty()
+            action(mut b,mut l,models,disk,Action {id:"batch-new"})?
+            b.work.batch_fields = studio.batch.defaults(b.work.settings)
+            studio.set(mut b.work.batch_fields,"モード","Shared World")
+            studio.set(mut b.work.batch_fields,"共有元",parent.id)
+            studio.set(mut b.work.batch_fields,"作品数","2")
+            studio.set(mut b.work.batch_fields,"章数","1")
+            studio.set(mut b.work.batch_fields,"完了後 整合性検査","On")
+            action(mut b,mut l,models,disk,Action {id:"batch-start"})?
+            action(mut b,mut l,models,disk,Action {id:"confirm"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.library.len() == 4
+            let step = 0u64
+            loop {
+                pump(mut b,mut l,models,disk)?
+                if b.work.workers.is_empty() { break }
+                assert step < 18
+                let run = b.work.workers[0]
+                let review = run.record.operation.starts_with("詳細レビュー")
+                assert (review || run.record.prompt.contains("海上の集落")) && run.kind != .Some(.Setting)
+                let reply = if run.kind is .Some(kind) { response(kind).replace("白井みなと","配達員$step") }
+                    else if run.record.operation == "詳細レビュー・設定" {
+                        r#"[{"type":"World","severity":"Info","description":"渡航の条件を確認","suggested_fix":"潮位を確認","evidence":"朝の海","confidence":81}]"#
+                    } else if review { "[]" }
+                    else { "朝の海を渡った。$step" }
+                app.model.answer(models,mut engine,reply)?
+                let _ = tick(mut b,mut l,models,disk)
+                step += 1
+            }
+            assert step == 18
+            let members = Vec.new<str>()
+            for j in b.work.jobs {
+                if j.kind == "Batch" { assert j.status == "Completed"; members.push(j.project_id.clone()) }
+            }
+            assert members.len() == 2
+            let one = store.load(s,members[0])?
+            let two = store.load(s,members[1])?
+            assert one.entities[0].links.is_empty() && one.entities[0].name == "水の町"
+            assert one.entities[1].name != two.entities[1].name && one.chapters[0].body != two.chapters[0].body
+            for work in [one.clone(),two.clone()] {
+                assert !work.findings.is_empty()
+                let finding = work.findings[work.findings.len()-1]
+                assert finding.evidence == "朝の海" && finding.chapter_id == work.chapters[0].id
+            }
+            one.entities[0].name = "川の町"
+            store.save(s,one)?
+            assert store.load(s,two.id)?.entities[0].name == "水の町"
+            let unchanged = store.load(s,parent.id)?
+            assert unchanged.plot.is_empty() && unchanged.entities[0].name == "花" && unchanged.chapters[1].body == "花は船に乗った。"
+        }
+    }
+}

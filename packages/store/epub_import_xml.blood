@@ -1,0 +1,108 @@
+namespace store
+
+pub shareable extern service ImportXml {
+    fn parse(@ptr data:[u8],size:i32,url:u64,encoding:u64,options:i32) -> u64 = "xmlReadMemory"
+    fn free_doc(doc:u64) = "xmlFreeDoc"
+    fn walk(doc:u64) -> u64 = "xmlReaderWalker"
+    fn free(reader:u64) = "xmlFreeTextReader"
+    fn next(reader:u64) -> i32 = "xmlTextReaderRead"
+    fn kind(reader:u64) -> i32 = "xmlTextReaderNodeType"
+    fn depth(reader:u64) -> i32 = "xmlTextReaderDepth"
+    fn local(reader:u64) -> Option<std.ffi.CStr> = "xmlTextReaderConstLocalName"
+    fn html_entity(name:std.ffi.CStr) -> u64 = "htmlEntityLookup"
+    fn name(reader:u64) -> Option<std.ffi.CStr> = "xmlTextReaderConstName"
+    fn value(reader:u64) -> Option<std.ffi.CStr> = "xmlTextReaderConstValue"
+    fn first_attr(reader:u64) -> i32 = "xmlTextReaderMoveToFirstAttribute"
+    fn next_attr(reader:u64) -> i32 = "xmlTextReaderMoveToNextAttribute"
+    fn parent(reader:u64) -> i32 = "xmlTextReaderMoveToElement"
+}
+
+priv struct EpubNode {
+    name:str
+    attrs:Vec<studio.Field> = []
+    children:Vec<u64> = []
+    value:str = ""
+}
+
+priv fn xml_text(value:Option<std.ffi.CStr>) -> str fails {std.Malformed} {
+    if value is .Some(c) { c.to_str()? } else { "" }
+}
+
+priv fn epub_parse(bytes:[u8],path:str) -> Vec<EpubNode> needs {ImportXml,std.Unsafe} fails {Error} {
+    if bytes.is_empty() || bytes.len()>16777216 { fail Error {message:"EPUBのXMLファイルサイズが不正です: $path"} }
+    try {
+        // Disable network access. Do not request external DTD loading,
+        // entity substitution or validation.
+        let doc = ImportXml.parse(bytes,bytes.len().to_i32(),0,0,2144)
+        if doc == 0 { fail Error {message:"EPUB内のXMLを読み込めません: $path"} }
+        defer ImportXml.free_doc(doc)
+        let reader = ImportXml.walk(doc)
+        if reader == 0 { fail Error {message:"EPUB内のXMLを解釈できません: $path"} }
+        defer ImportXml.free(reader)
+        let nodes:Vec<EpubNode> = [EpubNode {name:""}]
+        let parents:Vec<u64> = [0]
+        loop {
+            let read = ImportXml.next(reader)
+            if read == 0 { break }
+            if read < 0 { fail Error {message:"EPUB内のXMLが不正です: $path"} }
+            let kind = ImportXml.kind(reader)
+            if kind != 1 && kind != 3 && kind != 4 && kind != 13 && kind != 14 && kind != 5 { continue }
+            let depth = ImportXml.depth(reader)
+            if depth < 0 || depth > 200 || depth.to_u64()+1 > parents.len() || nodes.len()>500000 {
+                fail Error {message:"EPUB内のXML構造が大きすぎます: $path"}
+            }
+            let level = depth.to_u64()
+            while parents.len() > level+1 { let _ = parents.pop()? }
+            let index = nodes.len()
+            let node = EpubNode {name:""}
+            if kind == 1 {
+                node.name = xml_text(ImportXml.local(reader))?
+                let attr = ImportXml.first_attr(reader)
+                if attr == 1 {
+                    loop {
+                        node.attrs.push(studio.Field {key:xml_text(ImportXml.name(reader))?,value:xml_text(ImportXml.value(reader))?})
+                        if ImportXml.next_attr(reader) != 1 { break }
+                    }
+                    let _ = ImportXml.parent(reader)
+                }
+                nodes[parents[level]].children.push(index)
+                nodes.push(move node)
+                parents.push(index)
+            } else {
+                if kind == 5 {
+                    // EPUB2 commonly uses named XHTML entities declared by
+                    // its external DTD. Resolve only the standard HTML
+                    // character table, without loading any DTD or entity.
+                    let .Some(name) = ImportXml.local(reader) else {
+                        fail Error {message:"EPUBに未展開のXML実体があります: $path"}
+                    }
+                    let entity = ImportXml.html_entity(name)
+                    if entity == 0 { fail Error {message:"EPUBに未展開のXML実体があります: $path"} }
+                    // The first field of libxml2's htmlEntityDesc is the
+                    // unsigned Unicode code point.
+                    node.value = std.text.from_scalar(std.ffi.Ptr.from_raw<u32>(entity).read())
+                } else { node.value = xml_text(ImportXml.value(reader))? }
+                nodes[parents[level]].children.push(index)
+                nodes.push(move node)
+            }
+        }
+        nodes
+    } catch {
+        Error {message} => fail Error {message},
+        std.Malformed {..} => fail Error {message:"EPUB内のXMLに不正な文字があります: $path"},
+        std.NotFound {..} => fail Error {message:"EPUB内のXML階層が不正です: $path"}
+    }
+}
+
+priv fn epub_attr(node:EpubNode,k:str) -> str { studio.get(node.attrs,k) }
+
+priv fn epub_child(nodes:[EpubNode],parent:u64,name:str) -> Option<u64> {
+    for i in nodes[parent].children { if nodes[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn epub_node_text(nodes:[EpubNode],index:u64) -> str {
+    let out = nodes[index].value.clone()
+    for i in nodes[index].children { out.push(epub_node_text(nodes,i)) }
+    out
+}

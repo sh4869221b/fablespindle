@@ -1,0 +1,222 @@
+namespace app
+
+@derive(std.Json)
+priv struct ReconstructionObservation {
+    category:str, name:str, key:str, value:str, evidence:str,
+    classification:str = "Explicit", confidence:u32 = 90
+}
+
+priv fn reconstructed_fixture(mode:str,chapter:u64,source:str) -> str {
+    let facts = Vec.new<ReconstructionObservation>()
+    if mode == "Character Only" {
+        if source.contains("澪") {
+            facts.push(ReconstructionObservation {category:"Character",name:"澪",key:"名前",value:"澪",evidence:"澪"})
+        }
+        if source.contains("葵") {
+            facts.push(ReconstructionObservation {category:"Character",name:"葵",key:"名前",value:"葵",evidence:"葵"})
+        }
+        for age in ["20歳","21歳"] {
+            if source.contains(age) {
+                facts.push(ReconstructionObservation {category:"Character",name:"澪",key:"年齢",value:age.clone(),evidence:age.clone()})
+            }
+        }
+    } else if mode == "Timeline Details" {
+        let date = "第${chapter+1}日"
+        if source.contains(date) {
+            facts.push(ReconstructionObservation {category:"Event",name:"観測${chapter+1}",key:"日時",value:date.clone(),evidence:date})
+        }
+    } else if mode == "Relationship Changes" {
+        let relation = if chapter == 0 { "警戒" } else { "信頼" }
+        let quote = "澪は葵を$relation"
+        if source.contains(quote) {
+            facts.push(ReconstructionObservation {category:"Relationship",name:"澪",key:relation,value:"葵",evidence:quote})
+        }
+    } else if mode == "Foreshadowing Details" {
+        if source.contains("銀の鍵を見つけた") {
+            facts.push(ReconstructionObservation {category:"Foreshadowing",name:"銀の鍵",key:"新規伏線",
+                value:"海辺で拾った銀の鍵",evidence:"銀の鍵を見つけた"})
+        }
+        if source.contains("銀の鍵で灯台の扉を開けた") {
+            facts.push(ReconstructionObservation {category:"Foreshadowing",name:"銀の鍵",key:"回収済み伏線",
+                value:"灯台の扉の鍵だった",evidence:"銀の鍵で灯台の扉を開けた"})
+        }
+    } else if mode == "Chapter Summary" && source.contains("手帳を開いた") {
+        facts.push(ReconstructionObservation {category:"Summary",name:"章",key:"要約",value:"測量の旅を進める",
+            evidence:"手帳を開いた"})
+    }
+    std.json.encode(facts)
+}
+
+priv fn synthetic_long_novel() -> str {
+    let manuscript = "# 海岸線の手帳\n"
+    let places = ["港","岬","干潟","倉庫","石橋","防波堤","入江","草原","砂浜","灯台"]
+    for chapter in 0u64..100u64 {
+        manuscript.push("\n## 第${chapter+1}章　海岸の調査\n第${chapter+1}日、澪と葵は新しい地点に到着した。")
+        if chapter == 0 { manuscript.push("澪は葵を警戒していた。砂浜で銀の鍵を見つけた。") }
+        else { manuscript.push("澪は葵を信頼していた。") }
+        if chapter == 49 { manuscript.push("澪は20歳の測量士だ。") }
+        if chapter == 99 { manuscript.push("銀の鍵で灯台の扉を開けた。") }
+        for place in places {
+            manuscript.push("\n澪は$place で手帳を開いた。風が紙の上を滑り、前日の観測値を照らし合わせる。葵は荷物から計測器を取り出した。「次の地点へ進もう」と澪は言った。二人は道の先を見つめた。\n")
+        }
+    }
+    manuscript
+}
+
+priv fn reconstruct_steps(mut b:Book,mut job:studio.Job) -> studio.Generation
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let steps = 0u64
+    let latest = studio.Generation {id:"",project_id:"",operation:"",status:""}
+    while job.status != "Completed" {
+        let chapter = outline_find(b.work.project,job.chapter_id)
+        let (run,opts) = analysis_request(b.work,b.work.project,job)?
+        assert !opts.grammar.is_empty() && run.record.context.len() <= 6000
+        assert run.record.context == b.work.project.chapters[chapter].body[run.start..run.end]
+        run.record.output = reconstructed_fixture(run.selected_key,chapter,run.record.context)
+        run.record.status = "生成完了"
+        latest = run.record.clone()
+        let prefs = b.work.settings.clone()
+        analysis_result(mut b.work.project,mut job,run,prefs)?
+        steps += 1
+        assert steps <= job.total*40
+    }
+    latest
+}
+
+test "writing style and advanced reconstruction import review and reanalyze only a changed chapter of a hundred-chapter novel" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let temp = std.test.TempDir.with_prefix("fablespindle-style-reconstruction")?
+        defer std.test.TempDir.close(move temp)?
+        let path = std.path.join(temp.path(),"旅.md")
+        let original = synthetic_long_novel()
+        std.sys.write_text(path,original)?
+        let root = std.path.join(temp.path(),"library")
+        let db = store.open(root)?
+        let p = store.import_text(db,path)?
+        assert p.chapters.len() == 100
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled = true
+        b.work.project = p.clone()
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"scripted",
+            architecture:"fake",quantization:"",context:32768})
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let l = app.layout.Layout {}
+        let initial = analysis_job(b,"Reconstruct Project",0)?
+        let last = reconstruct_steps(mut b,mut initial)?
+        assert initial.cursor == 100 && initial.status == "Completed"
+        assert initial.stage == "全体結果"
+        for chapter in b.work.project.chapters { assert chapter.analyzed }
+        let mio = std.u64.MAX
+        let aoi = std.u64.MAX
+        let age = std.u64.MAX
+        let first_relation = std.u64.MAX
+        let thread = std.u64.MAX
+        for i in 0..b.work.project.facts.len() {
+            let fact = b.work.project.facts[i]
+            if mio == std.u64.MAX && fact.category == "Character" && fact.key == "名前" && fact.value == "澪" { mio = i }
+            if aoi == std.u64.MAX && fact.category == "Character" && fact.key == "名前" && fact.value == "葵" { aoi = i }
+            if age == std.u64.MAX && fact.category == "Character" && fact.key == "年齢" { age = i }
+            if first_relation == std.u64.MAX && fact.category == "Relationship" { first_relation = i }
+            if thread == std.u64.MAX && studio.chronology.thread_candidate(fact) { thread = i }
+        }
+        assert mio < b.work.project.facts.len() && aoi < b.work.project.facts.len() && age < b.work.project.facts.len()
+        assert first_relation < b.work.project.facts.len() && thread < b.work.project.facts.len()
+        let chapter = p.chapters[49].id.clone()
+        assert b.work.project.facts[age].chapter_id == chapter
+        assert b.work.project.facts[age].decision == "未確認"
+        scope {
+            let files = fork { provide {std.mem.Arena} { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            b.work.jobs = [initial.clone()]
+            let saved = b.work.project.clone()
+            send_disk(mut b.work,disk,.Checkpoint {project:move saved,job:initial,runs:[last]})
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.project.style_draft.is_some()
+            let .Some(draft) = b.work.project.style_draft else { assert false; return }
+            assert draft.sources.len() == 100 && draft.metrics.characters > 50000
+            go(mut b,.Analyze)
+            assert style_action(mut b,disk,Action {id:"style-open"})?
+            assert style_action(mut b,disk,Action {id:"style-edit",name:"人称",index:std.u64.MAX})?
+            b.field.body = "一人称"
+            assert style_action(mut b,disk,Action {id:"apply"})?
+            assert style_action(mut b,disk,Action {id:"style-save"})?
+            assert b.work.project.style_profiles.is_empty()
+            assert style_action(mut b,disk,Action {id:"confirm"})?
+            assert b.work.project.style_profiles.len() == 1 && b.work.project.style_selected.is_empty()
+            assert style_action(mut b,disk,Action {id:"style-use"})?
+            assert generation_value(b.work,7) == "一人称"
+            assert studio.style.instruction(b.work.project).contains("平均文長")
+            let writing = new_job(b.work,"Generate","章を生成")?
+            let (planned,_) = prepare_run(b.work,.None,"章を生成",writing)?
+            assert planned.record.prompt.contains("平均文長") && planned.record.prompt.contains("人称は「一人称」")
+            assert style_action(mut b,disk,Action {id:"style-close"})?
+            apply_analysis_fact(mut b.work.project,mio,75,"",false)?
+            apply_analysis_fact(mut b.work.project,aoi,75,"",false)?
+            apply_analysis_fact(mut b.work.project,age,75,"",false)?
+            apply_analysis_fact(mut b.work.project,first_relation,75,"",false)?
+            let thread_fact = b.work.project.facts[thread].clone()
+            let managed = studio.chronology.Thread {id:store.new_id()?,title:"銀の鍵"}
+            assert studio.chronology.attach_thread(mut managed,b.work.project,thread_fact)
+            b.work.project.foreshadowing.push(move managed)
+            let first_person = studio.analysis.entities_named(b.work.project,"Character","澪")
+            let entity = b.work.project.entities[first_person[0]].id.clone()
+            assert studio.get(b.work.project.entities[first_person[0]].fields,"年齢") == "20歳"
+            assert !studio.chronology.relationship_graph(b.work.project,0).edges.is_empty()
+            let before_fact_count = b.work.project.facts.len()
+            editor_for(mut b,mut l,49)
+            b.doc.body = b.doc.body.replace("20歳","21歳")
+            edited_chapter(mut b)
+            let frame = app.ui.Frame {}
+            app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+            let y = 20.0
+            let side = 20.0
+            analysis_view(mut frame,b.work,mut y,mut side)
+            assert (for item in frame.items { if item.action == "analysis-changed" { break true } } else { false })
+            assert (for item in frame.items { if item.action == "style-open" { break true } } else { false })
+            assert (for item in frame.items {
+                if item.action == "page" && item.index == page_index(.Foreshadowing) { break true }
+            } else { false })
+            let changed = analysis_job(b,"Reconstruct Project",4)?
+            assert changed.chapters.len() == 1 && changed.chapters[0] == chapter
+            let updated_run = reconstruct_steps(mut b,mut changed)?
+            for chapter in b.work.project.chapters { assert chapter.analyzed }
+            let second_age = std.u64.MAX
+            for i in before_fact_count..b.work.project.facts.len() {
+                let fact = b.work.project.facts[i]
+                if fact.category == "Character" && fact.key == "年齢" && fact.value == "21歳" { second_age = i }
+            }
+            assert second_age < b.work.project.facts.len()
+            assert studio.chronology.setting_candidates(b.work.project).is_empty()
+            assert studio.analysis.difference(b.work.project,second_age,75,"Review").status == "Conflict"
+            let updated = b.work.project.clone()
+            b.work.jobs.push(changed.clone())
+            send_disk(mut b.work,disk,.Checkpoint {project:move updated,job:changed,runs:[updated_run]})
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.project.style_draft.is_some() && b.work.project.style_profiles.len() == 1
+            assert generation_value(b.work,7) == "一人称"
+            apply_analysis_fact(mut b.work.project,second_age,75,entity,false)?
+            modified(mut b.work)
+            assert style_action(mut b,disk,Action {id:"style-open"})?
+            assert style_action(mut b,disk,Action {id:"style-chapter"})?
+            idle_disk(mut b,mut l,disk)?
+            let .Some(measured) = b.work.project.style_draft else { assert false; return }
+            assert measured.scope == chapter && measured.sources.len() == 1 && !b.work.style.pending
+            save(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+        }
+        let reopened = store.load(db,b.work.project.id)?
+        assert reopened.chapters.len() == 100 && reopened.chapters[49].body.contains("21歳")
+        assert reopened.chapters[0].body == p.chapters[0].body && reopened.chapters[99].body == p.chapters[99].body
+        assert reopened.style_profiles.len() == 1 && reopened.style_draft.is_some() && studio.style.field(reopened,"人称") == "一人称"
+        assert reopened.foreshadowing[0].sources.len() == 1
+        assert reopened.facts[age].value == "20歳" && reopened.facts[age].decision == "採用"
+        assert reopened.facts[age].superseded && !reopened.facts[first_relation].superseded
+        assert studio.chronology.setting_issues(reopened).is_empty()
+        for finding in studio.checks.inspect(reopened) { assert finding.type != "Setting" }
+        let mira = studio.analysis.entities_named(reopened,"Character","澪")
+        assert studio.get(reopened.entities[mira[0]].fields,"年齢") == "21歳"
+        assert std.sys.Fs.read_text(path)? == original
+    }
+}

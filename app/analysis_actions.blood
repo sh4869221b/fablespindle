@@ -8,6 +8,9 @@ pub struct AnalysisState {
     pub checked:Vec<u64> = []
     pub show_setup:bool = false
     pub show_runs:bool = false
+    pub updates_only:bool = false
+    pub show_checks:bool = false
+    pub finding:u64 = std.u64.MAX
 }
 
 priv fn analysis_threshold(s:AppState) -> u32 {
@@ -23,6 +26,7 @@ priv fn analysis_policy(s:AppState) -> str {
 priv fn analysis_visible(s:AppState,index:u64) -> bool {
     if index >= s.project.facts.len() { return false }
     let f = s.project.facts[index]
+    if s.analysis.updates_only && (f.superseded || studio.analysis.entity_kind(f.category).is_empty() || f.decision != "未確認") { return false }
     (s.analysis.category.is_empty() || f.category == s.analysis.category) &&
         (s.analysis.run.is_empty() || f.run_id == s.analysis.run)
 }
@@ -124,6 +128,7 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
                 fail store.Error { message:"関係する2人をStory Bibleで確定してから、人物関係を採用してください" }
             }
             add_link(mut p.entities,target,partners[0],f.key,now)
+            p.facts[index].relation_target_id = p.entities[partners[0]].id.clone()
             register_appearance(mut p,partners[0],f.chapter_id)
         } else {
             if target >= p.entities.len() {
@@ -183,7 +188,7 @@ priv fn analysis_bulk_indices(s:AppState,selected:bool) -> Vec<u64> {
     for d in differences {
         let i = d.fact_index
         let f = s.project.facts[i]
-        if !analysis_visible(s,i) || f.decision != "未確認" || (selected && !s.analysis.checked.contains(i)) { continue }
+        if !analysis_visible(s,i) || f.superseded || f.decision != "未確認" || (selected && !s.analysis.checked.contains(i)) { continue }
         if selected { results.push(i) }
         else if d.status == "New" || d.status == "Match" || d.status == "Updated" {
             if evidence_current(s.project,f) { results.push(i) }
@@ -287,7 +292,14 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         notice(mut b.work,"確認した解析結果を作品に反映しました",false)
         return true
     }
-    if cmd.id == "analysis-toggle-setup" { b.work.analysis.show_setup = !b.work.analysis.show_setup }
+    if cmd.id == "analysis-changed" {
+        b.work.action = Action { id:"analyze",name:"Reconstruct Project",index:4 }
+    } else if cmd.id == "analysis-updates" {
+        b.work.analysis.updates_only = !b.work.analysis.updates_only
+        b.work.analysis.category = ""
+        b.work.analysis.selected = std.u64.MAX
+        b.work.analysis.checked.clear()
+    } else if cmd.id == "analysis-toggle-setup" { b.work.analysis.show_setup = !b.work.analysis.show_setup }
     else if cmd.id == "analysis-toggle-runs" { b.work.analysis.show_runs = !b.work.analysis.show_runs }
     else if cmd.id == "analysis-mode" {
         let modes = studio.analysis.modes()
@@ -312,7 +324,7 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         if !analysis_visible(b.work,cmd.index) { return true }
         b.work.analysis.selected = cmd.index
         if cmd.id == "analysis-check" {
-            if b.work.project.facts[cmd.index].decision != "未確認" { return true }
+            if b.work.project.facts[cmd.index].superseded || b.work.project.facts[cmd.index].decision != "未確認" { return true }
             if b.work.analysis.checked.contains(cmd.index) { b.work.analysis.checked.retain({ i => i != cmd.index }) }
             else { b.work.analysis.checked.push(cmd.index) }
         } else {

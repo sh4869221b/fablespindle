@@ -1,0 +1,49 @@
+namespace app
+
+test "semantic search opens the current saved source and actual injected context is recorded once" {
+    provide {std.sys.Host} {
+    let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+    let l=app.layout.Layout {}
+    let disk=app.disk.bus()
+    defer app.disk.release(move disk)
+    let models=app.model.bus()
+    defer app.model.release(move models)
+    b.work.project=studio.Project {id:"work",title:"港",chapters:[studio.Chapter {id:"c",title:"朝",body:"澪は離島へ渡った。"}],
+        entities:[studio.Entity {id:"e",name:"薬師",fields:[studio.Field {key:"説明",value:"人を治療する"}]}]}
+    let chunks=studio.semantic.chunks(b.work.project)
+    for chunk in chunks {
+        if chunk.kind=="Manuscript" || chunk.kind=="Entity" {
+            b.work.model.semantic_hits.push(studio.semantic.Hit {source:chunk.clone(),similarity:0.92,rank:0.92})
+        }
+    }
+    // The overlay exposes both sources. The action resolves their stable
+    // chapter/entity IDs again before moving the editor or inspector.
+    let frame=app.ui.Frame {}
+    let y=20.0
+    app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:true})
+    semantic_view(mut frame,b.work,mut y)
+    assert (for item in frame.items {
+        if item.area==.Overlay && item.action=="semantic-hit" {break true}
+    } else {false})
+    assert semantic_action(mut b,mut l,models,disk,Action {id:"semantic-hit",index:0})?
+    assert b.work.nav.page==.Characters
+    assert semantic_action(mut b,mut l,models,disk,Action {id:"semantic-hit",index:1})?
+    assert b.work.nav.page==.Manuscript && app.editor.selected(b.doc)=="澪は離島へ渡った。"
+    b.work.model.semantic_hits[1].source.project_id="different-work"
+    assert (try semantic_action(mut b,mut l,models,disk,Action {id:"semantic-hit",index:1})).is_err()
+    b.work.generation.current=.Some(Run {record:studio.Generation {
+        id:"generation",project_id:"work",operation:"単章生成",status:"生成中",created:0,context:"既存文脈"
+    }})
+    b.work.model.semantic_context="\n[意味検索で採用した根拠 - E5 / CPU]\n本文の関連箇所\n"
+    semantic_history_update(mut b.work,disk)
+    semantic_history_update(mut b.work,disk)
+    let .Some(run)=b.work.generation.current else {assert false;return}
+    assert run.record.context=="既存文脈\n[意味検索で採用した根拠 - E5 / CPU]\n本文の関連箇所\n"
+    assert b.work.history.len()==1 && b.work.history[0].context==run.record.context
+    assert b.work.model.semantic_context.is_empty()
+    let old=semantic_context_limit(b.work,8192,1024,"本文を書く")
+    assert old==8192
+    studio.set(mut b.work.settings.options,"Semantic Context","On")
+    assert semantic_context_limit(b.work,8192,1024,"本文を書く")<8192
+    }
+}

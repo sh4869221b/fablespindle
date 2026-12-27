@@ -1,0 +1,15 @@
+namespace app.paint
+
+pub fn relations_draw(cr:u64,r:app.ui.Rect,s:app.AppState,scale:f64) needs {Cairo,app.mapgfx.Cairo,app.mapgfx.Gpu,std.Unsafe,std.mem.Arena} fails {std.Malformed} {
+    let graph = app.relations_graph(s)
+    if graph.people.is_empty() {
+        let colors = app.mapgfx.theme(s.frame.light)
+        box(cr,r.x,r.y,r.w,r.h,colors.background)
+        font_ui(cr,14.0,false)
+        fitted(cr,r.x+16.0,r.y+r.h/2.0,r.w-32.0,"この章までに表示できる人物がいません",colors.muted)?
+        return
+    }
+    let m = app.relations_map(graph,r.w)
+    let camera = app.mapgfx.fit(m,r.w,std.num.max(1.0,r.h-24.0))
+    app.mapgfx.draw(cr,r,m,camera,s.map.renderer,s.frame.light,[],.None,scale)?
+}

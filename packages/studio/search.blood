@@ -6,6 +6,7 @@ pub struct Hit {
     pub project_id: str
     pub kind: str
     pub target_id: str = ""
+    pub mark_id: str = ""
     pub label: str
     pub detail: str
     pub query: str
@@ -24,6 +25,8 @@ pub fn search_range(source:str,query:str) -> Option<(u64,u64)> {
     let direct = source.find(query) ?? source.len()
     if direct < source.len() { return .Some((direct,direct+query.len())) }
     let folded_query = std.text.lower(query)
+    // A kana or kanji search cannot gain a match by folding the whole chapter.
+    if folded_query == std.text.upper(query) { return .None }
     let folded = std.text.lower(source)
     let at = folded.find(folded_query) ?? return .None
     let end = at+folded_query.len()
@@ -83,6 +86,11 @@ pub fn search_metadata(p:Project,query:str) -> Vec<Hit> {
     for chapter in p.chapters {
         match_text(mut hits,p.id,SearchTarget { kind:"Chapter",id:chapter.id.clone(),label:"章タイトル" },chapter.title,query)
         match_fields(mut hits,p.id,SearchTarget { kind:"Outline",id:chapter.id.clone(),label:chapter.title.clone() },chapter.outline,query)
+        for m in chapter.marks {
+            if search_range(m.text,query).is_none() { continue }
+            hits.push(Hit { project_id:p.id.clone(),kind:"Note",label:"ノート・目印 · ${chapter.title}",
+                target_id:chapter.id.clone(),mark_id:m.id.clone(),detail:m.text.clone(),query:query.clone(),start:m.start,end:m.end })
+        }
         let summary = SearchTarget { kind:"Summary",id:chapter.id.clone(),label:chapter.title.clone() }
         match_fields(mut hits,p.id,summary,chapter.summary,query)
         match_fields(mut hits,p.id,summary,chapter.state,query)

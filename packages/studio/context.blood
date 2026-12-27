@@ -309,12 +309,17 @@ pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, 
     }
     let budget = context.to_u64()-required
     let analysis = operation == "章要約" || operation == "物語状態の更新"
-    let writing = operation == "単章生成" || operation == "連続生成" || operation == "続きを執筆" ||
+    let writing = operation.starts_with("推敲・") || operation == "単章生成" || operation == "連続生成" || operation == "続きを執筆" ||
         operation == "選択範囲を書き直す" || operation == "章を書き直す" || operation == "本文の複数案" || operation == "指定章から続ける"
     let entity_edit = operation == "人物を生成" || operation == "設定を生成" || operation == "世界設定を生成" || operation == "場所を生成" || operation == "組織を生成"
     let idea = operation == "アイデアを展開"
     let plot = operation == "プロットを生成"
     let text = ""
+    if !p.initial_state.is_empty() {
+        let initial = section_end(text,budget,15)
+        line(mut text,initial,"[前作の最終状態]",p.relation,48)
+        fields(mut text,initial,p.initial_state,180)
+    }
     let scores = entity_scores(p,chapter,instruction,analysis,operation)
     if analysis && chapter < p.chapters.len() {
         excerpt(mut text,section_end(text,budget,45),p.chapters[chapter],false)
@@ -342,5 +347,55 @@ pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, 
         fields(mut text,plot_limit,p.plot,140)
     }
     summaries(mut text,section_end(text,budget,if analysis || writing { 8 } else { 10 }),p,chapter,instruction,scores)
+    text
+}
+
+// Blend vector similarity with the same reference/name/link ranking used
+// by ordinary generation and with distance from the current chapter.
+pub fn semantic_rank(p:studio.Project,chapter:u64,query:str,hits:[studio.semantic.Hit]) -> Vec<studio.semantic.Hit> {
+    let out=Vec.new<studio.semantic.Hit>()
+    let scores=entity_scores(p,chapter,query,false,"意味検索")
+    for original in hits {
+        if original.source.project_id!=p.id {continue}
+        if original.source.chapter!=std.u64.MAX && original.source.chapter>=chapter {continue}
+        let hit=original.clone()
+        hit.rank=hit.similarity
+        if hit.source.kind=="Entity" {
+            let n=studio.chronology.entity_index(p,hit.source.target_id)
+            if n>=scores.len() {continue}
+            if scores[n]>0 {
+                hit.rank+=std.num.min(0.12,scores[n].to_f64()/1000.0)
+                hit.reason.push("・関連設定")
+            }
+        }
+        if hit.source.chapter!=std.u64.MAX {
+            let distance=chapter-hit.source.chapter
+            hit.rank+=0.08/distance.to_f64()
+            hit.reason.push("・直近性")
+        }
+        out.push(move hit)
+    }
+    studio.semantic.sort(mut out)
+    out
+}
+
+pub fn semantic_context(hits:[studio.semantic.Hit],already_used:str,model:str,budget:u64) -> str {
+    let text=""
+    let header="\n[意味検索で採用した根拠 - $model / CPU]\n"
+    let count=0u64
+    for hit in hits {
+        let c=hit.source
+        if count==6 {break}
+        if hit.similarity<0.5 {continue}
+        if already_used.contains(c.text) || text.contains(c.text) {continue}
+        let heading="${c.label} / ID=${c.target_id} / 位置 ${c.start}-${c.end} / ${hit.reason} / 類似度 ${hit.similarity}\n"
+        let initial=if count==0 {header.len()} else {0u64}
+        if text.len()+initial+heading.len()+c.text.len()+1>budget {continue}
+        if count==0 {text.push(header)}
+        text.push(heading)
+        text.push(c.text)
+        text.push("\n")
+        count+=1
+    }
     text
 }

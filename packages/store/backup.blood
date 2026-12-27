@@ -41,8 +41,22 @@ priv fn copy_assets(source: str, destination: str) needs { std.sys.Fs } fails { 
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(destination))?
 }
 
+priv fn material_relative(source:str,path:str) -> str {
+    if package_material(path) { return path.clone() }
+    let prefix = "$source/"
+    if path.starts_with(prefix) {
+        let relative = path[prefix.len()..].clone()
+        if package_material(relative) { return relative }
+    }
+    ""
+}
+
 priv fn materialize_archive(s: ProjectStore, p: studio.Project, source: str, destination: str) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     let meta = Backup { version: 1, project: p.clone(), settings: settings(s)?, history: history(s, p.id)? }
+    for key in ["EPUB 表紙","EPUB 口絵"] {
+        let relative = material_relative(source,studio.get(meta.project.meta,key))
+        if !relative.is_empty() { studio.set(mut meta.project.meta,key,relative) }
+    }
     try {
         std.sys.Fs.create_dir(destination)?
         std.sys.Fs.create_dir(std.path.join(destination, "manuscript"))?
@@ -61,9 +75,8 @@ priv fn materialize_archive(s: ProjectStore, p: studio.Project, source: str, des
     }
 }
 
-priv fn archive(s: ProjectStore, id: str, folder: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
-    let p = load(s, id)?
-    let source = project_dir(s, id)?
+priv fn archive(s: ProjectStore, p: studio.Project, folder: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    let source = project_dir(s, p.id)?
     let base = std.path.join(source, folder)
     let name = new_id()?
     let destination = std.path.join(base, name)
@@ -83,11 +96,16 @@ priv fn archive(s: ProjectStore, id: str, folder: str) -> str needs { std.sys.Fs
 }
 
 pub fn snapshot(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
-    archive(s, id, "snapshots")?
+    snapshot_current(s,load(s,id)?)?
+}
+
+// Keep unsaved edits in the snapshot without publishing them as a normal save.
+pub fn snapshot_current(s:ProjectStore,p:studio.Project) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    archive(s, p, "snapshots")?
 }
 
 pub fn backup(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
-    archive(s, id, "exports")?
+    archive(s, load(s,id)?, "exports")?
 }
 
 pub fn snapshots(s: ProjectStore, id: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
@@ -166,6 +184,25 @@ priv fn import_copy(s: ProjectStore, p: studio.Project, runs: [studio.Generation
         std.sys.Fs.create_dir(directory)?
         for kind in ["assets", "images"] {
             copy_assets(std.path.join(source, kind), std.path.join(directory, kind))?
+        }
+        for key in ["EPUB 表紙","EPUB 口絵"] {
+            let image = studio.get(project.meta,key)
+            let relative = material_relative(source,image)
+            if relative.is_empty() && !p.id.is_empty() && std.path.is_abs(image) {
+                // Older backups stored absolute paths to the original
+                // project's own assets. Rebase them when their copy exists.
+                let part = "/${p.id}/"
+                let at = image.find(part) ?? image.len()
+                if at < image.len() {
+                    let name = image[at+part.len()..].clone()
+                    if package_material(name) && std.sys.Fs.exists(std.path.join(directory,name))? { relative = name }
+                }
+            }
+            if !relative.is_empty() {
+                let material = std.path.join(directory,relative)
+                expect_kind(material,.File)?
+                studio.set(mut project.meta,key,material)
+            }
         }
         std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(directory))?
         provide { sql.sqlite.Open(db_path(s), .{}) } {

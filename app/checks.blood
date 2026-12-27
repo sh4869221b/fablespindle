@@ -1,0 +1,246 @@
+namespace app
+
+priv fn review_pass(j:studio.Job) -> u64 {
+    std.num.parse_u64(studio.get(j.options,"レビュー段階")) ?? 0u64
+}
+
+priv fn checks_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inference.Options)
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let .Some(info) = s.model.loaded else {fail store.Error {message:"詳細レビュー用のモデルをロードしてください"}}
+    let n = outline_find(p,j.chapter_id)
+    if n >= p.chapters.len() {fail store.Error {message:"詳細レビュー対象の章がありません"}}
+    let c = p.chapters[n]
+    let pass = review_pass(j)
+    if pass>1 {fail store.Error {message:"レビュー段階が不正です"}}
+    let opts = inference.Options {context:std.num.min(12288u32,info.context),max_tokens:1536,temperature:0.0,
+        seed:j.seed,vram_policy:pref_option(s.settings,"VRAM Policy")}
+    if info.structured {opts.grammar = studio.checks.grammar(pass)}
+    tune_job(j,info.context,mut opts)?
+    let prompt = studio.checks.instruction(pass)
+    prompt.push(studio.profiles.instructions(s.settings,j))
+    prompt.push("\n対象は第${n+1}章です。")
+    let extra = studio.get(j.options,"追加指示")
+    if !extra.is_empty() {prompt.push("\n$extra")}
+    let reserved = prompt.len()+opts.max_tokens.to_u64()+240
+    if opts.context.to_u64() < reserved+300 {fail store.Error {message:"詳細レビューに必要な文脈量が不足しています"}}
+    let budget = opts.context.to_u64()-reserved
+    let references_budget = if pass==0 {std.num.min(budget/4,480u64)} else {std.num.min(3000u64,budget*2/5)}
+    let text_budget = std.num.min(6000u64,budget-references_budget)
+    let start = j.offset
+    if start >= c.body.len() || !c.body.is_char_boundary(start) {
+        fail store.Error {message:"レビュー対象の本文が変更されました"}
+    }
+    let end = c.body.floor_char_boundary(std.num.min(c.body.len(),start+text_budget))
+    // Prefer the final punctuation or paragraph boundary within the last
+    // quarter so a review usually receives complete sentences.
+    if end<c.body.len() {
+        let at = end
+        let floor = start+text_budget*3/4
+        while at>floor {
+            let previous = c.body.floor_char_boundary(at-1)
+            let ch = c.body[previous..at]
+            if ch=="。" || ch=="！" || ch=="？" || ch=="\n" {end=at;break}
+            at=previous
+        }
+    }
+    if end<=start {fail store.Error {message:"詳細レビュー対象の文脈量が不足しています"}}
+    let text = c.body[start..end].clone()
+    let references = studio.checks.references(p,n,text,references_budget,pass)
+    let context = "[照合用の資料]\n$references\n[引用元の対象原稿]\n$text"
+    let operation = if pass==0 {"詳細レビュー・文章"} else {"詳細レビュー・設定"}
+    let record = studio.Generation {id:store.new_id()?,project_id:p.id.clone(),job_id:j.id.clone(),batch_id:j.batch_id.clone(),
+        chapter_id:j.chapter_id.clone(),operation,model:info.model_name.clone(),quantization:info.quantization.clone(),
+        prompt,context,parameters:"${info.backend}  ${opts.context} ctx  ${opts.max_tokens} tokens  範囲 $start〜$end",
+        seed:opts.seed,status:"生成中",created:std.sys.Clock.wall().ns}
+    (Run {record,source:text,start,end,selected_key:"$pass",limit:opts.max_tokens},opts)
+}
+
+priv fn checks_result(mut p:studio.Project,mut j:studio.Job,run:Run) fails {store.Error} {
+    let n = outline_find(p,run.record.chapter_id)
+    if n>=p.chapters.len() {fail store.Error {message:"レビュー対象の章がありません"}}
+    let body = p.chapters[n].body
+    if run.start>=run.end || run.end>body.len() || !body.is_char_boundary(run.start) ||
+        !body.is_char_boundary(run.end) || body[run.start..run.end]!=run.source {
+        fail store.Error {message:"レビュー対象の本文が変更されました"}
+    }
+    let pass = review_pass(j)
+    let findings = try {
+        studio.checks.validate(pass,run.record.output,run.source,run.start,run.record.chapter_id,run.record.id,run.record.model)?
+    } catch {studio.checks.Invalid {message}=>fail store.Error {message}}
+    studio.checks.collect(mut p.findings,findings)
+    if run.end<body.len() {j.offset=run.end;return}
+    j.offset=0
+    if pass==0 {
+        studio.set(mut j.options,"レビュー段階","1")
+        return
+    }
+    studio.set(mut j.options,"レビュー段階","0")
+    j.cursor+=1
+    if j.cursor<j.chapters.len() {j.chapter_id=j.chapters[j.cursor].clone();return}
+    studio.set(mut j.options,"全体結果","詳細レビュー完了：${j.total}章 ・ 指摘候補${studio.checks.active_count(p)}件")
+    if j.kind=="Batch" {j.stage="一括出力";j.status="Pending"}
+    else {j.stage="全体結果";j.status="Completed"}
+}
+
+priv fn checks_selected(s:AppState) -> u64 {
+    if s.analysis.finding<s.project.findings.len() {return s.analysis.finding}
+    for i in 0..s.project.findings.len() {if !s.project.findings[i].previous {return i}}
+    0u64
+}
+
+priv fn checks_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    heading(mut f,.Center,mut y,"整合性・詳細レビュー")
+    button(mut f,.Center,mut y,"本文解析・設定候補へ戻る","checks-close",false)
+    pair(mut f,.Center,mut y,("整合性を検査","checks-start"),("AI詳細レビュー","checks-detailed"))
+    caption(mut f,.Center,mut y,"指摘候補・根拠を保存します。本文と設定は確認してから編集できます。")
+    let errors = 0u64
+    let warnings = 0u64
+    let infos = 0u64
+    for item in s.project.findings {
+        if item.previous {continue}
+        if item.severity=="Error" {errors+=1}
+        else if item.severity=="Warning" {warnings+=1}
+        else {infos+=1}
+    }
+    if s.project.findings.is_empty() {
+        paragraph(mut f,.Center,mut y,"表示する指摘候補がありません。検査の進捗・完了状況は処理状況で確認できます。")
+    } else {
+        let prior = s.project.findings.len()-errors-warnings-infos
+        caption(mut f,.Center,mut y,"今回　Error $errors ・ Warning $warnings ・ Info $infos　以前の指摘 $prior 件")
+    }
+    row(mut f,.Center,mut y,36.0,card_item(.Button,"処理状況・失敗したレビューを見る","","page",page_index(.Jobs)))
+    let selected = checks_selected(s)
+    for i in 0..s.project.findings.len() {
+        let finding = s.project.findings[i]
+        let chapter = outline_find(s.project,finding.chapter_id)
+        let location = if chapter<s.project.chapters.len() {"第${chapter+1}章"} else {"設定"}
+        let when = if finding.previous {"以前の指摘 ・ "} else {""}
+        let item = card_item(.Item,"$when${finding.severity} ・ ${studio.checks.label(finding.type)} ・ $location ・ ${finding.decision}",
+            finding.description,"checks-select",i)
+        item.selected = i==selected
+        row(mut f,.Center,mut y,68.0,move item)
+    }
+    heading(mut f,.Right,mut side,"指摘と根拠")
+    if selected>=s.project.findings.len() {
+        paragraph(mut f,.Right,mut side,"検査結果を選ぶと、問題の種類・原文の位置・修正案が表示されます。")
+        return
+    }
+    let finding = s.project.findings[selected]
+    let chapter = outline_find(s.project,finding.chapter_id)
+    if f.width<900.0 {button(mut f,.Right,mut side,"検査一覧へ","inspector",false)}
+    caption(mut f,.Right,mut side,"${finding.severity} ・ ${studio.checks.label(finding.type)}")
+    paragraph(mut f,.Right,mut side,finding.description)
+    caption(mut f,.Right,mut side,"修正案")
+    paragraph(mut f,.Right,mut side,finding.suggested_fix)
+    if !finding.model.is_empty() {
+        caption(mut f,.Right,mut side,"解析モデル ${finding.model} ・ 確度 ${finding.confidence}%")
+        paragraph(mut f,.Right,mut side,"出所 ${finding.source_run}")
+    } else {caption(mut f,.Right,mut side,"静的検査")}
+    if chapter<s.project.chapters.len() {
+        caption(mut f,.Right,mut side,chapter_heading(chapter,s.project.chapters[chapter].title))
+        if !finding.evidence.is_empty() {
+            caption(mut f,.Right,mut side,"位置 ${finding.start} – ${finding.end} バイト")
+            paragraph(mut f,.Right,mut side,finding.evidence)
+            if !studio.checks.current(s.project,finding) {
+                row(mut f,.Right,mut side,40.0,card_item(.Warning,"元の引用範囲は現行の本文と一致しません","","",0))
+            }
+        }
+        row(mut f,.Right,mut side,36.0,card_item(.Button,
+            if studio.checks.current(s.project,finding) {"原文の該当箇所を開く"} else {"関連する章を開く"},
+            "","checks-jump",selected))
+    }
+    if finding.other_fact_index<s.project.facts.len() {
+        row(mut f,.Right,mut side,36.0,card_item(.Button,"比較元の原文へ","","planning-evidence",finding.other_fact_index))
+    }
+    if studio.chronology.entity_index(s.project,finding.entity_id)<s.project.entities.len() {
+        row(mut f,.Right,mut side,36.0,card_item(.Button,"関連する設定を開く","","checks-entity",selected))
+    }
+    caption(mut f,.Right,mut side,"確認結果　${finding.decision}")
+    pair(mut f,.Right,mut side,("対応済みにする","checks-resolved"),("却下する","checks-reject"))
+    button(mut f,.Right,mut side,"未確認に戻す","checks-unreviewed",false)
+}
+
+priv fn checks_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd:Action) -> bool
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    if !cmd.id.starts_with("checks-") {return false}
+    if !has_project(b.work) {return true}
+    if cmd.id=="checks-open" || cmd.id=="checks-close" {
+        b.work.analysis.show_checks = cmd.id=="checks-open"
+        go(mut b,.Review)
+        return true
+    }
+    if cmd.id=="checks-start" || cmd.id=="checks-detailed" {
+        if b.work.dirty && !b.work.settings.autosave {fail store.Error {message:"先に Ctrl S で原稿を保存してください"}}
+        for pending in b.work.jobs {
+            if pending.project_id==b.work.project.id && pending.kind=="Check" &&
+                (pending.status=="Running" || pending.status=="Pending" || pending.status=="Paused") {
+                fail store.Error {message:"実行中または保留中の検査を停止するか完了してください"}
+            }
+        }
+        let detailed = cmd.id=="checks-detailed"
+        let job = new_job(b.work,"Check",if detailed {"詳細レビュー"} else {"整合性検査"})?
+        job.stage = "整合性検査"
+        job.target = if detailed {"Detailed"} else {"Static"}
+        job.total = 0
+        if detailed {
+            let configured = studio.profiles.assigned(b.work.settings,"レビュー")
+            if configured.is_empty() { configured = studio.get(b.work.settings.options,"Analysis Model") }
+            if !configured.is_empty() {job.model=configured}
+            if job.model.is_empty() {job.model=b.work.settings.default_model.clone()}
+            if b.work.model.loaded.is_none() && job.model.is_empty() {fail store.Error {message:"詳細レビュー用のモデルを選んでください"}}
+            for c in b.work.project.chapters {
+                if !c.body.trim().is_empty() {job.total+=1}
+            }
+            if job.total==0 {fail store.Error {message:"レビューする本文がありません"}}
+        } else {job.model="";job.total=1}
+        if b.work.dirty {save(mut b.work,disk)}
+        b.work.selected_job = job.id.clone()
+        remember_job(mut b.work,disk,job)
+        b.work.analysis.finding = std.u64.MAX
+        b.work.analysis.show_checks = true
+        notice(mut b.work,"検査を登録しました",false)
+        return true
+    }
+    if cmd.id=="checks-select" {
+        if cmd.index<b.work.project.findings.len() {
+            b.work.analysis.finding=cmd.index
+            app.ui.scroll(mut b.work.frame,.Right,-1.0e9)
+            if b.work.frame.width<900.0 {b.work.frame.narrow_right=true}
+        }
+        return true
+    }
+    if cmd.id=="checks-jump" || cmd.id=="checks-entity" {
+        if cmd.index>=b.work.project.findings.len() {return true}
+        let finding = b.work.project.findings[cmd.index].clone()
+        if cmd.id=="checks-entity" {
+            let n = studio.chronology.entity_index(b.work.project,finding.entity_id)
+            if n>=b.work.project.entities.len() {fail store.Error {message:"関連する設定がありません"}}
+            let kind = b.work.project.entities[n].kind
+            go(mut b,match kind {"Character"=>.Characters,"Location"=>.Locations,"Event"=>.Timeline,_=>.Bible})
+            b.work.nav.entity=n
+            return true
+        }
+        let n = outline_find(b.work.project,finding.chapter_id)
+        if n>=b.work.project.chapters.len() {fail store.Error {message:"検査した章が見つかりません"}}
+        let current = studio.checks.current(b.work.project,finding)
+        editor_for(mut b,mut l,n)
+        go(mut b,.Manuscript)
+        if current {
+            app.editor.place(mut b.doc,finding.start,false)
+            app.editor.place(mut b.doc,finding.end,true)
+            l.reveal=true
+        } else if !finding.evidence.is_empty() {
+            notice(mut b.work,"原文の引用範囲が更新されています。必要に応じて再検査してください。",true)
+        }
+        return true
+    }
+    let n = checks_selected(b.work)
+    if n>=b.work.project.findings.len() {return true}
+    if cmd.id=="checks-resolved" || cmd.id=="checks-reject" || cmd.id=="checks-unreviewed" {
+        b.work.project.findings[n].decision =
+            if cmd.id=="checks-resolved" {"対応済み"} else if cmd.id=="checks-reject" {"却下"} else {"未確認"}
+        modified(mut b.work)
+        return true
+    }
+    true
+}

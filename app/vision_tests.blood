@@ -1,0 +1,78 @@
+namespace app
+
+test "image appearance drafts require checked fields and persist only the selected values" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-vision")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let png:Vec<u8> = [137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,4,8,2,0,0,0,38,147,9,41,0,0,0,19,73,68,65,84,120,156,99,188,195,164,195,0,3,76,112,22,94,14,0,53,168,1,18,203,25,238,83,0,0,0,0,73,69,78,68,174,66,96,130]
+        let image = std.path.join(root,"portrait.png")
+        let projector = std.path.join(root,"fake.gguf")
+        std.sys.Fs.write(image,png)?
+        std.sys.Fs.write(projector,[])?
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.enabled = true
+        scope {
+            let files = fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"new"})?
+            app.editor.insert(mut b.field,"画像試験")
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Characters)
+            action(mut b,mut l,models,disk,Action {id:"planning-create",index:0})?
+            app.editor.insert(mut b.field,"澪")
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            assert b.work.project.entities.len() == 1
+            assert !vision_reason(b.work).is_empty()
+            assert (try action(mut b,mut l,models,disk,Action {id:"vision-image"})).is_err()
+            assert app.model.submit(models,mut b.work.model,.Load {device:0,backend:"fake",path:""})
+            app.model.answer(models,mut engine,"")?
+            assert tick(mut b,mut l,models,disk)
+            assert !vision_reason(b.work).is_empty()
+            go(mut b,.Models)
+            action(mut b,mut l,models,disk,Action {id:"vision-model"})?
+            app.editor.insert(mut b.field,projector)
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            assert studio.get(b.work.settings.options,vision_projector_key(b.work)).is_empty()
+            app.model.answer(models,mut engine,"")?
+            assert tick(mut b,mut l,models,disk)
+            assert studio.get(b.work.settings.options,vision_projector_key(b.work)) == projector
+            go(mut b,.Characters)
+            assert vision_reason(b.work).is_empty()
+            action(mut b,mut l,models,disk,Action {id:"vision-image"})?
+            app.editor.insert(mut b.field,image)
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            let raw = r#"{"髪":"黒","目":"青","服装":"赤い上着","体格":"不明","推定年代":"不明","外見的特徴":"短髪","印象":"穏やかそう"}"#
+            app.model.answer(models,mut engine,raw)?
+            assert tick(mut b,mut l,models,disk)
+            assert b.work.nav.dialog == "proposal" && b.work.generation.proposals.len() == 1
+            assert studio.get(b.work.project.entities[0].fields,"髪").is_empty()
+            assert b.work.generation.candidate == 0
+            action(mut b,mut l,models,disk,Action {id:"vision-select",index:2})?
+            action(mut b,mut l,models,disk,Action {id:"vision-select",index:3})?
+            action(mut b,mut l,models,disk,Action {id:"vision-adopt"})?
+            assert studio.get(b.work.project.entities[0].fields,"服装") == "赤い上着"
+            assert studio.get(b.work.project.entities[0].fields,"体格").is_empty()
+            assert studio.get(b.work.project.entities[0].fields,"髪").is_empty()
+            assert b.work.generation.review.is_none()
+            action(mut b,mut l,models,disk,Action {id:"save"})?
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Library)
+            action(mut b,mut l,models,disk,Action {id:"open_project",index:0})?
+            idle_disk(mut b,mut l,disk)?
+            assert studio.get(b.work.project.entities[0].fields,"服装") == "赤い上着"
+            assert studio.get(b.work.project.entities[0].fields,"髪").is_empty()
+        }
+    }
+}

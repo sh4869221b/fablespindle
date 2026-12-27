@@ -1,0 +1,344 @@
+namespace app
+
+priv fn thread_entity_label(p:studio.Project,ids:[str]) -> str {
+    let names = Vec.new<str>()
+    for id in ids {
+        let i = entity_index(p,id)
+        names.push(if i < p.entities.len() { p.entities[i].name.clone() } else { "未登録: $id" })
+    }
+    std.text.join(names,"、")
+}
+
+priv fn thread_entity_refs(p:studio.Project,kind:str,value:str) -> Vec<str> fails {store.Error} {
+    let refs = Vec.new<str>()
+    for part in value.split("、") {
+        let name = part.trim()
+        if name.is_empty() { continue }
+        let i = entity_index(p,name)
+        if i < p.entities.len() && p.entities[i].kind == kind {
+            if !refs.contains(name) { refs.push(name) }
+            continue
+        }
+        let matches = studio.analysis.entities_named(p,kind,name)
+        if matches.len() != 1 { fail store.Error { message:"「$name」の参照先を一意に特定できません。名前またはIDを確認してください" } }
+        let id = p.entities[matches[0]].id.clone()
+        if !refs.contains(id) { refs.push(move id) }
+    }
+    refs
+}
+
+priv fn thread_chapter_refs(p:studio.Project,value:str,single:bool) -> Vec<str> fails {store.Error} {
+    let ids = chapter_refs(p,value)
+    for id in ids {
+        if outline_find(p,id) >= p.chapters.len() { fail store.Error { message:"章「$id」を特定できません。章名またはIDを指定してください" } }
+    }
+    if single && ids.len() > 1 { fail store.Error { message:"章は1件だけ指定してください" } }
+    ids
+}
+
+priv fn thread_chapter_label(p:studio.Project,id:str) -> str {
+    if id.is_empty() { "" } else { chapter_ref_label(p,id) }
+}
+
+priv fn thread_chapter_links(mut f:app.ui.Frame,s:AppState,mut side:f64,id:str) {
+    if id.is_empty() { return }
+    let n = outline_find(s.project,id)
+    if n >= s.project.chapters.len() { return }
+    row(mut f,.Right,mut side,44.0,card_item(.Item,"原稿へ · ${s.project.chapters[n].title}","","planning-chapter-open",n))
+    row(mut f,.Right,mut side,36.0,card_item(.Button,"章要約・物語状態へ","","thread-summary",n))
+}
+
+priv fn thread_details(mut f:app.ui.Frame,s:AppState,mut side:f64,index:u64) {
+    let t = s.project.foreshadowing[index]
+    heading(mut f,.Right,mut side,t.title)
+    entry(mut f,.Right,mut side,"タイトル",t.title,"thread-edit",index)
+    entry(mut f,.Right,mut side,"説明",t.description,"thread-edit",index)
+    caption(mut f,.Right,mut side,"伏線の状態")
+    let states = studio.chronology.thread_statuses()
+    for i in 0..states.len() {
+        let item = card_item(.Button,studio.chronology.thread_status_label(states[i]),"","thread-state",i)
+        item.selected = states[i] == t.status
+        row(mut f,.Right,mut side,36.0,move item)
+    }
+    entry(mut f,.Right,mut side,"導入章",thread_chapter_label(s.project,t.introduced),"thread-edit",index)
+    thread_chapter_links(mut f,s,mut side,t.introduced)
+    entry(mut f,.Right,mut side,"展開章",chapter_ref_label(s.project,std.text.join(t.developments,"、")),"thread-edit",index)
+    for id in t.developments { thread_chapter_links(mut f,s,mut side,id) }
+    let planned = if outline_find(s.project,t.planned_resolution) < s.project.chapters.len() {
+        thread_chapter_label(s.project,t.planned_resolution)
+    } else { t.planned_resolution.clone() }
+    entry(mut f,.Right,mut side,"回収予定",planned,"thread-edit",index)
+    thread_chapter_links(mut f,s,mut side,t.planned_resolution)
+    entry(mut f,.Right,mut side,"実際の回収章",thread_chapter_label(s.project,t.actual_resolution),"thread-edit",index)
+    thread_chapter_links(mut f,s,mut side,t.actual_resolution)
+    entry(mut f,.Right,mut side,"関連人物",thread_entity_label(s.project,t.characters),"thread-edit",index)
+    entry(mut f,.Right,mut side,"関連イベント",thread_entity_label(s.project,t.events),"thread-edit",index)
+    paragraph(mut f,.Right,mut side,"複数の章・人物・イベントは「、」で区切り、登録済みの名前またはIDを入力してください。回収予定には未登録章の計画も記述できます。")
+    for id in t.characters {
+        let i = entity_index(s.project,id)
+        if i < s.project.entities.len() { row(mut f,.Right,mut side,36.0,card_item(.Button,s.project.entities[i].name,"","thread-entity",i)) }
+    }
+    for id in t.events {
+        let i = entity_index(s.project,id)
+        if i < s.project.entities.len() { row(mut f,.Right,mut side,36.0,card_item(.Button,s.project.entities[i].name,"","thread-entity",i)) }
+    }
+    if !t.sources.is_empty() {
+        heading(mut f,.Right,mut side,"伏線の根拠")
+        for src in t.sources {
+            let i = studio.chronology.find_source(s.project,src)
+            if i < s.project.facts.len() {
+                caption(mut f,.Right,mut side,studio.chronology.thread_candidate_label(s.project.facts[i]))
+                chronology_fact(mut f,s,mut side,i)
+            } else { paragraph(mut f,.Right,mut side,"${src.value} · 元の解析履歴が見つかりません") }
+        }
+    }
+    caption(mut f,.Right,mut side,"ID ${t.id}")
+    button(mut f,.Right,mut side,"伏線を削除…","thread-delete",false)
+}
+
+priv fn thread_related_plan(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    heading(mut f,.Center,mut y,"企画・章の伏線")
+    paragraph(mut f,.Center,mut y,studio.get(s.project.plot,"伏線"))
+    row(mut f,.Center,mut y,36.0,card_item(.Button,"プロットへ","","page",page_index(.Plot)))
+    for i in 0..s.project.chapters.len() {
+        let chapter = s.project.chapters[i]
+        let notes = Vec.new<str>()
+        for key in ["新規伏線","伏線の展開","回収済み伏線"] {
+            let value = studio.get(chapter.summary,key)
+            if !value.is_empty() { notes.push("$key: $value") }
+        }
+        for key in ["未回収伏線","回収済み伏線"] {
+            let value = studio.get(chapter.state,key)
+            if !value.is_empty() { notes.push("状態 $key: $value") }
+        }
+        let outline = studio.get(chapter.outline,"伏線")
+        if !outline.is_empty() { notes.push("章構成: $outline") }
+        if notes.is_empty() { continue }
+        caption(mut f,.Center,mut y,chapter.title)
+        paragraph(mut f,.Center,mut y,std.text.join(notes,"\n"))
+        row(mut f,.Center,mut y,36.0,card_item(.Button,"要約・物語状態へ","","thread-summary",i))
+    }
+}
+
+pub fn threads_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    if !has_project(s) { return }
+    pair(mut f,.Center,mut y,("伏線を追加…","thread-create"),("本文から伏線を抽出","thread-extract"))
+    row(mut f,.Center,mut y,36.0,card_item(.Button,
+        if s.chronology.thread_filter.is_empty() { "状態: すべて（切替）" }
+        else { "状態: ${studio.chronology.thread_status_label(s.chronology.thread_filter)}（切替）" },"","thread-filter",0))
+    heading(mut f,.Center,mut y,"登録した伏線")
+    let count = 0u64
+    for i in 0..s.project.foreshadowing.len() {
+        let t = s.project.foreshadowing[i]
+        if !s.chronology.thread_filter.is_empty() && t.status != s.chronology.thread_filter { continue }
+        count += 1
+        let item = card_item(.Item,t.title,
+            "${studio.chronology.thread_status_label(t.status)} / ${thread_chapter_label(s.project,t.introduced)}","thread-select",i)
+        item.selected = s.chronology.thread == i
+        row(mut f,.Center,mut y,56.0,move item)
+    }
+    if count == 0 { caption(mut f,.Center,mut y,"この状態の伏線は登録されていません") }
+    heading(mut f,.Center,mut y,"本文解析からの候補")
+    let visible = 0u64
+    for i in 0..s.project.facts.len() {
+        let fact = s.project.facts[i]
+        if !studio.chronology.thread_candidate(fact) || studio.chronology.thread_adopted(s.project,fact) { continue }
+        let item = card_item(.Item,studio.chronology.thread_title(fact),
+            "${studio.chronology.thread_candidate_label(fact)} · ${fact.classification} ${fact.confidence}%","thread-candidate",i)
+        item.selected = s.chronology.candidate == i
+        row(mut f,.Center,mut y,60.0,move item)
+        visible += 1
+    }
+    if visible == 0 { caption(mut f,.Center,mut y,"取り込める伏線候補はありません") }
+    thread_related_plan(mut f,s,mut y)
+    let candidate = s.chronology.candidate
+    if candidate < s.project.facts.len() && studio.chronology.thread_candidate(s.project.facts[candidate]) &&
+        !studio.chronology.thread_adopted(s.project,s.project.facts[candidate]) {
+        let fact = s.project.facts[candidate]
+        heading(mut f,.Right,mut side,"候補を確認")
+        paragraph(mut f,.Right,mut side,"${studio.chronology.thread_title(fact)}｜${studio.chronology.thread_candidate_label(fact)}")
+        chronology_fact(mut f,s,mut side,candidate)
+        button(mut f,.Right,mut side,"新規の伏線として登録…","thread-adopt-new",true)
+        if s.chronology.thread < s.project.foreshadowing.len() {
+            paragraph(mut f,.Right,mut side,"選択中の伏線: ${s.project.foreshadowing[s.chronology.thread].title}")
+            button(mut f,.Right,mut side,"選択中の伏線に追加…","thread-adopt-existing",false)
+        } else { paragraph(mut f,.Right,mut side,"既存の伏線に追加するには先に登録済みの伏線を選んでください。") }
+        button(mut f,.Right,mut side,"解析候補の採否を確認する","thread-review-fact",false)
+        return
+    }
+    if s.chronology.thread < s.project.foreshadowing.len() {
+        thread_details(mut f,s,mut side,s.chronology.thread)
+    } else {
+        heading(mut f,.Right,mut side,"伏線と回収")
+        paragraph(mut f,.Right,mut side,"伏線を選択して発生章、展開章、回収予定、人物・イベントを関連付けます。")
+    }
+}
+
+priv fn thread_edit_value(t:studio.chronology.Thread,field:str) -> str {
+    match field {
+        "タイトル" => t.title.clone(),
+        "説明" => t.description.clone(),
+        "導入章" => t.introduced.clone(),
+        "展開章" => std.text.join(t.developments,"、"),
+        "回収予定" => t.planned_resolution.clone(),
+        "実際の回収章" => t.actual_resolution.clone(),
+        "関連人物" => std.text.join(t.characters,"、"),
+        "関連イベント" => std.text.join(t.events,"、"),
+        _ => ""
+    }
+}
+
+priv fn apply_thread_field(mut t:studio.chronology.Thread,p:studio.Project,key:str,value:str) fails {store.Error} {
+    match key {
+        "タイトル" => {
+            if value.is_empty() { fail store.Error { message:"伏線のタイトルを入力してください" } }
+            t.title = value.clone()
+        },
+        "説明" => t.description = value.clone(),
+        "導入章" => {
+            let ids = thread_chapter_refs(p,value,true)?
+            t.introduced = if ids.is_empty() { "" } else { ids[0].clone() }
+        },
+        "展開章" => t.developments = thread_chapter_refs(p,value,false)?,
+        "回収予定" => {
+            let ids = chapter_refs(p,value)
+            if ids.len() == 1 && outline_find(p,ids[0]) < p.chapters.len() { t.planned_resolution = ids[0].clone() }
+            else { t.planned_resolution = value.clone() }
+        },
+        "実際の回収章" => {
+            let ids = thread_chapter_refs(p,value,true)?
+            t.actual_resolution = if ids.is_empty() { "" } else { ids[0].clone() }
+        },
+        "関連人物" => t.characters = thread_entity_refs(p,"Character",value)?,
+        "関連イベント" => t.events = thread_entity_refs(p,"Event",value)?,
+        _ => fail store.Error { message:"未対応の伏線フィールドです" }
+    }
+}
+
+priv fn threads_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let applying = cmd.id == "apply" && b.work.nav.key.starts_with("thread-")
+    let confirming = cmd.id == "confirm" && b.work.nav.key.starts_with("thread-")
+    if !applying && !confirming && !cmd.id.starts_with("thread-") { return false }
+    if !has_project(b.work) { return true }
+    let selected = b.work.chronology.thread
+    let valid = selected < b.work.project.foreshadowing.len()
+    let checked = b.work.chronology.candidate
+    if applying {
+        let value = b.field.body.trim()
+        if b.work.nav.key == "thread-create" {
+            if value.is_empty() { fail store.Error { message:"伏線のタイトルを入力してください" } }
+            b.work.project.foreshadowing.push(studio.chronology.Thread {id:store.new_id()?,title:value})
+            b.work.chronology.thread = b.work.project.foreshadowing.len()-1
+            b.work.chronology.candidate = std.u64.MAX
+        } else if b.work.nav.key == "thread-edit" {
+            let n = b.work.nav.index
+            if n >= b.work.project.foreshadowing.len() { return true }
+            let p = b.work.project.clone()
+            let key = b.work.nav.title.clone()
+            apply_thread_field(mut b.work.project.foreshadowing[n],p,key,value)?
+        } else { return false }
+        dismiss(mut b)
+        modified(mut b.work)
+        return true
+    }
+    if confirming {
+        let n = b.work.nav.index
+        let key = b.work.nav.key.clone()
+        if key == "thread-delete" {
+            if n >= b.work.project.foreshadowing.len() { return true }
+            let id = b.work.project.foreshadowing[n].id.clone()
+            b.work.project.foreshadowing.retain({ t => t.id != id })
+            b.work.chronology.thread = std.u64.MAX
+        } else {
+            if n >= b.work.project.facts.len() { return true }
+            let fact = b.work.project.facts[n].clone()
+            let existing = key == "thread-adopt-existing" && valid
+            if !existing && key != "thread-adopt-new" { return true }
+            let thread = if existing { b.work.project.foreshadowing[selected].clone() }
+                else { studio.chronology.Thread {id:store.new_id()?,title:studio.chronology.thread_title(fact)} }
+            if !studio.chronology.attach_thread(mut thread,b.work.project,fact) {
+                fail store.Error { message:"伏線候補を登録できません。解析結果を確認してください" }
+            }
+            if existing { b.work.project.foreshadowing[selected] = move thread }
+            else {
+                b.work.project.foreshadowing.push(move thread)
+                b.work.chronology.thread = b.work.project.foreshadowing.len()-1
+            }
+            b.work.chronology.candidate = std.u64.MAX
+        }
+        dismiss(mut b)
+        modified(mut b.work)
+        return true
+    }
+    match cmd.id {
+        "thread-create" => input(mut b,"伏線のタイトル","thread-create",0,""),
+        "thread-extract" => { b.work.action = Action {id:"analyze",name:"Foreshadowing Details",index:0} },
+        "thread-filter" => {
+            let states = studio.chronology.thread_statuses()
+            let next = ""
+            if b.work.chronology.thread_filter.is_empty() { next = states[0].clone() }
+            else {
+                for i in 0..states.len() {
+                    if b.work.chronology.thread_filter == states[i] && i+1 < states.len() { next = states[i+1].clone(); break }
+                }
+            }
+            b.work.chronology.thread_filter = move next
+        },
+        "thread-select" => {
+            if cmd.index < b.work.project.foreshadowing.len() { b.work.chronology.thread = cmd.index }
+            b.work.chronology.candidate = std.u64.MAX
+            app.ui.scroll(mut b.work.frame,.Right,-1.0e9)
+            if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true; b.work.frame.narrow_left = false }
+        },
+        "thread-candidate" => {
+            if cmd.index < b.work.project.facts.len() { b.work.chronology.candidate = cmd.index }
+            app.ui.scroll(mut b.work.frame,.Right,-1.0e9)
+            if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true; b.work.frame.narrow_left = false }
+        },
+        "thread-edit" => {
+            if cmd.index < b.work.project.foreshadowing.len() {
+                let value = thread_edit_value(b.work.project.foreshadowing[cmd.index],cmd.name)
+                input(mut b,cmd.name,cmd.id,cmd.index,value)
+            }
+        },
+        "thread-state" => {
+            let states = studio.chronology.thread_statuses()
+            if valid && cmd.index < states.len() {
+                b.work.project.foreshadowing[selected].status = states[cmd.index].clone()
+                modified(mut b.work)
+            }
+        },
+        "thread-adopt-new" | "thread-adopt-existing" => {
+            if checked >= b.work.project.facts.len() || (cmd.id == "thread-adopt-existing" && !valid) { return true }
+            let fact = b.work.project.facts[checked]
+            let destination = if cmd.id == "thread-adopt-existing" {
+                "「${b.work.project.foreshadowing[selected].title}」に根拠を追加"
+            } else { "新規伏線を登録" }
+            dialog(mut b,"confirm","伏線候補を確認して登録",cmd.id,checked)
+            b.work.confirm_text = "$destination します。\n${fact.value}\n${fact.classification}・確度 ${fact.confidence}%\n${fact.evidence}"
+        },
+        "thread-review-fact" => chronology_open_fact(mut b,checked),
+        "thread-delete" => {
+            if valid {
+                dialog(mut b,"confirm","伏線の削除","thread-delete",selected)
+                b.work.confirm_text = "「${b.work.project.foreshadowing[selected].title}」を伏線一覧から削除しますか？"
+            }
+        },
+        "thread-summary" => {
+            if cmd.index < b.work.project.chapters.len() {
+                editor_for(mut b,mut l,cmd.index)
+                go(mut b,.Summary)
+            }
+        },
+        "thread-entity" => {
+            if cmd.index < b.work.project.entities.len() {
+                let page = if b.work.project.entities[cmd.index].kind == "Event" { Page.Timeline } else { Page.Characters }
+                go(mut b,page)
+                b.work.nav.entity = cmd.index
+            }
+        },
+        _ => return false
+    }
+    true
+}

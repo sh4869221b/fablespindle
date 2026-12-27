@@ -244,7 +244,7 @@ priv fn item_paint(cr: u64, r: app.ui.Rect, item: app.ui.Item, p: Palette, hover
                 Cairo.restore(cr)
             }
         },
-        .Entry | .Paper | .MapCanvas => {}
+        .Entry | .Paper | .MapCanvas | .RelationsCanvas => {}
     }
 }
 
@@ -286,6 +286,8 @@ priv fn draw_region(cr: u64, f: app.ui.Frame, area: app.ui.Region, book: app.Boo
         } else if item.role == .Paper {
             let cursor = paper(cr,r,book,mut l,ctl,f.light)?
             if !f.modal { point = cursor }
+        } else if item.role == .RelationsCanvas {
+            relations_draw(cr,r,book.work,scale)?
         } else if item.role == .MapCanvas {
             let graph = book.work
             app.mapgfx.draw(cr,r,graph.project.map,app.map_camera(graph,r),graph.map.renderer,f.light,graph.map.selected,app.map_selection_rect(graph,r),scale)?

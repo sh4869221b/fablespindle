@@ -1,0 +1,324 @@
+namespace store
+
+priv struct EpubRef {
+    path:str
+    anchor:str = ""
+}
+
+priv struct EpubItem {
+    id:str
+    path:str
+    kind:str
+    properties:str
+}
+
+priv struct EpubToc {
+    title:str
+    target:EpubRef
+}
+
+priv fn hex_digit(ch:u8) -> Option<u8> {
+    if ch >= 48 && ch <= 57 { return .Some(ch-48) }
+    if ch >= 65 && ch <= 70 { return .Some(ch-55) }
+    if ch >= 97 && ch <= 102 { return .Some(ch-87) }
+    .None
+}
+
+priv fn epub_decode(uri:str) -> str fails {Error} {
+    let bytes = Vec.new<u8>()
+    let i = 0u64
+    while i < uri.len() {
+        let ch = uri.byte(i)
+        if ch == 37 {
+            if i+2 >= uri.len() { fail Error {message:"EPUB内のURIが不正です"} }
+            let .Some(hi) = hex_digit(uri.byte(i+1)) else { fail Error {message:"EPUB内のURIが不正です"} }
+            let .Some(lo) = hex_digit(uri.byte(i+2)) else { fail Error {message:"EPUB内のURIが不正です"} }
+            bytes.push(hi*16+lo)
+            i += 3
+        } else { bytes.push(ch); i += 1 }
+    }
+    try { std.text.from_utf8_slice(bytes)? } catch {
+        std.Malformed {..} => fail Error {message:"EPUB内のURIの文字コードが不正です"}
+    }
+}
+
+// Resolve links inside the archive only. Relative parent components are
+// permitted, since documents in a subdirectory commonly reference the OPF's
+// images and stylesheets. A parent component may never escape the archive.
+priv fn epub_ref(base:str,href:str) -> EpubRef fails {Error} {
+    let division = href.find("#") ?? href.len()
+    let path = epub_decode(href[..division])?
+    let anchor = if division < href.len() { epub_decode(href[division+1..])? } else { "" }
+    if path.starts_with("/") || path.contains("\\") || path.contains(":") || path.contains("?") || anchor.contains("\0") {
+        fail Error {message:"EPUB内の参照先をローカルの項目に解決できません"}
+    }
+    if path.is_empty() { return EpubRef {path:base.clone(),anchor} }
+    let parts = std.text.split(base,"/")
+    let components = Vec.new<str>()
+    if !base.is_empty() { for i in 0..parts.len()-1 { components.push(parts[i].clone()) } }
+    for part in std.text.split(path,"/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if components.is_empty() { fail Error {message:"EPUBの参照先がアーカイブ外を指しています"} }
+            let _ = components.pop() ?? fail Error {message:"EPUBの参照先が不正です"}
+        } else { components.push(part.clone()) }
+    }
+    let resolved = std.text.join(components,"/")
+    if !import_archive_path(resolved) { fail Error {message:"EPUB内の参照パスが不正です"} }
+    EpubRef {path:resolved,anchor}
+}
+
+priv fn epub_file(files:[ImportedFile],path:str) -> u64 fails {Error} {
+    for i in 0..files.len() { if files[i].path == path { return i } }
+    fail Error {message:"EPUB内の参照ファイルが見つかりません: $path"}
+}
+
+priv fn epub_document(files:[ImportedFile],path:str) -> Vec<EpubNode> needs {ImportXml,std.Unsafe} fails {Error} {
+    epub_parse(files[epub_file(files,path)?].bytes,path)?
+}
+
+priv fn epub_root(nodes:[EpubNode],name:str) -> u64 fails {Error} {
+    epub_child(nodes,0,name) ?? fail Error {message:"EPUB内のXML要素が見つかりません: $name"}
+}
+
+priv fn epub_required(nodes:[EpubNode],parent:u64,name:str) -> u64 fails {Error} {
+    epub_child(nodes,parent,name) ?? fail Error {message:"EPUB内のXML要素が見つかりません: $name"}
+}
+
+priv fn epub_token(tokens:str,word:str) -> bool {
+    std.text.split_whitespace(tokens).contains(word)
+}
+
+priv fn epub_manifest(nodes:[EpubNode],root:u64,base:str) -> Vec<EpubItem> fails {Error} {
+    let manifest = epub_required(nodes,root,"manifest")?
+    let result = Vec.new<EpubItem>()
+    let ids = Set.new<str>()
+    for i in nodes[manifest].children {
+        let node = nodes[i]
+        if node.name != "item" { continue }
+        let id = epub_attr(node,"id")
+        let href = epub_attr(node,"href")
+        if id.is_empty() || href.is_empty() || !ids.insert(id.clone()) {
+            fail Error {message:"EPUBマニフェストの項目が不正です"}
+        }
+        // EPUB can declare remote media. Keep local entries and never fetch
+        // the remote ones. If a spine document refers to one, report it.
+        if href.contains("://") || href.starts_with("//") || href.starts_with("data:") { continue }
+        let target = epub_ref(base,href)?
+        result.push(EpubItem {id,path:target.path,kind:epub_attr(node,"media-type"),properties:epub_attr(node,"properties")})
+    }
+    result
+}
+
+priv fn epub_item(items:[EpubItem],id:str) -> Option<u64> {
+    for i in 0..items.len() { if items[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn epub_epub3_toc(nodes:[EpubNode],at:u64,base:str,mut result:Vec<EpubToc>) fails {Error} {
+    for i in nodes[at].children {
+        let node = nodes[i]
+        if node.name == "a" {
+            let href = epub_attr(node,"href")
+            if href.is_empty() || href.contains("://") || href.starts_with("//") { continue }
+            let title = epub_node_text(nodes,i).trim()
+            if title.is_empty() { continue }
+            result.push(EpubToc {title,target:epub_ref(base,href)?})
+        } else { epub_epub3_toc(nodes,i,base,mut result)? }
+    }
+}
+
+priv fn epub_ncx_toc(nodes:[EpubNode],at:u64,base:str,mut result:Vec<EpubToc>) fails {Error} {
+    for i in nodes[at].children {
+        if nodes[i].name != "navPoint" { continue }
+        if epub_child(nodes,i,"navLabel") is .Some(label) && epub_child(nodes,i,"content") is .Some(content) {
+            let title = epub_node_text(nodes,label).trim()
+            let src = epub_attr(nodes[content],"src")
+            if !title.is_empty() && !src.is_empty() && !src.contains("://") && !src.starts_with("//") {
+                result.push(EpubToc {title,target:epub_ref(base,src)?})
+            }
+        }
+        epub_ncx_toc(nodes,i,base,mut result)?
+    }
+}
+
+priv fn epub_read_toc(files:[ImportedFile],items:[EpubItem],tocid:str) -> Vec<EpubToc>
+    needs {ImportXml,std.Unsafe} fails {Error} {
+    let result = Vec.new<EpubToc>()
+    for item in items {
+        if !epub_token(item.properties,"nav") { continue }
+        let nodes = epub_document(files,item.path)?
+        for i in 0..nodes.len() {
+            if nodes[i].name == "nav" && (epub_token(epub_attr(nodes[i],"epub:type"),"toc") || epub_attr(nodes[i],"role") == "doc-toc") {
+                epub_epub3_toc(nodes,i,item.path,mut result)?
+                if !result.is_empty() { return result }
+            }
+        }
+    }
+    for item in items {
+        if (!tocid.is_empty() && item.id == tocid) || item.kind == "application/x-dtbncx+xml" {
+            let nodes = epub_document(files,item.path)?
+            let ncx = epub_root(nodes,"ncx")?
+            if epub_child(nodes,ncx,"navMap") is .Some(nav) { epub_ncx_toc(nodes,nav,item.path,mut result)? }
+            break
+        }
+    }
+    result
+}
+
+priv fn epub_metadata(nodes:[EpubNode],root:u64,mut p:studio.Project) -> str fails {Error} {
+    let metadata = epub_required(nodes,root,"metadata")?
+    let cover = ""
+    for i in nodes[metadata].children {
+        let node = nodes[i]
+        let value = epub_node_text(nodes,i).trim()
+        if node.name == "meta" {
+            if epub_attr(node,"name") == "cover" { cover = epub_attr(node,"content") }
+            continue
+        }
+        if value.is_empty() { continue }
+        let key = match node.name {
+            "title" => "EPUB タイトル",
+            "creator" => "EPUB 著者",
+            "language" => "EPUB 言語",
+            "publisher" => "EPUB 出版社",
+            "description" => "EPUB 説明",
+            "subject" => "EPUB 主題",
+            "date" => "EPUB 日付",
+            "identifier" => "EPUB 識別子",
+            "contributor" => "EPUB 寄稿者",
+            "rights" => "EPUB 権利",
+            _ => ""
+        }
+        if key.is_empty() { continue }
+        if node.name == "title" {
+            let subtitle = false
+            let id = epub_attr(node,"id")
+            for m in nodes[metadata].children {
+                if nodes[m].name == "meta" && !id.is_empty() && epub_attr(nodes[m],"refines") == "#$id" &&
+                    epub_attr(nodes[m],"property") == "title-type" && epub_node_text(nodes,m).trim() == "subtitle" { subtitle = true }
+            }
+            if subtitle || !studio.get(p.meta,key).is_empty() {
+                studio.set(mut p.meta,"EPUB サブタイトル",value)
+                studio.set(mut p.meta,"仮タイトル",value)
+                continue
+            }
+            p.title = value.clone()
+        }
+        let old = studio.get(p.meta,key)
+        let joined = if old.is_empty() { value.clone() } else { "$old、$value" }
+        studio.set(mut p.meta,key,joined)
+        if node.name == "description" {
+            studio.set(mut p.meta,"あらすじ",value)
+            studio.set(mut p.meta,"説明",value)
+        }
+        else if node.name == "subject" { studio.set(mut p.meta,"タグ",joined) }
+    }
+    cover
+}
+
+priv fn epub_copy_files(files:[ImportedFile],folder:str) needs {std.sys.Fs} fails {Error} {
+    // All path components were validated before creating the new project.
+    try {
+        for file in files {
+            let path = std.path.join(folder,file.path)
+            if std.path.parent_view(path) is .Some(parent) { std.sys.Fs.make_dir_all(parent.clone())? }
+            std.sys.Fs.write_durable(path,file.bytes,.Stable)?
+        }
+    } catch {
+        std.sys.IoError {path,kind} => fail Error {message:"EPUBの素材を書き込めませんでした: $path $kind"}
+    }
+}
+
+priv fn epub_guide(nodes:[EpubNode],root:u64,opf:str) -> Map<str,str> fails {Error} {
+    let result = Map.new<str,str>()
+    if epub_child(nodes,root,"guide") is .Some(guide) {
+        for i in nodes[guide].children {
+            if nodes[i].name != "reference" { continue }
+            let href = epub_attr(nodes[i],"href")
+            if href.is_empty() || href.contains("://") || href.starts_with("//") { continue }
+            let path = epub_ref(opf,href)?.path
+            let _ = result.insert(path,epub_attr(nodes[i],"type"))
+        }
+    }
+    result
+}
+
+pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} fails {Error} {
+    let files = read_zip_import(path)?
+    if !std.bytes.eq(files[epub_file(files,"mimetype")?].bytes,b"application/epub+zip") {
+        fail Error {message:"EPUB形式のファイルを指定してください"}
+    }
+    let container = epub_document(files,"META-INF/container.xml")?
+    let roots = epub_required(container,epub_root(container,"container")?,"rootfiles")?
+    let file = epub_required(container,roots,"rootfile")?
+    let opf = epub_ref("",epub_attr(container[file],"full-path"))?.path
+    let nodes = epub_document(files,opf)?
+    let root = epub_root(nodes,"package")?
+    let items = epub_manifest(nodes,root,opf)?
+    let guide = epub_guide(nodes,root,opf)?
+    let spine = epub_required(nodes,root,"spine")?
+    let toc = epub_read_toc(files,items,epub_attr(nodes[spine],"toc"))?
+    let now = std.sys.Clock.wall().ns
+    let name = (try std.path.file_name(path)).ok() ?? "取り込み作品.epub"
+    let title = if std.text.lower(name).ends_with(".epub") && name.len()>5 { name[..name.len()-5].clone() } else { name }
+    let p = studio.Project { id:new_id()?, title,status:"Writing",created:now,updated:now }
+    let cover_id = epub_metadata(nodes,root,mut p)?
+    let directory = std.path.join(settings(s)?.projects,p.id)
+    let folder = std.path.join(std.path.join(directory,"assets"),"epub")
+    let toc_text = Vec.new<str>()
+    for item in toc {
+        toc_text.push(item.title.clone())
+    }
+    studio.set(mut p.meta,"EPUB 取込目次",std.text.join(toc_text,"\n"))
+    let show_toc = false
+    for i in nodes[spine].children {
+        let id = epub_attr(nodes[i],"idref")
+        if epub_item(items,id) is .Some(at) {
+            if epub_token(items[at].properties,"nav") || guide.get_cloned(items[at].path) == .Some("toc") { show_toc = true }
+        }
+    }
+    studio.set(mut p.meta,"EPUB 目次",if show_toc { "On" } else { "Off" })
+    studio.set(mut p.meta,"EPUB 素材フォルダー","assets/epub")
+    for item in items {
+        if (!cover_id.is_empty() && cover_id == item.id) || epub_token(item.properties,"cover-image") {
+            let _ = epub_file(files,item.path)?
+            if item.kind == "image/png" || item.kind == "image/jpeg" {
+                studio.set(mut p.meta,"EPUB 表紙",std.path.join(folder,item.path))
+            }
+        }
+        if item.kind == "text/css" {
+            let data = files[epub_file(files,item.path)?].bytes
+            let text = (try std.text.from_utf8_slice(data)).ok() ?? ""
+            if text.contains("vertical-rl") {
+                studio.set(mut p.meta,"EPUB 文字組み","縦書き")
+            }
+        }
+    }
+    if studio.get(p.meta,"EPUB 文字組み").is_empty() { studio.set(mut p.meta,"EPUB 文字組み","横書き") }
+    for i in nodes[spine].children {
+        if nodes[i].name != "itemref" { continue }
+        let idref = epub_attr(nodes[i],"idref")
+        let index = epub_item(items,idref) ?? fail Error {message:"EPUBの章の参照先が見つかりません: $idref"}
+        let item = items[index]
+        if epub_token(item.properties,"nav") { continue }
+        if item.kind != "application/xhtml+xml" && item.kind != "text/html" { continue }
+        let document = epub_document(files,item.path)?
+        let chapters = epub_chapters(document,item,toc,mut p,folder,guide.get_cloned(item.path) ?? "")?
+        for chapter in mut chapters {
+            chapter.id = new_id()?
+            chapter.created = now
+            chapter.updated = now
+            p.chapters.push(chapter.clone())
+        }
+    }
+    if p.chapters.is_empty() { fail Error {message:"EPUBに取り込める本文がありません"} }
+    try { std.sys.Fs.create_dir(directory)? } catch {
+        std.sys.IoError {path:failed_path,kind} => fail Error {message:"EPUBを保存する新規作品フォルダーを作成できません: $failed_path $kind"}
+    }
+    // Publish the catalog row only after all source materials have been saved.
+    epub_copy_files(files,folder)?
+    save(s,p)?
+    p
+}

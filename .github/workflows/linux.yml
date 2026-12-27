@@ -18,7 +18,7 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libcairo2-dev libxkbcommon-dev libsystemd-dev libegl-dev libgles-dev
+          sudo apt-get install -y clang libcairo2-dev libxkbcommon-dev libsystemd-dev libegl-dev libgles-dev libarchive-dev libxml2-dev
       - name: Install Blood 0.0.24 and llama.cpp b13368
         run: |
           mkdir -p "$RUNNER_TEMP/blood" "$RUNNER_TEMP/llama"
@@ -35,7 +35,7 @@ jobs:
           blood pkg fetch
           blood check
           git diff --exit-code -- package.lock
-          blood --frozen test
+          blood --frozen test --timeout='app.large production batch queues one hundred novels, pauses after a checkpoint and exports each completed work=120'
           blood --frozen lint
       - name: Build Linux binaries
         run: |

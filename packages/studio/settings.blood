@@ -12,6 +12,19 @@ pub struct Model {
 }
 
 @derive(std.Json)
+pub struct Prompt {
+    pub purpose:str
+    pub name:str
+    pub text:str
+}
+
+@derive(std.Json)
+pub struct BatchTemplate {
+    pub name:str
+    pub fields:Vec<Field>
+}
+
+@derive(std.Json)
 pub struct Settings {
     pub language: str = "日本語"
     pub theme: str = "Dark"
@@ -26,6 +39,9 @@ pub struct Settings {
     pub cache: str = ""
     pub registered: Vec<Model> = []
     pub default_model: str = ""
+    pub prompts:Vec<Prompt> = []
+    pub batch_templates:Vec<BatchTemplate> = []
+    pub extensions:Vec<studio.plugins.Operation> = []
     pub options: Vec<Field> = []
 }
 
@@ -44,6 +60,8 @@ pub struct Generation {
     pub parameters: str = ""
     pub seed: u32 = 0
     pub output: str = ""
+    pub before: str = ""
+    pub applied: str = ""
     pub tokens: u32 = 0
     pub tokens_sec: f64 = 0.0
     pub duration_us: i64 = 0

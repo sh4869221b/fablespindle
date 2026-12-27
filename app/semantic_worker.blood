@@ -1,0 +1,64 @@
+namespace app.model
+
+priv fn search_embeddings(b:Bus,mut engine:inference.Engine,input:SemanticInput,index:u64) -> Vec<studio.semantic.Hit>
+    needs {inference.Native,std.sys.Fs,std.sys.Clock,std.sys.Stdio} fails {inference.Error} {
+    if group_stopped(b,index) {fail inference.Error {kind:.Busy,message:"意味検索を停止しました"}}
+    let key=inference.prepare_embedding(mut engine,input.model)?
+    let query=inference.embed(engine,input.query,true)?
+    let cache=store.SemanticCache {root:input.root.clone(),project_id:input.project.id.clone(),model:key.clone()}
+    let cached=try {store.semantic_cached(cache)?} catch {
+        store.Error {message}=>fail inference.Error {kind:.Generation,message}
+    }
+    let existing=Map.new<str,u64>()
+    for i in 0..cached.len() {existing.insert(cached[i].key.clone(),i)}
+    let chunks=studio.semantic.chunks(input.project)
+    let present=Set.new<str>()
+    let updates=Vec.new<store.SemanticEntry>()
+    let hits=Vec.new<studio.semantic.Hit>()
+    let reused=0u64
+    let _=b.updates.send(.SemanticProgress {done:0,total:chunks.len(),reused:0,updated:0})
+    for i in 0..chunks.len() {
+        if group_stopped(b,index) {fail inference.Error {kind:.Busy,message:"意味検索を停止しました"}}
+        let chunk=chunks[i]
+        let text=studio.semantic.embedding_text(chunk)
+        let _=present.insert(chunk.key.clone())
+        let at=existing.lookup(chunk.key) ?? cached.len()
+        let vector=Vec.new<f32>()
+        if at<cached.len() && cached[at].model==key && cached[at].source_text==text && cached[at].vector.len()==query.len() {
+            vector=cached[at].vector.clone()
+            reused+=1
+        } else {
+            vector=inference.embed(engine,text,false)?
+            updates.push(store.SemanticEntry {key:chunk.key.clone(),model:key.clone(),source_text:text,vector:vector.clone()})
+        }
+        let score=studio.semantic.cosine(query,vector)
+        hits.push(studio.semantic.Hit {source:chunk.clone(),similarity:score,rank:score})
+        if i%32==0 || i+1==chunks.len() {
+            let _=b.updates.send(.SemanticProgress {done:i+1,total:chunks.len(),reused,updated:updates.len()})
+        }
+    }
+    if group_stopped(b,index) {fail inference.Error {kind:.Busy,message:"意味検索を停止しました"}}
+    let removed=Vec.new<str>()
+    for entry in cached {if !present.contains(entry.key) {removed.push(entry.key.clone())}}
+    try {store.semantic_store(cache,updates,removed)?} catch {
+        store.Error {message}=>fail inference.Error {kind:.Generation,message}
+    }
+    if input.chapter!=std.u64.MAX {return studio.context.semantic_rank(input.project,input.chapter,input.query,hits)}
+    studio.semantic.sort(mut hits)
+    hits[..std.num.min(hits.len(),12u64)].to_vec()
+}
+
+priv fn semantic_prompt(b:Bus,mut engine:inference.Engine,input:GroupInput,index:u64) -> str
+    needs {inference.Native,std.sys.Fs,std.sys.Clock,std.sys.Stdio} fails {inference.Error} {
+    let .Some(semantic) = input.semantic else {return input.prompt.clone()}
+    let reserved=input.prompt.len()+input.options.max_tokens.to_u64()+128
+    if reserved>=input.options.context.to_u64() {return input.prompt.clone()}
+    let budget=std.num.min(2400u64,input.options.context.to_u64()-reserved)
+    if budget<180 {return input.prompt.clone()}
+    let hits=search_embeddings(b,mut engine,semantic,index)?
+    let name=std.path.file_name_in(std.path.host_flavor(),semantic.model) ?? semantic.model.clone()
+    let addition=studio.context.semantic_context(hits,input.prompt,name,budget)
+    if addition.is_empty() {return input.prompt.clone()}
+    let _=b.updates.send(.SemanticContext {index,text:addition.clone()})
+    "${input.prompt}$addition"
+}

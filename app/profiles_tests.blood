@@ -1,0 +1,134 @@
+namespace app
+
+test "profile changes load the assigned model for each stage and keep the selected prompt in history" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-profiles")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let s = store.open(root)?
+        let p = studio.Project {id:store.new_id()?,title:"白い島",chapters:[studio.Chapter {id:"one",title:"旅"}]}
+        store.save(s,p)?
+        let prefs = store.settings(s)?
+        prefs.registered = [studio.Model {name:"執筆用",backend:"fake",architecture:"fake",path:"a.gguf"},
+            studio.Model {name:"要約用",backend:"fake",architecture:"fake",path:"b.gguf"}]
+        store.set_settings(s,prefs)?
+        b.work.enabled = true
+        scope {
+            let files = fork { provide {std.mem.Arena} {app.disk.run(disk,root)} }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            let labels = studio.profiles.uses()
+            for i in 0..labels.len() {
+                if labels[i] != "執筆" && labels[i] != "章要約" { continue }
+                action(mut b,mut l,models,disk,Action {id:"profile-select",index:i})?
+                action(mut b,mut l,models,disk,Action {id:"profile-model",index:if labels[i] == "執筆" { 1 } else { 2 }})?
+                idle_disk(mut b,mut l,disk)?
+                if labels[i] == "執筆" {
+                    action(mut b,mut l,models,disk,Action {id:"profile-new"})?
+                    b.field = app.editor.new("叙情")
+                    action(mut b,mut l,models,disk,Action {id:"apply"})?
+                    b.field = app.editor.new("雨音から始める")
+                    action(mut b,mut l,models,disk,Action {id:"apply"})?
+                    idle_disk(mut b,mut l,disk)?
+                }
+            }
+            dismiss(mut b)
+            assert studio.profiles.prompt(store.settings(s)?,"執筆") == "雨音から始める"
+            go(mut b,.Manuscript)
+            action(mut b,mut l,models,disk,Action {id:"generate"})?
+            assert b.work.loading_path == "a.gguf"
+            app.model.answer(models,mut engine,"")?
+            let _ = tick(mut b,mut l,models,disk)
+            pump(mut b,mut l,models,disk)?
+            app.model.answer(models,mut engine,"雨音が港に響いた。")?
+            let _ = tick(mut b,mut l,models,disk)
+            assert b.work.history[0].prompt.contains("雨音から始める")
+            action(mut b,mut l,models,disk,Action {id:"accept"})?
+            assert b.work.loading_path == "b.gguf"
+            app.model.answer(models,mut engine,"")?
+            let _ = tick(mut b,mut l,models,disk)
+            pump(mut b,mut l,models,disk)?
+            app.model.answer(models,mut engine,response(.Summary))?
+            let _ = tick(mut b,mut l,models,disk)
+            assert b.work.generation.proposals.len() == 1
+            assert !b.work.history[1].prompt.contains("雨音から始める")
+            action(mut b,mut l,models,disk,Action {id:"reject"})?
+            save(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+        }
+        let records = store.history(s,p.id)?
+        assert records[0].parameters.contains("model=a.gguf") && records[1].parameters.contains("model=b.gguf")
+        assert records[1].parameters.contains("backend=fake") && records[1].status == "却下"
+    }
+}
+
+test "local extensions preview only the chosen span and batch templates start with no execution state" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-extension")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let s = store.open(root)?
+        let original = "外...内・・・外..."
+        let p = studio.Project {id:store.new_id()?,title:"島",chapters:[studio.Chapter {id:"c",title:"駅",body:original.clone()}]}
+        store.save(s,p)?
+        scope {
+            let files = fork { provide {std.mem.Arena} {app.disk.run(disk,root)} }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Manuscript)
+            assert app.editor.find_next(mut b.doc,"内・・・")
+            action(mut b,mut l,models,disk,Action {id:"extension-example"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.settings.extensions.len() == 1
+            action(mut b,mut l,models,disk,Action {id:"extension-run"})?
+            assert b.doc.body == original && b.work.generation.review.is_some()
+            action(mut b,mut l,models,disk,Action {id:"reject"})?
+            assert b.doc.body == original
+            action(mut b,mut l,models,disk,Action {id:"extension-run"})?
+            action(mut b,mut l,models,disk,Action {id:"accept"})?
+            assert b.doc.body == "外...内……外..." && b.work.model.loaded.is_none()
+            save(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"batch-new"})?
+            b.work.batch_fields = studio.batch.defaults(b.work.settings)
+            for (key,value) in [("モード","Variation"),("基本アイデア","船便"),("並行度","2"),("Seed Strategy","Fixed"),
+                ("完了後 整合性検査","On"),("出力済み TXT","archive.txt")] {
+                studio.set(mut b.work.batch_fields,key,value)
+            }
+            action(mut b,mut l,models,disk,Action {id:"template-save"})?
+            b.field.body = "海のシリーズ"
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            b.work.batch_fields.clear()
+            action(mut b,mut l,models,disk,Action {id:"template-pick"})?
+            assert studio.get(b.work.batch_fields,"モード") == "Variation" && studio.get(b.work.batch_fields,"並行度") == "2"
+            assert studio.get(b.work.batch_fields,"Seed Strategy") == "Fixed" && studio.batch.enabled(b.work.batch_fields,"整合性検査")
+            assert studio.get(b.work.batch_fields,"出力済み TXT").is_empty()
+            studio.set(mut b.work.batch_fields,"基本アイデア","島からの帰途")
+            assert studio.get(store.settings(s)?.batch_templates[0].fields,"基本アイデア") == "船便"
+            assert store.load(s,p.id)?.chapters[0].body == "外...内……外..." && store.jobs(s)?.is_empty()
+        }
+    }
+}

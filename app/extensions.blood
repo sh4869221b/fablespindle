@@ -1,0 +1,63 @@
+namespace app
+
+priv fn extension_menu(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    paragraph(mut f,.Overlay,mut y,"選択中の文章、未選択なら現在の章に、登録した文字列の置換を順番に適用します。結果は差分を確認してから反映します。")
+    for n in 0..s.settings.extensions.len() {
+        let op = s.settings.extensions[n]
+        caption(mut f,.Overlay,mut y,op.name)
+        for r in op.rules { paragraph(mut f,.Overlay,mut y,"${r.find}　→　${r.replace}") }
+        if s.nav.page == .Manuscript {
+            row(mut f,.Overlay,mut y,36.0,card_item(.Primary,"差分を表示","","extension-run",n))
+        }
+        row(mut f,.Overlay,mut y,34.0,card_item(.Button,"登録を解除","","extension-remove",n))
+    }
+    heading(mut f,.Overlay,mut y,"ローカル拡張 API v1")
+    paragraph(mut f,.Overlay,mut y,"JSON で置換操作を追加できます。アプリ内で文字列だけを処理し、外部プログラムの実行や送信は行いません。")
+    paragraph(mut f,.Overlay,mut y,studio.plugins.example())
+    button(mut f,.Overlay,mut y,"この例を登録","extension-example",false)
+    button(mut f,.Overlay,mut y,"JSON を入力して登録…","extension-new",false)
+}
+
+priv fn extension_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let applying = cmd.id == "apply" && b.work.nav.key == "extension-json"
+    if !applying && !cmd.id.starts_with("extension-") { return false }
+    if cmd.id == "extension-menu" { dialog(mut b,"extensions","創作ツールの拡張","",0); return true }
+    if cmd.id == "extension-new" { input(mut b,"操作の定義（JSON）","extension-json",0,studio.plugins.example()); return true }
+    if cmd.id == "extension-run" {
+        let n = b.work.nav.chapter
+        if n >= b.work.project.chapters.len() || cmd.index >= b.work.settings.extensions.len() { return true }
+        if b.work.generation.review.is_some() || app.model.busy(b.work.model) {
+            fail store.Error {message:"生成中の処理や確認中の候補を先に完了してください"}
+        }
+        let op = b.work.settings.extensions[cmd.index]
+        let whole = b.doc.cursor == b.doc.anchor
+        let a = if whole { 0u64 } else { app.editor.start(b.doc) }
+        let z = if whole { b.doc.body.len() } else { app.editor.end(b.doc) }
+        let source = b.doc.body[a..z].clone()
+        let output = try { studio.plugins.apply(op,source)? } catch {
+            studio.plugins.Invalid {message} => fail store.Error {message}
+        }
+        let revisions = changes(source,output)
+        let label = op.name.clone()
+        let record = studio.Generation {id:store.new_id()?,project_id:b.work.project.id.clone(),
+            operation:"拡張・$label",model:"ローカル拡張",prompt:std.json.encode(op),chapter_id:b.work.project.chapters[n].id.clone(),
+            status:"確認中",created:std.sys.Clock.wall().ns,before:source.clone(),output}
+        b.work.generation.review = .Some(Run {record,revisions,start:a,end:z,source,whole,rewrite:true,extension:true})
+        dialog(mut b,"proposal","$label の変更を確認","",0)
+        return true
+    }
+    if b.work.pending > 0 { fail store.Error {message:"保存処理の完了をお待ちください"} }
+    let prefs = b.work.settings.clone()
+    if cmd.id == "extension-remove" { let _ = prefs.extensions.try_remove(cmd.index) }
+    else {
+        let raw = if applying { b.field.body.trim() } else { studio.plugins.example() }
+        if raw.len()>65536 { fail store.Error {message:"拡張の定義は64 KiB以内にしてください"} }
+        try { studio.plugins.register(mut prefs.extensions,raw)? } catch {
+            studio.plugins.Invalid {message} => fail store.Error {message}
+        }
+        dialog(mut b,"extensions","創作ツールの拡張","",0)
+    }
+    send_disk(mut b.work,disk,.Settings(move prefs))
+    true
+}

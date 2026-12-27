@@ -2,7 +2,7 @@ Package {
     name: "inference"
     entry: "inference.main"
     ffi: Ffi {
-        symbols: ["llama_*", "ggml_backend_*", "gguf_*", "fablespindle_progress", "fablespindle_quiet_progress", "malloc", "free"]
-        linux: Link { libs: ["llama", "ggml", "ggml-base"] }
+        symbols: ["llama_*", "ggml_backend_*", "gguf_*", "mtmd_*", "fablespindle_progress", "fablespindle_quiet_progress", "malloc", "free"]
+        linux: Link { libs: ["llama", "ggml", "ggml-base", "mtmd"] }
     }
 }

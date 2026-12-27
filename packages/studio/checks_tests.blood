@@ -1,0 +1,57 @@
+namespace studio.checks
+
+fn observed(c:studio.Chapter,category:str,name:str,key:str,value:str,evidence:str) -> studio.Fact {
+    let start = c.body.find(evidence) ?? 0u64
+    studio.Fact {category:category.clone(),name:name.clone(),key:key.clone(),value:value.clone(),chapter_id:c.id.clone(),
+        start,end:start+evidence.len(),evidence:evidence.clone(),confidence:94,classification:"Explicit",
+        run_id:"source",model:"test",created:0}
+}
+
+test "consistency checks identify contradictions across accepted settings forecast and exact manuscript evidence" {
+    let c = studio.Chapter {id:"chapter",title:"駅",body:"澪は二十歳だった。澪は古い駅を訪れた。澪は古い駅を訪れた。駅で待つ。。「鐘が鳴る…遠くから..."}
+    let later = studio.Chapter {id:"later",title:"夕暮れ",body:"翌日、船は港を出た。"}
+    let p = studio.Project {id:"work",title:"試験作品",chapters:[c.clone(),later.clone()],entities:[
+        studio.Entity {id:"person",name:"澪",fields:[studio.Field {key:"年齢",value:"18歳"}]},
+        studio.Entity {id:"event-1",kind:"Event",name:"駅",fields:[studio.Field {key:"順序",value:"1"},
+            studio.Field {key:"日時",value:"2027-01-02"},studio.Field {key:"関連章",value:c.id.clone()}]},
+        studio.Entity {id:"event-2",kind:"Event",name:"船",fields:[studio.Field {key:"順序",value:"2"},
+            studio.Field {key:"日時",value:"2027-01-01"},studio.Field {key:"関連章",value:later.id.clone()}]}
+    ],plot:[studio.Field {key:"結末",value:"山へ向かう"}],
+        foreshadowing:[studio.chronology.Thread {id:"thread",title:"鐘の秘密",status:"Introduced",introduced:c.id.clone()}]}
+    p.chapters[0].outline = [studio.Field {key:"目的",value:"灯台へ向かう"}]
+    p.chapters[0].state = [studio.Field {key:"現在地",value:"港"}]
+    p.facts = [observed(c,"Character","澪","年齢","20歳","澪は二十歳だった。"),
+        observed(c,"Outline","章","目的","駅を訪れる","澪は古い駅を訪れた。"),
+        observed(c,"State","章","現在地","駅","駅で待つ。"),
+        observed(later,"Plot","章","結末","船が港を出る","翌日、船は港を出た。")]
+    let findings = inspect(p)
+    let types = Vec.new<str>()
+    for finding in findings {
+        types.push(finding.type.clone())
+        if !finding.evidence.is_empty() {assert current(p,finding)}
+    }
+    for expected in ["Story Bible","Outline","Story State","Plot","Timeline","Foreshadowing","Grammar","Repetition","Orthography"] {
+        assert types.contains(expected)
+    }
+    assert studio.get(p.entities[0].fields,"年齢")=="18歳"
+    assert p.chapters[0].body==c.body
+    p.chapters[0].body="本文変更後"
+    for finding in findings {
+        if finding.chapter_id==c.id {assert !current(p,finding)}
+    }
+}
+
+test "detailed review validates kind severity confidence and the exact cited range" {
+    let source = "はじめに。澪は走るた。次の文。"
+    let raw = r#"[{"severity":"Warning","type":"Grammar","description":"助動詞の接続が不自然","suggested_fix":"走ったにする","confidence":91,"evidence":"澪は走るた。"}]"#
+    let findings = validate(0,raw,source,12,"chapter","run","model")?
+    assert findings.len()==1
+    assert findings[0].start==12+"はじめに。".len()
+    assert findings[0].end==findings[0].start+"澪は走るた。".len()
+    assert findings[0].confidence==91 && findings[0].model=="model" && findings[0].source_run=="run"
+    assert (try validate(0,raw.replace("走るた。","走った。"),source,0,"chapter","run","model")).is_err()
+    assert (try validate(0,raw,"${source}澪は走るた。",0,"chapter","run","model")).is_err()
+    assert (try validate(1,raw,source,0,"chapter","run","model")).is_err()
+    assert (try validate(0,raw.replace("91","101"),source,0,"chapter","run","model")).is_err()
+    assert (try validate(0,raw.replace("Warning","Fatal"),source,0,"chapter","run","model")).is_err()
+}

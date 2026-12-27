@@ -1,0 +1,171 @@
+namespace studio.semantic
+
+// The index uses a bounded amount of text per vector. The E5 query and
+// passage prefixes plus special tokens fit its 511-token input even when
+// a passage contains many short tokens.
+const CHUNK_BYTES:u64 = 420
+
+pub struct Chunk {
+    pub project_id:str
+    pub key:str
+    pub kind:str
+    pub target_id:str = ""
+    pub label:str
+    pub text:str
+    pub start:u64
+    pub end:u64
+    pub chapter:u64 = std.u64.MAX
+}
+
+pub struct Hit {
+    pub source:Chunk
+    pub similarity:f64
+    pub rank:f64 = 0.0
+    pub reason:str = "意味一致"
+}
+
+fn short(value:str,limit:u64) -> str {
+    value[..value.floor_char_boundary(std.num.min(value.len(),limit))].clone()
+}
+
+pub fn embedding_text(c:Chunk) -> str {
+    "${short(c.label,48)}\n${c.text}"
+}
+
+fn field_text(fields:[studio.Field]) -> str {
+    let text = ""
+    for field in fields {
+        if !field.value.trim().is_empty() {text.push("${field.key}：${field.value}\n")}
+    }
+    text
+}
+
+pub fn entity_text(e:studio.Entity) -> str {"${e.name}\n${field_text(e.fields)}"}
+
+fn outline_text(c:studio.Chapter) -> str {
+    let text=field_text(c.outline)
+    if c.body.trim().is_empty() && text.is_empty() && !c.title.is_empty() {return "タイトル：${c.title}"}
+    text
+}
+
+fn metadata_text(p:studio.Project) -> str {
+    let text="タイトル：${p.title}\n"
+    for key in ["ジャンル","サブジャンル","タグ","説明","文体","視点","人称","作者ロール","想定読者","NG要素","制約","キーワード"] {
+        let value=studio.get(p.meta,key)
+        if !value.trim().is_empty() {text.push("$key：$value\n")}
+    }
+    text
+}
+
+fn chunk_source(mut chunks:Vec<Chunk>,project:str,target:studio.SearchTarget,source:str,index:u64) {
+    let start=0u64
+    while start<source.len() {
+        let end=source.floor_char_boundary(std.num.min(source.len(),start+CHUNK_BYTES))
+        // Prefer a sentence or paragraph ending when it is near the limit.
+        if end<source.len() {
+            let at=end
+            let floor=start+CHUNK_BYTES*3/4
+            while at>floor {
+                let prior=source.floor_char_boundary(at-1)
+                let ch=source[prior..at]
+                if ch=="。" || ch=="！" || ch=="？" || ch=="\n" {end=at;break}
+                at=prior
+            }
+        }
+        let text=source[start..end]
+        if !text.trim().is_empty() {
+            let parts:Vec<str> = [target.kind.clone(),target.id.clone(),"$start"]
+            chunks.push(Chunk {
+                project_id:project.clone(),key:std.json.encode(parts),kind:target.kind.clone(),target_id:target.id.clone(),
+                label:target.label.clone(),text:text.clone(),start,end,chapter:index
+            })
+        }
+        start=end
+    }
+}
+
+pub fn chunks(p:studio.Project) -> Vec<Chunk> {
+    let chunks=Vec.new<Chunk>()
+    let no_chapter=std.u64.MAX
+    chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Project",label:"作品情報"},metadata_text(p),no_chapter)
+    chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Idea",label:"アイデア"},field_text(p.idea),no_chapter)
+    chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Plot",label:"プロット"},field_text(p.plot),no_chapter)
+    for e in p.entities {
+        chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Entity",id:e.id.clone(),label:"設定 · ${e.name}"},
+            entity_text(e),no_chapter)
+    }
+    for i in 0..p.chapters.len() {
+        let c=p.chapters[i]
+        chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Manuscript",id:c.id.clone(),label:"本文 · ${c.title}"},c.body,i)
+        chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Outline",id:c.id.clone(),label:"章構成 · ${c.title}"},
+            outline_text(c),i)
+        let fields = field_text(c.summary)
+        fields.push(field_text(c.state))
+        chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Summary",id:c.id.clone(),label:"章要約・物語状態 · ${c.title}"},fields,i)
+    }
+    chunks
+}
+
+pub fn cosine(first:[f32],second:[f32]) -> f64 {
+    if first.is_empty() || first.len()!=second.len() {return -1.0}
+    let a=0.0f64
+    let b=0.0f64
+    let cross=0.0f64
+    for i in 0..first.len() {
+        let x=first[i].to_f64()
+        let y=second[i].to_f64()
+        cross+=x*y
+        a+=x*x
+        b+=y*y
+    }
+    if a<=0.0 || b<=0.0 || !std.f64.is_finite(cross+a+b) {return -1.0}
+    cross/std.f64.sqrt(a*b)
+}
+
+pub fn sort(mut hits:Vec<Hit>) {
+    hits.sort_by(|a:Hit,b:Hit| -> std.Ordering {
+        let order:std.Ordering = if a.rank>b.rank {.Less} else if a.rank<b.rank {.Greater} else {.Equal}
+        if order==.Equal {a.source.key.cmp(b.source.key)} else {order}
+    })
+}
+
+// Keep only the target chapter's earlier manuscript and its relevant
+// settings when preparing generation. A future chapter is never a source.
+pub fn generation_query(p:studio.Project,index:u64,instruction:str) -> str {
+    let text=""
+    if index<p.chapters.len() {
+        let c=p.chapters[index]
+        text.push(short(c.title,72))
+        text.push(" ")
+        text.push(short(field_text(c.outline),135))
+    }
+    text.push(" ")
+    text.push(short(studio.get(p.plot,"前提"),72))
+    text.push(" ")
+    text.push(short(studio.get(p.idea,"テーマ"),48))
+    text.push(" ")
+    text.push(instruction[instruction.floor_char_boundary(instruction.len()-std.num.min(85u64,instruction.len()))..])
+    short(text,CHUNK_BYTES)
+}
+
+pub fn source_current(p:studio.Project,s:Chunk) -> bool {
+    if p.id!=s.project_id {return false}
+    let source=""
+    if s.kind=="Manuscript" || s.kind=="Outline" || s.kind=="Summary" {
+        let n=studio.chronology.chapter_index(p,s.target_id)
+        if n>=p.chapters.len() {return false}
+        let c=p.chapters[n]
+        if s.kind=="Manuscript" {source=c.body.clone()}
+        else if s.kind=="Outline" {source=outline_text(c)}
+        else {source=field_text(c.summary);source.push(field_text(c.state))}
+    } else if s.kind=="Entity" {
+        let n=studio.chronology.entity_index(p,s.target_id)
+        if n>=p.entities.len() {return false}
+        source=entity_text(p.entities[n])
+    } else if s.kind=="Project" {source=metadata_text(p)}
+    else if s.kind=="Idea" {source=field_text(p.idea)}
+    else if s.kind=="Plot" {source=field_text(p.plot)}
+    else {return false}
+    s.start<s.end && s.end<=source.len() && source.is_char_boundary(s.start) && source.is_char_boundary(s.end) &&
+        source[s.start..s.end]==s.text
+}

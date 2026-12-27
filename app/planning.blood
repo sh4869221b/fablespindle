@@ -31,7 +31,7 @@ priv fn entity_fields(kind: str) -> Vec<str> {
         "Location" => ["種類","地域","外観","内部","雰囲気","歴史","関連人物","関連組織","関連イベント","関連ルール","登場章","メモ","場所","世界のルール"],
         "Organization" => ["種類","目的","思想","組織構造","リーダー","メンバー","拠点","同盟","敵対関係","関連イベント","メモ"],
         "Item" => ["種類","所有者","能力","由来","現在位置","初登場章","関連イベント","重要度"],
-        "Event" => ["日時","順序","場所","人物","組織","原因","結果","関連章"],
+        "Event" => ["日時","時間","順序","場面の種類","並行グループ","場所","人物","組織","原因","結果","先行イベント","後続イベント","関連イベント","関連章"],
         "Rule" => ["種類","世界のルール","制約","適用範囲","関連章","根拠"],
         _ => ["種類","場所","歴史","世界のルール"]
     }
@@ -68,6 +68,7 @@ priv fn relation_choices(from:str,target:str) -> Vec<str> {
 }
 
 priv fn reverse_relation(relation: str,from:str,target:str) -> str {
+    if from == "Character" && target == "Character" && studio.chronology.directional_relation(relation) { return "" }
     if relation == "上司" { return "部下" }
     if relation == "部下" { return "上司" }
     if relation == related_label(target) { return related_label(from) }
@@ -100,7 +101,7 @@ priv fn add_link(mut entities:Vec<studio.Entity>,a:u64,b:u64,relation:str,now:i6
         if link.target == first && link.kind == back { break true }
     } else { false }
     if !forward_exists { entities[a].links.push(studio.Link { target:move second, kind:relation.clone() }) }
-    if !backward_exists { entities[b].links.push(studio.Link { target:move first, kind:move back }) }
+    if !back.is_empty() && !backward_exists { entities[b].links.push(studio.Link { target:move first, kind:move back }) }
     entities[a].updated = now
     entities[b].updated = now
 }
@@ -115,8 +116,10 @@ priv fn remove_link(mut entities:Vec<studio.Entity>,a:u64,index:u64,now:i64) {
     for entity in mut entities {
         if entity.id != link.target { continue }
         let reverse = reverse_relation(link.kind,source_kind,entity.kind)
-        entity.links.retain({ l => l.target != id || l.kind != reverse })
-        entity.updated = now
+        if !reverse.is_empty() {
+            entity.links.retain({ l => l.target != id || l.kind != reverse })
+            entity.updated = now
+        }
     }
 }
 
@@ -152,31 +155,13 @@ priv fn chapter_ref_field(key:str) -> bool {
     key == "登場章" || key == "初登場章" || key == "関連章"
 }
 
-priv fn timeline_position(p:studio.Project,e:studio.Entity) -> u64 {
-    let first = p.chapters.len()
-    for id in chapter_refs(p,studio.get(e.fields,"関連章")) {
-        first = std.num.min(first,outline_find(p,id))
-    }
-    first
-}
-
 priv fn planning_order(s:AppState) -> Vec<u64> {
+    if s.nav.page == .Timeline {
+        return studio.chronology.events(s.project,s.chronology.timeline_order,s.chronology.timeline_filter,s.chronology.timeline_scene)
+    }
     let entries = Vec.new<u64>()
     for i in 0..s.project.entities.len() {
         if visible_entity(s.nav.page,s.project.entities[i]) { entries.push(i) }
-    }
-    if s.nav.page == .Timeline {
-        entries.sort_by(|a:u64,b:u64| -> std.Ordering {
-            let first = s.project.entities[a]
-            let second = s.project.entities[b]
-            let a_order = std.num.parse_u64(studio.get(first.fields,"順序")) ?? std.u64.MAX
-            let b_order = std.num.parse_u64(studio.get(second.fields,"順序")) ?? std.u64.MAX
-            if a_order != b_order { return a_order.cmp(b_order) }
-            let a_chapter = timeline_position(s.project,first)
-            let b_chapter = timeline_position(s.project,second)
-            if a_chapter != b_chapter { return a_chapter.cmp(b_chapter) }
-            a.cmp(b)
-        })
     }
     entries
 }
@@ -231,6 +216,7 @@ priv fn planning_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     }
     let kinds = entity_kinds()
     let labels = entity_labels()
+    if s.nav.page == .Timeline { chronology_toolbar(mut f,s,mut y) }
     caption(mut f,.Center,mut y,"新規項目")
     for i in 0..kinds.len() {
         if visible_kind(s.nav.page,kinds[i]) {
@@ -241,11 +227,15 @@ priv fn planning_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     for i in planning_order(s) {
         let e = s.project.entities[i]
         let detail = if s.nav.page == .Timeline {
-            "${studio.get(e.fields,"日時")}  ${chapter_ref_label(s.project,studio.get(e.fields,"関連章"))}"
+            chronology_event_detail(s.project,e)
         } else { entity_label(e.kind) }
         let item = card_item(.Item,e.name,detail,"planning-select",i)
         item.selected = s.nav.entity == i
         row(mut f,.Center,mut y,56.0,move item)
+    }
+    if s.nav.page == .Timeline {
+        chronology_checks(mut f,s,mut y)
+        if chronology_review_inspector(mut f,s,mut side) { return }
     }
     let i = s.nav.entity
     if i >= s.project.entities.len() || !visible_entity(s.nav.page,s.project.entities[i]) {
@@ -261,6 +251,11 @@ priv fn planning_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     heading(mut f,.Center,mut y,e.name)
     entry(mut f,.Center,mut y,"名前",e.name,"planning-entity-name",i)
     pair(mut f,.Center,mut y,("複製","planning-duplicate"),("削除…","planning-delete"))
+    if e.kind == "Event" && s.nav.page == .Timeline {
+        caption(mut f,.Center,mut y,"物語順で位置を変更")
+        pair(mut f,.Center,mut y,("前へ","chronology-earlier"),("後へ","chronology-later"))
+        paragraph(mut f,.Center,mut y,"順序は物語内の出来事の順番です。場面の種類は通常・回想・未来・時間経過の省略・並行・不明から指定してください。")
+    }
     if e.kind == "Rule" {
         caption(mut f,.Center,mut y,"魔法・科学技術の制約、社会制度、法律、種族特性、宗教、超能力など")
     }
@@ -309,6 +304,7 @@ priv fn planning_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     if e.kind == "Character" {
         planning_suggest(mut f,mut side,"背景を生成",task)
         planning_suggest(mut f,mut side,"関係を生成",task)
+        vision_character_view(mut f,s,mut side)
     }
     heading(mut f,.Right,mut side,"AIで新規生成")
     for n in 0..kinds.len() {
@@ -316,7 +312,7 @@ priv fn planning_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
             planning_suggest(mut f,mut side,"${labels[n]}を生成",if n == 0 { 1 } else { 2 })
         }
     }
-    caption(mut f,.Right,mut side,"相互リンクを追加")
+    caption(mut f,.Right,mut side,"関係リンクを追加")
     if e.kind == "Character" { paragraph(mut f,.Right,mut side,std.text.join(studio.ai.relations(),"・")) }
     for n in 0..s.project.entities.len() {
         if n == i { continue }
@@ -356,6 +352,14 @@ priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sy
             },
             "planning-entity-field" => {
                 if n >= b.work.project.entities.len() { return true }
+                if b.work.project.entities[n].kind == "Event" {
+                    if title == "順序" && !value.is_empty() {
+                        let _ = std.num.parse_u64(value) ?? fail store.Error { message:"物語順には0以上の整数を指定してください" }
+                    }
+                    if title == "場面の種類" && !value.is_empty() && !studio.chronology.scene_types().contains(value) {
+                        fail store.Error { message:"場面の種類は通常・回想・未来・時間経過の省略・並行・不明から指定してください" }
+                    }
+                }
                 let stored = if chapter_ref_field(title) { std.text.join(chapter_refs(b.work.project,value),"、") } else { value.clone() }
                 studio.set(mut b.work.project.entities[n].fields,title,stored)
                 b.work.project.entities[n].updated = now
@@ -364,7 +368,7 @@ priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sy
                 if !valid || n >= b.work.project.entities.len() || n == selected { return true }
                 if value.is_empty() { fail store.Error { message:"関係を入力してください" } }
                 if b.work.project.entities[selected].kind == "Character" && b.work.project.entities[n].kind == "Character" && !studio.ai.relations().contains(value) {
-                    fail store.Error { message:"家族・友人・恋愛・敵対・ライバル・上司・部下・師弟・同僚・その他から入力してください" }
+                    fail store.Error { message:"${std.text.join(studio.ai.relations(),"・")}から入力してください" }
                 }
                 add_link(mut b.work.project.entities,selected,n,value,now)
             },
@@ -388,6 +392,7 @@ priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sy
             "planning-idea" => { input(mut b,cmd.name,cmd.id,0,studio.get(b.work.project.idea,cmd.name)); return true },
             "planning-select" => {
                 if cmd.index < b.work.project.entities.len() { b.work.nav.entity = cmd.index }
+                if b.work.nav.page == .Timeline { b.work.chronology.review = std.u64.MAX }
                 return true
             },
             "planning-create" => {

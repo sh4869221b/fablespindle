@@ -1,0 +1,74 @@
+namespace studio.plugins
+
+// Version 1 receives only the chosen text. No host functions, files, URLs or
+// shell commands are exposed to a registered operation.
+@derive(std.Json)
+pub struct Rule { pub find:str, pub replace:str }
+
+@derive(std.Json)
+pub struct Operation { pub version:u32, pub name:str, pub rules:Vec<Rule> }
+
+@derive(Show)
+pub struct Invalid { pub message:str }
+
+pub fn example() -> str {
+    r#"{"version":1,"name":"三点リーダーを整える","rules":[{"find":"...","replace":"……"},{"find":"・・・","replace":"……"}]}"#
+}
+
+priv fn check(op:Operation) fails {Invalid} {
+    if op.version != 1 || op.name.trim().is_empty() || op.name.len()>180 || op.name.contains("\0") {
+        fail Invalid {message:"拡張の名前またはバージョンが不正です"}
+    }
+    if op.rules.is_empty() || op.rules.len()>32 { fail Invalid {message:"変換規則は1〜32件です"} }
+    for rule in op.rules {
+        if rule.find.is_empty() || rule.find.len()>2048 || rule.replace.len()>2048 ||
+            rule.find.contains("\0") || rule.replace.contains("\0") {
+            fail Invalid {message:"変換前の文字列が空か、規則の文字列が不正です"}
+        }
+    }
+}
+
+pub fn register(mut operations:Vec<Operation>,json:str) fails {Invalid} {
+    let op = try { std.json.decode<Operation>(json)? } catch {
+        std.json.Bad {..} => fail Invalid {message:"拡張の定義を読み取れません。JSONの例を確認してください"}
+    }
+    check(op)?
+    for other in operations {
+        if other.name == op.name { fail Invalid {message:"同じ名前の拡張が登録されています"} }
+    }
+    operations.push(move op)
+}
+
+pub fn apply(op:Operation,source:str) -> str fails {Invalid} {
+    check(op)?
+    let limit = 1024u64*1024
+    if source.is_empty() || source.len()>limit { fail Invalid {message:"1 MiB 以内の本文か選択範囲を指定してください"} }
+    let result = source.clone()
+    for rule in op.rules {
+        let cursor = 0u64
+        let text = ""
+        loop {
+            let at = result.find_from(rule.find,cursor) ?? break
+            if text.len()+at-cursor+rule.replace.len() > limit { fail Invalid {message:"拡張の出力が1 MiBを超えます"} }
+            text.push(result[cursor..at])
+            text.push(rule.replace)
+            cursor = at+rule.find.len()
+        }
+        if text.len()+result.len()-cursor > limit { fail Invalid {message:"拡張の出力が1 MiBを超えます"} }
+        text.push(result[cursor..])
+        result = move text
+    }
+    if result.trim().is_empty() { fail Invalid {message:"空の出力では原稿を置換できません"} }
+    result
+}
+
+test "local extension registration refuses invalid rules and output expansion without changing source" {
+    let ops = Vec.new<Operation>()
+    register(mut ops,example())?
+    assert (try register(mut ops,example())).is_err()
+    assert (try register(mut ops,r#"{"version":1,"name":"消す","rules":[{"find":"","replace":"a"}]}"#)).is_err()
+    assert apply(ops[0],"待って・・・まだ...")? == "待って……まだ……"
+    let op = Operation {version:1,name:"増幅",rules:Vec.filled<Rule>(22,Rule {find:"a",replace:"aa"})}
+    assert (try apply(op,"a")).is_err()
+    assert ops.len()==1
+}

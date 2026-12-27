@@ -8,6 +8,7 @@ priv fn model_status(s: AppState) -> str {
         .Loading => "読込中",
         .Ready => if m.stats.cancelled { "停止済み" } else if m.stats.limited { "出力上限" } else if m.stats.generated_tokens > 0 { "生成完了" } else { "準備完了" },
         .Generating => "生成中",
+        .Searching => "意味検索中",
         .Stopping => "停止中",
         .Unloading => "解放中",
         .Failed => "エラー"
@@ -58,6 +59,9 @@ priv fn models_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64)
         button(mut f,.Right,mut side,"既定モデルに設定","model-default",false)
         button(mut f,.Right,mut side,"登録解除（ファイル保持）","model-remove",false)
     }
+    button(mut f,.Center,mut y,"用途別モデルと指示…","profile-menu",false)
+    semantic_model_view(mut f,s,mut y)
+    vision_model_view(mut f,s,mut y)
     heading(mut f,.Center,mut y,"実行中のモデル")
     paragraph(mut f,.Center,mut y,model_status(s))
     if s.model.loaded.is_some() {
@@ -99,6 +103,13 @@ priv fn models_update(mut s: AppState,disk: app.disk.Bus) {
         s.loaded_path = s.loading_path.clone()
         s.loading_path = ""
         notice(mut s,"モデルを読み込みました",false)
+    }
+    if s.model.status == .Ready && s.model.loaded is .Some(info) && info.vision {
+        let key = vision_projector_key(s)
+        if studio.get(s.settings.options,key) != info.projector_path {
+            studio.set(mut s.settings.options,key,info.projector_path)
+            send_disk(mut s,disk,.Settings(s.settings.clone()))
+        }
     }
     if s.model.status == .Empty || (s.model.status == .Failed && s.model.loaded.is_none()) {
         s.loaded_path = ""
@@ -161,6 +172,7 @@ priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: 
     if index >= b.work.settings.registered.len() { return true }
     let model = b.work.settings.registered[index]
     if cmd.id == "model-load" {
+        if !profile_supported(model,"執筆") { fail store.Error { message:"文章生成は対応を確認した Gemma 4 モデルを選んでください" } }
         let path = model.path.clone()
         let backend = model.backend.clone()
         if backend != "cpu" && backend != "vulkan" && backend != "hip" { fail store.Error { message:"バックエンドを選択してください" } }
@@ -178,6 +190,11 @@ priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: 
         if studio.get(b.work.settings.options,"Analysis Model")==model.path {
             studio.set(mut b.work.settings.options,"Analysis Model","")
         }
+        for purpose in studio.profiles.uses() {
+            let key = studio.profiles.model_key(purpose)
+            if studio.get(b.work.settings.options,key) == model.path { studio.set(mut b.work.settings.options,key,"") }
+        }
+        b.work.settings.options.retain({ x => x.key != "Image Projector: ${model.path}" })
         let remaining = Vec.new<studio.Model>()
         for i in 0..b.work.settings.registered.len() {
             if i != index { remaining.push(b.work.settings.registered[i].clone()) }

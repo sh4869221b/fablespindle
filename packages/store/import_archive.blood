@@ -1,0 +1,114 @@
+namespace store
+
+// ZIP is the container format used by EPUB. Read into owned buffers without
+// calling a native extraction API capable of writing files or creating links.
+pub shareable extern service ImportArchive {
+    fn locale(mask:i32,name:std.ffi.CStr,base:u64) -> u64 = "newlocale"
+    fn use_locale(locale:u64) -> u64 = "uselocale"
+    fn free_locale(locale:u64) = "freelocale"
+    fn reader() -> u64 = "archive_read_new"
+    fn zip(a:u64) -> i32 = "archive_read_support_format_zip"
+    fn open(a:u64,path:std.ffi.CStr,block:u64) -> i32 = "archive_read_open_filename"
+    fn next(a:u64,mut entry:u64) -> i32 = "archive_read_next_header"
+    fn path(e:u64) -> Option<std.ffi.CStr> = "archive_entry_pathname_utf8"
+    fn raw_path(e:u64) -> Option<std.ffi.CStr> = "archive_entry_pathname"
+    fn size(e:u64) -> i64 = "archive_entry_size"
+    fn kind(e:u64) -> u32 = "archive_entry_filetype"
+    fn hardlink(e:u64) -> u64 = "archive_entry_hardlink"
+    fn symlink(e:u64) -> u64 = "archive_entry_symlink"
+    fn encrypted(e:u64) -> i32 = "archive_entry_is_encrypted"
+    fn data(a:u64,@ptr mut bytes:[u8],capacity:u64) -> i64 = "archive_read_data"
+    fn free(a:u64) -> i32 = "archive_read_free"
+}
+
+pub struct ImportedFile { pub path:str, pub bytes:Vec<u8> }
+
+priv fn import_archive_path(path:str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("\\") || path.contains(":") { return false }
+    for ch in path.chars() { if ch < 32 || ch == 127 { return false } }
+    for part in std.text.split(path,"/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+pub fn read_zip_import(path:str) -> Vec<ImportedFile>
+    needs {ImportArchive,std.mem.Arena} fails {Error} {
+    try {
+        // libarchive converts ZIP names through the calling thread's C
+        // locale, even when the entry carries an explicit UTF-8 flag.
+        // Select UTF-8 for this synchronous read without changing the UI
+        // or another worker's process-wide locale.
+        let locale = ImportArchive.locale(1,std.ffi.CStr.from_str("C.UTF-8")?,0)
+        if locale == 0 { fail Error {message:"ZIPのUTF-8ファイル名を扱うロケールが利用できません"} }
+        defer ImportArchive.free_locale(locale)
+        let previous = ImportArchive.use_locale(locale)
+        if previous == 0 { fail Error {message:"ZIPのファイル名のロケールを設定できません"} }
+        defer { let _ = ImportArchive.use_locale(previous) }
+        let native = std.ffi.CStr.from_str(path)?
+        let a = ImportArchive.reader()
+        if a == 0 { fail Error {message:"ZIPを読み込めません"} }
+        defer { let _ = ImportArchive.free(a) }
+        if ImportArchive.zip(a) != 0 || ImportArchive.open(a,native,32768) != 0 {
+            fail Error {message:"ZIPファイルを開けませんでした"}
+        }
+        let files = Vec.new<ImportedFile>()
+        let names = Set.new<str>()
+        let total = 0u64
+        let count = 0u64
+        let chunk = Vec.filled<u8>(32768,0)
+        loop {
+            let entry = 0u64
+            let status = ImportArchive.next(a,mut entry)
+            if status == 1 { break }
+            if status != 0 || entry == 0 { fail Error {message:"ZIPの項目を読み込めませんでした"} }
+            count += 1
+            if count > 10000 { fail Error {message:"ZIP内のファイル数が上限を超えています"} }
+            let utf8_name = ImportArchive.path(entry)
+            let name = if utf8_name.is_some() { utf8_name } else { ImportArchive.raw_path(entry) }
+            let .Some(cname) = name else {
+                fail Error {message:"ZIP内のファイル名が不正です"}
+            }
+            let name = cname.to_str()?
+            let kind = ImportArchive.kind(entry)
+            if kind == 16384 && name.ends_with("/") { name = name[..name.len()-1].clone() }
+            if !import_archive_path(name) || ImportArchive.hardlink(entry) != 0 || ImportArchive.symlink(entry) != 0 {
+                fail Error {message:"ZIP内に安全に取り込めないパスがあります"}
+            }
+            if ImportArchive.encrypted(entry) != 0 { fail Error {message:"暗号化ZIPには対応していません"} }
+            if kind == 16384 { continue }
+            if kind != 32768 || !names.insert(name.clone()) {
+                fail Error {message:"ZIP内のファイルの種類または重複パスが不正です"}
+            }
+            let size = ImportArchive.size(entry)
+            if size > 134217728 { fail Error {message:"ZIP内のファイルが128MiBを超えています"} }
+            let bytes = std.bytes.Writer.new()
+            loop {
+                let n = ImportArchive.data(a,mut chunk,32768)
+                if n < 0 { fail Error {message:"ZIP内のファイルを展開できませんでした"} }
+                if n == 0 { break }
+                let len = n.to_u64()
+                total += len
+                if len > chunk.len() || bytes.len()+len > 134217728 || total > 536870912 {
+                    fail Error {message:"ZIPの展開サイズが上限を超えています"}
+                }
+                bytes.push_bytes(chunk[..len])
+            }
+            if size >= 0 && bytes.len() != size.to_u64() { fail Error {message:"ZIP内のファイルサイズが一致しません"} }
+            files.push(ImportedFile {path:move name,bytes:std.bytes.Writer.into_vec(move bytes)})
+        }
+        for name in names.items_view() {
+            let prefix = ""
+            let parts = std.text.split(name,"/")
+            for i in 0..parts.len()-1 {
+                if i > 0 { prefix.push("/") }
+                prefix.push(parts[i])
+                if names.contains(prefix) { fail Error {message:"ZIP内でファイルとディレクトリのパスが重複しています"} }
+            }
+        }
+        files
+    } catch {
+        Error {message} => fail Error {message},
+        std.Malformed {..} => fail Error {message:"ZIPのファイル名をUTF-8で解釈できません"}
+    }
+}

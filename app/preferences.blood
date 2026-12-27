@@ -45,6 +45,8 @@ priv fn settings_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f6
     preference_toggle(mut f,p,mut y,pref_text(p,"行の折り返し","Word Wrap"),"prefs-wrap",p.wrap)
     row(mut f,.Center,mut y,8.0,card_item(.Divider,"","","",0))
 
+    button(mut f,.Center,mut y,pref_text(p,"用途別モデルと指示…","Models and prompts by task…"),"profile-menu",false)
+    button(mut f,.Center,mut y,pref_text(p,"ローカル拡張…","Local extensions…"),"extension-menu",false)
     generation_preferences(mut f,s,mut y)
     row(mut f,.Center,mut y,8.0,card_item(.Divider,"","","",0))
     caption(mut f,.Center,mut y,pref_text(p,"保存先","Storage"))
@@ -154,7 +156,7 @@ priv fn english_page(page: Page) -> str {
         .History => "Generation History", .Summary => "Chapter Summary & Story",
         .Export => "Export", .Batch => "Batch", .Jobs => "Jobs", .Models => "Models",
         .Settings => "Settings", .Map => "Mind Map", .Timeline => "Timeline",
-        .Analyze => "Analysis", .Review => "Review"
+        .Analyze => "Analysis", .Review => "Review", .Foreshadowing => "Foreshadowing", .Relations => "Relationships"
     }
 }
 

@@ -49,7 +49,7 @@ priv fn new_job(s:AppState,kind:str,operation:str) -> studio.Job needs { std.sys
 
 priv fn job_retry_keys(j:studio.Job) -> Vec<str> {
     let keys:Vec<str> = ["追加指示","Temperature","文脈量","Max Tokens","再試行回数"]
-    if j.kind == "Map" || stage_kind(j.stage).is_some() || j.stage == "本文解析" || j.stage == "作品情報" {
+    if j.kind == "Map" || stage_kind(j.stage).is_some() || j.stage == "本文解析" || j.stage == "作品情報" || j.stage == "詳細レビュー" {
         keys.push("JSON修復")
     }
     keys
@@ -277,11 +277,19 @@ priv fn dispatch_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,job:s
         if index >= s.project.chapters.len() { fail store.Error { message:"対象の章が削除されています" } }
         if index != s.nav.chapter { fail store.Error { message:"対象の章に移動して再開してください" } }
     }
+    if studio.job_index(s.jobs,j.id) == s.jobs.len() {
+        j.model = job_model(s,j)
+        if !j.model.is_empty() && !load_for_job(mut s,models,j)? {
+            s.selected_job = j.id.clone()
+            remember_job(mut s,disk,j)
+            return
+        }
+    }
     j.attempts += 1
     j.status = "Running"
     j.error = ""
     let (run,opts) = prepare_run(s,stage_kind(j.stage),j.operation,j)?
-    let prompt = "${run.record.prompt}\n\n${run.record.context}"
+    let prompt = if j.kind == "Vision" { run.record.prompt.clone() } else { "${run.record.prompt}\n\n${run.record.context}" }
     let repair = studio.get(j.options,"JSON修復")
     if !repair.is_empty() {
         if run.kind.is_none() && !run.mapping { fail store.Error { message:"構造化候補でのみ JSON を修復できます" } }
@@ -290,8 +298,12 @@ priv fn dispatch_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,job:s
         s.model.stats = inference.Stats {}
         s.model.output = repair
         studio.set(mut j.options,"JSON修復","")
-    } else if !app.model.submit(models,mut s.model,.Generate { prompt,options:move opts }) {
-        fail store.Error { message:"生成を開始できません" }
+    } else {
+        let lookup = semantic_input(s,s.project,run,opts)
+        let request = if lookup.is_some() {
+            app.model.Request.GenerateSemantic(app.model.GroupInput {prompt,options:move opts,semantic:move lookup})
+        } else { app.model.Request.Generate {prompt,options:move opts} }
+        if !app.model.submit(models,mut s.model,move request) { fail store.Error { message:"生成を開始できません" } }
     }
     j.generation_id = run.record.id.clone()
     s.running = j.id.clone()

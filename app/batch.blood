@@ -21,16 +21,23 @@ priv fn batch_setup(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     let fields = batch_options(s)
     let keys = studio.batch.options()
     caption(mut f,.Center,mut y,"新しい作品を本棚に追加します。既存の原稿は変更しません。")
+    pair(mut f,.Center,mut y,("条件を保存…","template-save"),("テンプレートを選択…","template-list"))
     for i in 0..keys.len() {
         let key = keys[i]
         let value = studio.get(fields,key)
         if key == "変奏する項目" && studio.get(fields,"モード") != "Variation" { continue }
         let label = if key == "作品数" { "作品数（1〜100）" } else { key.clone() }
         entry(mut f,.Center,mut y,label,value,"batch-field",i)
+        if key == "モード" && value == "Shared World" {
+            let title = "共有元の作品を選択…"
+            for p in s.library { if p.id == studio.get(fields,"共有元") { title = p.title.clone() } }
+            button(mut f,.Center,mut y,"共有する世界設定  ·  $title","batch-world",false)
+        }
     }
     heading(mut f,.Right,mut side,"制作条件の確認")
     let options = studio.get(fields,"モード")
     paragraph(mut f,.Right,mut side,if options == "Independent" { "独立制作。各作品に独自のプロットと人物を生成します。" }
+        else if options == "Shared World" { "共有世界。選択した作品の世界設定を各作品に複製し、主人公と物語を個別に作ります。" }
         else { "変奏。基本アイデアやプロットを共有し、指定した要素を変えます。" })
     paragraph(mut f,.Right,mut side,"生成する企画・設定・章は新規作品の下書きです。本文解析の候補は作品ごとに確認して採用できます。")
     button(mut f,.Right,mut side,"制作を開始…","batch-start",true)
@@ -113,9 +120,10 @@ priv fn batch_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
 // Count saved stages, including post-processing, rather than estimating time.
 priv fn batch_percent(j:studio.Job) -> u64 {
     if j.status == "Completed" { return 100 }
-    let stages = ["企画","設定","人物","プロット"]
+    let stages:Vec<str> = if studio.get(j.options,"モード") == "Shared World" { ["企画","人物","プロット"] }
+        else { ["企画","設定","人物","プロット"] }
     let written = stages.len()+4*j.total
-    let per_chapter = if studio.batch.enabled(j.options,"最終設定再構築") { 8u64 } else { 2u64 }
+    let per_chapter = if studio.batch.enabled(j.options,"最終設定再構築") { 11u64 } else { 2u64 }
     let analysis = if studio.batch.analysis_needed(j.options) { per_chapter*j.total } else { 0u64 }
     let metadata = if studio.batch.metadata_needed(j.options) { 1u64 } else { 0u64 }
     let publishing = 0u64
@@ -124,13 +132,16 @@ priv fn batch_percent(j:studio.Job) -> u64 {
         if studio.batch.enabled(j.options,key) { publishing += 1 }
         if !studio.get(j.options,"出力済み $key").is_empty() { exported += 1 }
     }
-    let total = written+analysis+metadata+publishing
+    let checks = if studio.batch.enabled(j.options,"整合性検査") { 1+j.total*2 } else { 0u64 }
+    let total = written+analysis+metadata+checks+publishing
     let done = 0u64
     for stage in stages {
         if j.stage == stage { return done*100/total }
         done += 1
     }
-    if j.stage == "一括出力" { done = written+analysis+metadata+exported }
+    if j.stage == "一括出力" { done = written+analysis+metadata+checks+exported }
+    else if j.stage == "整合性検査" { done = written+analysis+metadata }
+    else if j.stage == "詳細レビュー" { done = written+analysis+metadata+1+j.cursor*2 }
     else if j.stage == "作品情報" { done = written+analysis }
     else if j.stage == "本文解析" {
         let pass = std.num.parse_u64(studio.get(j.options,"抽出段階")) ?? 0u64
@@ -226,6 +237,7 @@ priv fn batch_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Actio
             let saved = b.work.jobs[selected].options
             let fields = studio.batch.defaults(b.work.settings)
             for field in mut fields { field.value = studio.get(saved,field.key) }
+            studio.set(mut fields,"共有元",studio.get(saved,"共有元"))
             studio.set(mut fields,"EPUB 文字組み",studio.get(saved,"EPUB 文字組み"))
             b.work.batch_fields = move fields
         }
@@ -234,6 +246,17 @@ priv fn batch_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Actio
     }
     let fields = batch_options(b.work)
     let keys = studio.batch.options()
+    if id == "batch-world" {
+        if b.work.library.is_empty() { fail store.Error {message:"世界設定のある作品を先に作成してください"} }
+        dialog(mut b,"batch-world","世界設定の共有元を選択","",0)
+        return true
+    }
+    if id == "batch-world-pick" && cmd.index < b.work.library.len() {
+        studio.set(mut fields,"共有元",b.work.library[cmd.index].id)
+        b.work.batch_fields = move fields
+        dismiss(mut b)
+        return true
+    }
     if id == "batch-start" {
         let plan = try { studio.batch.configure(fields)? } catch { studio.batch.Invalid {message} => fail store.Error {message} }
         let _ = probability("Temperature",studio.get(fields,"Temperature"))?
@@ -263,7 +286,7 @@ priv fn batch_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Actio
         let key = keys[cmd.index]
         let value = studio.get(fields,key)
         let next = match key {
-            "モード" => cycle_choice(value,["Independent","Variation"]),
+            "モード" => cycle_choice(value,["Independent","Variation","Shared World"]),
             "並行度" => cycle_choice(value,["1","2","4","Auto"]),
             "Seed Strategy" => cycle_choice(value,["Fixed","Increment","Random"]),
             "モデル" => {

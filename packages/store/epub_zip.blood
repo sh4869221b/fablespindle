@@ -10,19 +10,21 @@ priv struct EpubZip {
 
 priv fn add_epub_entry(mut zip:EpubZip, name:str, data:[u8])
     fails {Error} {
-    if zip.count == 65535 || data.len() >= std.u32.MAX.to_u64() ||
+    if zip.count == 65535 || name.len()>65535 || data.len() >= std.u32.MAX.to_u64() ||
         zip.bytes.len()+30+name.len()+data.len() >= std.u32.MAX.to_u64() ||
         zip.index.len()+46+name.len() >= std.u32.MAX.to_u64() {
-        fail Error { message:"EPUBのサイズがZIPの上限を超えています" }
+        fail Error { message:"書き出すデータのサイズがZIPの上限を超えています" }
     }
     let offset = zip.bytes.len().to_u32()
     let name_len = name.len().to_u16()
     let length = data.len().to_u32()
     let crc = std.hash.crc32(data)
+    let flags = 0u16
+    for ch in name.chars() { if ch > 127 { flags = 2048; break } }
 
     zip.bytes.push_u32_le(0x04034b50)
     zip.bytes.push_u16_le(20)
-    zip.bytes.push_u16_le(0) // flags (internal entry names are ASCII)
+    zip.bytes.push_u16_le(flags)
     zip.bytes.push_u16_le(0) // stored, no deflate
     zip.bytes.push_u16_le(0)
     zip.bytes.push_u16_le(33) // 1980-01-01, the earliest DOS date
@@ -37,7 +39,7 @@ priv fn add_epub_entry(mut zip:EpubZip, name:str, data:[u8])
     zip.index.push_u32_le(0x02014b50)
     zip.index.push_u16_le(20)
     zip.index.push_u16_le(20)
-    zip.index.push_u16_le(0)
+    zip.index.push_u16_le(flags)
     zip.index.push_u16_le(0)
     zip.index.push_u16_le(0)
     zip.index.push_u16_le(33)

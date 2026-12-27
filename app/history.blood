@@ -10,6 +10,12 @@ pub struct Run {
     pub end: u64 = 0
     pub source: str = ""
     pub limit: u32 = 0
+    pub derivative: str = ""
+    pub extension: bool = false
+    pub rewrite: bool = false
+    pub whole: bool = false
+    pub continuation: bool = false
+    pub revisions: Vec<Revision> = []
     pub mapping: bool = false
     pub map_nodes: Vec<studio.MapCandidate> = []
 }
@@ -44,6 +50,14 @@ priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     paragraph(mut f,.Right,mut side,"${current.duration_us/1000} ms   ·   ${current.tokens_sec.to_u64()} tok/s   ·   seed ${current.seed}")
     caption(mut f,.Right,mut side,"出力")
     paragraph(mut f,.Right,mut side,current.output)
+    if !current.before.is_empty() {
+        caption(mut f,.Right,mut side,"改稿前")
+        paragraph(mut f,.Right,mut side,current.before)
+        if !current.applied.is_empty() {
+            caption(mut f,.Right,mut side,"採用した本文")
+            paragraph(mut f,.Right,mut side,current.applied)
+        }
+    }
     caption(mut f,.Right,mut side,"指示")
     paragraph(mut f,.Right,mut side,current.prompt)
     caption(mut f,.Right,mut side,"参照した内容")

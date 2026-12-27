@@ -1,0 +1,213 @@
+namespace app
+
+@derive(Copy)
+pub struct StyleState {
+    pub visible:bool = false
+    pub selected:u64 = std.u64.MAX
+    pub pending:bool = false
+}
+
+priv fn shown_style(s:AppState) -> Option<studio.style.Profile> {
+    if s.style.selected < s.project.style_profiles.len() { .Some(s.project.style_profiles[s.style.selected].clone()) }
+    else { s.project.style_draft.clone() }
+}
+
+priv fn style_sources(mut f:app.ui.Frame,s:AppState,mut y:f64,profile:studio.style.Profile) {
+    heading(mut f,.Center,mut y,"解析対象の原稿")
+    if !studio.style.current(s.project,profile) {
+        row(mut f,.Center,mut y,42.0,card_item(.Warning,"文体分析後に元の章が更新・変更されています","","",0))
+    }
+    for source in profile.sources {
+        let n = outline_find(s.project,source.id)
+        let title = if n < s.project.chapters.len() { "第${n+1}章 ${s.project.chapters[n].title}" }
+            else { "${source.title}（元の章が見つかりません）" }
+        row(mut f,.Center,mut y,44.0,card_item(.Item,title,"計測 ${source.characters} 文字",
+            if n < s.project.chapters.len() { "planning-chapter-open" } else { "" },n))
+    }
+}
+
+priv fn style_metrics(mut f:app.ui.Frame,mut side:f64,profile:studio.style.Profile) {
+    let m = profile.metrics
+    heading(mut f,.Right,mut side,"本文の計測結果")
+    paragraph(mut f,.Right,mut side,"${m.characters} 文字 · ${m.sentence_count} 文")
+    caption(mut f,.Right,mut side,"平均文長  ${studio.style.decimal(m.average_sentence)} 文字")
+    caption(mut f,.Right,mut side,"会話・引用  ${studio.style.decimal(m.dialogue_percent)}%")
+    caption(mut f,.Right,mut side,"地の文  ${studio.style.decimal(m.narration_percent)}%")
+    caption(mut f,.Right,mut side,"25文字以下の短文  ${m.short_sentences} 文")
+    caption(mut f,.Right,mut side,"70文字以上の長文  ${m.long_sentences} 文")
+    caption(mut f,.Right,mut side,"表記の傾向")
+    paragraph(mut f,.Right,mut side,"漢字 ${m.kanji_characters} / ひらがな ${m.hiragana_characters} / カタカナ ${m.katakana_characters} / アルファベット ${m.alphabet_characters}")
+    paragraph(mut f,.Right,mut side,"漢字・カタカナ・英字の連続表記 ${m.lexical_runs} 個 / 異なる表記 ${m.lexical_types} 種")
+    caption(mut f,.Right,mut side,"推定に使用した語句・文末の出現回数")
+    for evidence in m.evidence { paragraph(mut f,.Right,mut side,"${evidence.key}: ${evidence.value}") }
+    paragraph(mut f,.Right,mut side,"空白・Markdown見出し・コードフェンスを除くUnicode文字を計測。会話・引用は引用符から数えます。人称・視点・描写等は語句と文末を基にした推定です。")
+}
+
+pub fn style_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
+    if !has_project(s) { return }
+    button(mut f,.Center,mut y,"本文解析・再構築のレビューに戻る","style-close",false)
+    heading(mut f,.Center,mut y,"文体プロファイル")
+    pair(mut f,.Center,mut y,("全章の文体を計測","style-all"),("現在の章を計測","style-chapter"))
+    if s.style.pending { paragraph(mut f,.Center,mut y,"保存済みの原稿を文体分析しています…") }
+    let active = studio.style.selected(s.project)
+    if active < s.project.style_profiles.len() {
+        paragraph(mut f,.Center,mut y,"執筆に使用するプロファイル: ${s.project.style_profiles[active].title}")
+        button(mut f,.Center,mut y,"プロファイルの使用を解除","style-clear",false)
+    } else { caption(mut f,.Center,mut y,"執筆に使用するプロファイルは未選択です") }
+    if s.project.style_draft is .Some(draft) {
+        let item = card_item(.Item,draft.title,"確認待ち · ${draft.metrics.characters} 文字","style-select",std.u64.MAX)
+        item.selected = s.style.selected >= s.project.style_profiles.len()
+        row(mut f,.Center,mut y,60.0,move item)
+    }
+    caption(mut f,.Center,mut y,"確認済みのプロファイル")
+    for i in 0..s.project.style_profiles.len() {
+        let p = s.project.style_profiles[i]
+        let item = card_item(.Item,p.title,if i == active { "執筆に使用中" } else { "${p.sources.len()} 章" },"style-select",i)
+        item.selected = s.style.selected == i
+        row(mut f,.Center,mut y,56.0,move item)
+    }
+    let .Some(profile) = shown_style(s) else {
+        heading(mut f,.Right,mut side,"文体の測定")
+        paragraph(mut f,.Right,mut side,"原稿の語彙・文長・文末を計測して文体の候補を作成します。")
+        return
+    }
+    let draft = s.style.selected >= s.project.style_profiles.len()
+    style_sources(mut f,s,mut y,profile)
+    heading(mut f,.Right,mut side,if draft { "推定内容を確認" } else { "確認済みプロファイル" })
+    entry(mut f,.Right,mut side,"プロファイル名",profile.title,"style-edit",s.style.selected)
+    for key in studio.style.keys() {
+        entry(mut f,.Right,mut side,key,studio.get(profile.fields,key),"style-edit",s.style.selected)
+    }
+    if draft {
+        paragraph(mut f,.Right,mut side,"推定内容はこのままでは執筆に反映されません。必要に応じて修正して確認してください。")
+        button(mut f,.Right,mut side,"確認して保存…","style-save",true)
+        button(mut f,.Right,mut side,"候補を取り下げる…","style-discard",false)
+    } else {
+        button(mut f,.Right,mut side,if active == s.style.selected { "使用を解除" } else { "執筆に使う" },
+            if active == s.style.selected { "style-clear" } else { "style-use" },true)
+        button(mut f,.Right,mut side,"プロファイルを削除…","style-delete",false)
+    }
+    style_metrics(mut f,mut side,profile)
+}
+
+priv fn edit_style(mut b:Book,index:u64,key:str,value:str) fails {store.Error} {
+    if std.text.grapheme_count(value) > 120 { fail store.Error {message:"プロファイルの入力は120文字以下です"} }
+    if key == "プロファイル名" && value.is_empty() { fail store.Error {message:"プロファイル名を入力してください"} }
+    if key != "プロファイル名" && !studio.style.keys().contains(key) { fail store.Error {message:"不明な文体項目です"} }
+    if index < b.work.project.style_profiles.len() {
+        if key == "プロファイル名" { b.work.project.style_profiles[index].title = value.clone() }
+        else { studio.set(mut b.work.project.style_profiles[index].fields,key,value) }
+    } else if b.work.project.style_draft is .Some(old) {
+        let draft = old.clone()
+        if key == "プロファイル名" { draft.title = value.clone() }
+        else { studio.set(mut draft.fields,key,value) }
+        b.work.project.style_draft = .Some(move draft)
+    }
+}
+
+pub fn style_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let applying = cmd.id == "apply" && b.work.nav.key == "style-edit"
+    let confirming = cmd.id == "confirm" && b.work.nav.key.starts_with("style-")
+    if !applying && !confirming && !cmd.id.starts_with("style-") { return false }
+    if !has_project(b.work) { return true }
+    if applying {
+        let index = b.work.nav.index
+        let key = b.work.nav.title.clone()
+        let value = b.field.body.trim()
+        edit_style(mut b,index,key,value)?
+        dismiss(mut b)
+        modified(mut b.work)
+        return true
+    }
+    if confirming {
+        let key = b.work.nav.key.clone()
+        let index = b.work.nav.index
+        if key == "style-save" {
+            let .Some(old) = b.work.project.style_draft else { return true }
+            let candidate = old.clone()
+            if candidate.metrics.characters == 0 { fail store.Error {message:"文体を計測できる本文がありません"} }
+            candidate.id = store.new_id()?
+            candidate.created = std.sys.Clock.wall().ns
+            b.work.project.style_profiles.push(move candidate)
+            b.work.style.selected = b.work.project.style_profiles.len()-1
+            b.work.project.style_draft = .None
+        } else if key == "style-delete" && index < b.work.project.style_profiles.len() {
+            let id = b.work.project.style_profiles[index].id.clone()
+            b.work.project.style_profiles.retain({ p => p.id != id })
+            if b.work.project.style_selected == id { b.work.project.style_selected = "" }
+            b.work.style.selected = std.u64.MAX
+        } else if key == "style-discard" {
+            b.work.project.style_draft = .None
+        } else { return false }
+        dismiss(mut b)
+        modified(mut b.work)
+        return true
+    }
+    match cmd.id {
+        "style-open" => {
+            b.work.style.visible = true
+            let chosen = studio.style.selected(b.work.project)
+            b.work.style.selected = if b.work.project.style_draft.is_some() { std.u64.MAX }
+                else if chosen < b.work.project.style_profiles.len() { chosen }
+                else if !b.work.project.style_profiles.is_empty() { 0u64 }
+                else { std.u64.MAX }
+        },
+        "style-close" => { b.work.style.visible = false },
+        "style-all" | "style-chapter" => {
+            if b.work.style.pending { fail store.Error {message:"文体分析を実行中です"} }
+            let chapter_id = ""
+            if cmd.id == "style-chapter" {
+                if b.work.nav.chapter >= b.work.project.chapters.len() { fail store.Error {message:"対象章を選択してください"} }
+                chapter_id = b.work.project.chapters[b.work.nav.chapter].id.clone()
+            }
+            if b.work.dirty {
+                if !b.work.settings.autosave { fail store.Error {message:"原稿を先に保存してください"} }
+                save(mut b.work,disk)
+            }
+            let id = b.work.project.id.clone()
+            b.work.style.pending = true
+            b.work.style.selected = std.u64.MAX
+            send_disk(mut b.work,disk,.AnalyzeStyle {project_id:id,chapter_id})
+            notice(mut b.work,"文体の特徴を計測しています",false)
+        },
+        "style-select" => {
+            b.work.style.selected = cmd.index
+            app.ui.scroll(mut b.work.frame,.Right,-1.0e9)
+            if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true; b.work.frame.narrow_left = false }
+        },
+        "style-edit" => {
+            let .Some(profile) = shown_style(b.work) else { return true }
+            let value = if cmd.name == "プロファイル名" { profile.title.clone() }
+                else { studio.get(profile.fields,cmd.name) }
+            input(mut b,cmd.name,cmd.id,cmd.index,value)
+        },
+        "style-save" => {
+            if b.work.project.style_draft.is_some() {
+                dialog(mut b,"confirm","文体プロファイルの保存","style-save",0)
+                b.work.confirm_text = "表示された人称・視点・文体等の候補を、確認済みプロファイルとして保存します。執筆への使用は保存後に選択できます。"
+            }
+        },
+        "style-use" => {
+            let n = b.work.style.selected
+            if n < b.work.project.style_profiles.len() {
+                b.work.project.style_selected = b.work.project.style_profiles[n].id.clone()
+                modified(mut b.work)
+            }
+        },
+        "style-clear" => { b.work.project.style_selected = ""; modified(mut b.work) },
+        "style-delete" => {
+            let n = b.work.style.selected
+            if n < b.work.project.style_profiles.len() {
+                let name = b.work.project.style_profiles[n].title.clone()
+                dialog(mut b,"confirm","プロファイルの削除","style-delete",n)
+                b.work.confirm_text = "「$name」を削除しますか？"
+            }
+        },
+        "style-discard" => {
+            dialog(mut b,"confirm","候補の取り下げ","style-discard",0)
+            b.work.confirm_text = "確認待ちの文体候補を取り下げますか？"
+        },
+        _ => return false
+    }
+    true
+}

@@ -1,0 +1,104 @@
+namespace app
+
+priv fn mark_name(kind:str) -> str {
+    if kind == "Highlight" { "ハイライト" } else if kind == "Note" { "ノート" } else { "しおり" }
+}
+
+priv fn mark_menu(mut f:app.ui.Frame,b:Book,mut y:f64) {
+    let n = b.work.nav.chapter
+    if n >= b.work.project.chapters.len() { return }
+    let c = b.work.project.chapters[n]
+    if b.work.nav.dialog == "mark-detail" {
+        let i = b.work.nav.index
+        if i >= c.marks.len() { return }
+        let m = c.marks[i]
+        paragraph(mut f,.Overlay,mut y,m.text)
+        button(mut f,.Overlay,mut y,"原稿の位置へ移動","mark-jump",true)
+        button(mut f,.Overlay,mut y,"内容を編集","mark-edit",false)
+        button(mut f,.Overlay,mut y,"今のカーソル・選択範囲に移動","mark-move",false)
+        if m.kind == "Highlight" {
+            let colors = ["黄","緑","青","桃"]
+            for k in 0u64..4u64 {
+                let item = card_item(.Button,colors[k],"","mark-color",k)
+                item.selected = k == m.color.to_u64()
+                row(mut f,.Overlay,mut y,36.0,move item)
+            }
+        }
+        button(mut f,.Overlay,mut y,"この目印を削除","mark-remove",false)
+        return
+    }
+    let options = ["Bookmark","Highlight","Note"]
+    for j in 0u64..3u64 {
+        let kind = options[j]
+        row(mut f,.Overlay,mut y,36.0,card_item(.Button,"${mark_name(kind)}を追加",kind,"mark-add",j))
+    }
+    caption(mut f,.Overlay,mut y,"この章の目印  ·  ${c.marks.len()}件")
+    for i in 0..c.marks.len() {
+        let m = c.marks[i]
+        row(mut f,.Overlay,mut y,50.0,card_item(.Item,"${mark_name(m.kind)}  ·  ${m.text}","位置 ${m.start}","mark-detail",i))
+    }
+}
+
+priv fn jump_mark(mut b:Book,mut l:app.layout.Layout,m:studio.Mark) {
+    if m.start > m.end || m.end > b.doc.body.len() || b.doc.body.floor_char_boundary(m.start) != m.start ||
+        b.doc.body.floor_char_boundary(m.end) != m.end { notice(mut b.work,"目印の位置を確認してください",true); return }
+    app.editor.place(mut b.doc,m.start,false)
+    app.editor.place(mut b.doc,m.end,true)
+    l.reveal = true
+    notice(mut b.work,"${mark_name(m.kind)}  ·  ${m.text}",false)
+}
+
+priv fn mark_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
+    needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let key = b.work.nav.key
+    let applying = cmd.id == "apply" && (key == "mark-new" || key == "mark-update")
+    if !cmd.id.starts_with("mark-") && !applying { return false }
+    let n = b.work.nav.chapter
+    if n >= b.work.project.chapters.len() { return true }
+    let start = app.editor.start(b.doc)
+    let end = app.editor.end(b.doc)
+    if cmd.id == "mark-menu" { dialog(mut b,"marks","しおり・ハイライト・ノート","",0); return true }
+    let i = if cmd.id == "mark-detail" { cmd.index } else { b.work.nav.index }
+    let kinds = ["Bookmark","Highlight","Note"]
+    if cmd.id == "mark-add" {
+        let kind = kinds[cmd.index]
+        if kind == "Highlight" && start == end { fail store.Error {message:"ハイライトする範囲を選択してください"} }
+        let initial = if kind == "Note" { "" } else if start == end { "しおり" }
+            else { b.doc.body[start..b.doc.body.floor_char_boundary(std.num.min(start+96,end))].clone() }
+        input(mut b,"${mark_name(kind)}の内容","mark-new",cmd.index,initial)
+        return true
+    }
+    if applying && key == "mark-new" {
+        let text = b.field.body.trim()
+        if text.is_empty() { fail store.Error {message:"内容を入力してください"} }
+        let m = studio.Mark {id:store.new_id()?,kind:kinds[i].clone(),text,start,end}
+        b.work.project.chapters[n].marks.push(move m)
+        let last = b.work.project.chapters[n].marks.len()-1
+        dialog(mut b,"mark-detail","目印の編集","",last)
+    } else {
+        if i >= b.work.project.chapters[n].marks.len() { fail store.Error {message:"対象の目印がありません"} }
+        let m = b.work.project.chapters[n].marks[i].clone()
+        if cmd.id == "mark-detail" { dialog(mut b,"mark-detail",mark_name(m.kind),"",i); return true }
+        if cmd.id == "mark-edit" { input(mut b,"目印の内容","mark-update",i,m.text); return true }
+        if cmd.id == "mark-jump" { dismiss(mut b); jump_mark(mut b,mut l,m); return true }
+        if applying {
+            let text = b.field.body.trim()
+            if text.is_empty() { fail store.Error {message:"内容を入力してください"} }
+            b.work.project.chapters[n].marks[i].text = text
+            dismiss(mut b)
+        } else if cmd.id == "mark-move" {
+            if m.kind == "Highlight" && start == end { fail store.Error {message:"新しい範囲を選択してください"} }
+            b.work.project.chapters[n].marks[i].start = start
+            b.work.project.chapters[n].marks[i].end = end
+            dismiss(mut b)
+        } else if cmd.id == "mark-color" {
+            b.work.project.chapters[n].marks[i].color = cmd.index.to_u32()
+        } else if cmd.id == "mark-remove" {
+            let _ = b.work.project.chapters[n].marks.try_remove(i)
+            dismiss(mut b)
+        }
+    }
+    app.editor.load_marks(mut b.doc,b.work.project.chapters[n].marks)
+    modified(mut b.work)
+    true
+}

@@ -19,7 +19,7 @@ pub fn options() -> Vec<str> {
 }
 
 pub fn finishes() -> Vec<str> {
-    ["最終設定再構築","全体要約","タイトル","サブタイトル","あらすじ","キーワード","タグ","基本レビュー","TXT","Markdown","EPUB"]
+    ["最終設定再構築","全体要約","タイトル","サブタイトル","あらすじ","キーワード","タグ","基本レビュー","整合性検査","TXT","Markdown","EPUB"]
 }
 
 pub fn value(fields:[studio.Field],key:str,initial:str) -> str {
@@ -37,7 +37,7 @@ pub fn defaults(prefs:studio.Settings) -> Vec<studio.Field> {
             "作品数" => "Default Novel Count", "並行度" => "Concurrency",
             "再試行回数" => "Failed Retry Count", _ => k.clone()
         }
-        if k == "モデル" { studio.set(mut fields,k,prefs.default_model) }
+        if k == "モデル" { studio.set(mut fields,k,value(prefs.options,studio.profiles.model_key("一括制作"),prefs.default_model)) }
         else { studio.set(mut fields,k,value(prefs.options,setting,values[i])) }
     }
     for key in finishes() {
@@ -74,7 +74,10 @@ pub fn configure(fields:[studio.Field]) -> Plan fails { Invalid } {
     if strategy != "Random" && strategy != "Fixed" && strategy != "Increment" { fail Invalid {message:"Seed Strategy が無効です"} }
     if strategy == "Increment" && seed.to_u64()+count-1 > std.u32.MAX.to_u64() { fail Invalid {message:"最後の作品が Seed の上限を超えます"} }
     let mode = studio.get(fields,"モード")
-    if mode != "Independent" && mode != "Variation" { fail Invalid {message:"制作モードを選択してください"} }
+    if mode != "Independent" && mode != "Variation" && mode != "Shared World" { fail Invalid {message:"制作モードを選択してください"} }
+    if mode == "Shared World" && studio.get(fields,"共有元").is_empty() {
+        fail Invalid {message:"共有する世界設定の作品を選択してください"}
+    }
     if mode == "Variation" && studio.get(fields,"共通プロット").trim().is_empty() && studio.get(fields,"基本アイデア").trim().is_empty() {
         fail Invalid {message:"変奏には共通プロットか基本アイデアを指定してください"}
     }
@@ -110,6 +113,8 @@ pub fn brief(plan:Plan,number:u64,seed:u32) -> str {
     if studio.get(fields,"モード") == "Variation" {
         line.push("共通アイデア：$base。共通プロット：${studio.get(fields,"共通プロット")}。")
         line.push("今回は ${studio.get(fields,"変奏する項目")} を変え、独自の展開を作る。")
+    } else if studio.get(fields,"モード") == "Shared World" {
+        line.push("共有世界の歴史や組織・技術・場所の設定を守り、主人公と物語を作品ごとに新しく作る。$base")
     } else {
         line.push("共通テーマから独立した人物、舞台、事件と結末を構成する。他作品の続編にはしない。$base")
     }

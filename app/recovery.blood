@@ -104,3 +104,40 @@ priv fn recovery_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd
     } else { return false }
     true
 }
+
+priv fn snapshot_required(s:AppState,cmd:Action) -> bool {
+    let key = s.nav.key
+    let plot = !s.project.plot.is_empty()
+    let outline = !s.project.chapters.is_empty()
+    if cmd.id == "plot_template" || cmd.id == "map-set-plot" { return plot }
+    if cmd.id == "outline_up" || cmd.id == "outline_down" { return outline }
+    if cmd.id == "apply" {
+        if key == "plot_edit_value" { return plot }
+        return outline && (key == "outline_add_value" || key == "outline_split_value" ||
+            key == "outline_edit_value" || key == "add_draft" || key == "edit_draft" ||
+            (key == "generation_option" && s.nav.index == 4))
+    }
+    if cmd.id == "confirm" {
+        if key == "series" && s.nav.index == 1 && outline {
+            let count = std.num.parse_u64(studio.get(s.project.meta,"目標章数")) ?? 0u64
+            return count > s.project.chapters.len()
+        }
+        if key == "analysis-plot" || key == "analysis-bulk" || key == "analysis-selected" ||
+            key == "outline_merge" || key == "outline_delete" || key == "continue-after" { return true }
+        if key == "analysis-accept" && s.nav.index < s.project.facts.len() {
+            let f = s.project.facts[s.nav.index]
+            return f.category == "Plot" || f.category == "Outline"
+        }
+    }
+    if cmd.id == "accept" || cmd.id == "accept-selected" {
+        let .Some(run) = s.generation.review else { return false }
+        if run.kind is .Some(.Plot) { return plot && run.derivative.is_empty() }
+        if run.kind is .Some(.Outline) { return outline }
+        if run.rewrite { return run.whole || run.source.len() >= 1024 }
+        if run.kind.is_none() && !run.mapping && run.record.operation != "続きを執筆" {
+            let n = outline_find(s.project,run.record.chapter_id)
+            return n < s.project.chapters.len() && !s.project.chapters[n].body.is_empty()
+        }
+    }
+    false
+}

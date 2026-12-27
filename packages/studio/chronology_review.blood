@@ -1,0 +1,255 @@
+namespace studio.chronology
+
+pub fn thread_statuses() -> Vec<str> {
+    ["Planned","Introduced","Developing","Resolved","Dropped"]
+}
+
+pub fn thread_status_label(status:str) -> str {
+    match status {
+        "Planned" => "計画中",
+        "Introduced" => "導入済み",
+        "Developing" => "展開中",
+        "Resolved" => "回収済み",
+        "Dropped" => "取り下げ",
+        _ => status.clone()
+    }
+}
+
+pub fn thread_candidate(f:studio.Fact) -> bool {
+    if !active(f) || f.classification == "Unknown" || f.value == "なし" || f.value == "不明" { return false }
+    let keys:Vec<str> = ["新規伏線","伏線の展開","回収済み伏線","未回収伏線"]
+    (f.category == "Foreshadowing" || f.category == "Summary" || f.category == "State") && keys.contains(f.key)
+}
+
+pub fn thread_candidate_label(f:studio.Fact) -> str {
+    match f.key {
+        "新規伏線" => "Introduced",
+        "伏線の展開" => "Developing",
+        "回収済み伏線" => "Resolved",
+        "未回収伏線" => "Possibly Unresolved",
+        _ => ""
+    }
+}
+
+pub fn thread_title(f:studio.Fact) -> str {
+    if f.name != "章" && f.name != "作品" && !f.name.is_empty() { f.name.clone() }
+    else { f.value.clone() }
+}
+
+pub fn has_source(thread:Thread,f:studio.Fact) -> bool {
+    let ref = source(f)
+    for prior in thread.sources { if same_source(prior,ref) { return true } }
+    false
+}
+
+pub fn thread_adopted(p:studio.Project,f:studio.Fact) -> bool {
+    for thread in p.foreshadowing { if has_source(thread,f) { return true } }
+    false
+}
+
+// Attach a confirmed analysis candidate without altering the chapter's
+// accepted summary/state or erasing an earlier planned resolution.
+pub fn attach_thread(mut thread:Thread,p:studio.Project,f:studio.Fact) -> bool {
+    if !thread_candidate(f) || has_source(thread,f) || chapter_index(p,f.chapter_id) >= p.chapters.len() { return false }
+    thread.sources.push(source(f))
+    thread.confidence = std.num.max(thread.confidence,f.confidence)
+    let chapter = f.chapter_id.clone()
+    if thread.description.is_empty() { thread.description = f.value.clone() }
+    match thread_candidate_label(f) {
+        "Introduced" => {
+            if thread.introduced.is_empty() || chapter_index(p,chapter) < chapter_index(p,thread.introduced) {
+                thread.introduced = chapter.clone()
+            }
+            if thread.status == "Planned" { thread.status = "Introduced" }
+        },
+        "Resolved" => {
+            // The user selected the particular source to confirm a resolution.
+            thread.actual_resolution = chapter.clone()
+            thread.status = "Resolved"
+        },
+        _ => {
+            if !thread.developments.contains(chapter) { thread.developments.push(chapter.clone()) }
+            if thread.status == "Planned" || thread.status == "Introduced" { thread.status = "Developing" }
+        }
+    }
+    true
+}
+
+pub struct SettingCandidate {
+    pub first:u64
+    pub second:u64
+    pub suggested:str
+    pub decision:str = ""
+    pub severity:str
+    pub confidence:u32
+}
+
+pub fn interpretations() -> Vec<str> {
+    ["正常な時間経過","設定矛盾","抽出誤り","別人物・別設定","未確認"]
+}
+
+priv fn subject(p:studio.Project,f:studio.Fact) -> str {
+    if !f.entity_id.is_empty() && entity_index(p,f.entity_id) < p.entities.len() { return f.entity_id.clone() }
+    let kind = studio.analysis.entity_kind(f.category)
+    if !kind.is_empty() {
+        let matches = studio.analysis.entities_named(p,kind,f.name)
+        if matches.len() == 1 { return p.entities[matches[0]].id.clone() }
+    }
+    std.text.lower(f.name.trim()).replace("　","").replace(" ","")
+}
+
+priv fn age(value:str) -> Option<u64> {
+    let clean = value.trim().replace("歳","").trim()
+    let parsed = std.num.parse_u64(clean) ?? return .None
+    .Some(parsed)
+}
+
+priv fn backward_scene(p:studio.Project,first:str,second:str) -> bool {
+    let earlier = chapter_index(p,first)
+    let later = chapter_index(p,second)
+    let first_rank = std.u64.MAX
+    let second_rank = std.u64.MAX
+    for e in p.entities {
+        if e.kind != "Event" { continue }
+        let (chapter,_) = text_position(p,e)
+        if chapter != earlier && chapter != later { continue }
+        let rank = std.num.parse_u64(studio.get(e.fields,"順序")) ?? std.u64.MAX
+        if chapter == earlier { first_rank = std.num.min(first_rank,rank) }
+        if chapter == later {
+            if studio.get(e.fields,"場面の種類") == "回想" { return true }
+            second_rank = std.num.min(second_rank,rank)
+        }
+    }
+    first_rank != std.u64.MAX && second_rank < first_rank
+}
+
+priv fn chapter_time(p:studio.Project,id:str) -> Time {
+    let found = Time {}
+    let chapter = chapter_index(p,id)
+    for e in p.entities {
+        if e.kind != "Event" { continue }
+        let (where,_) = text_position(p,e)
+        if where != chapter { continue }
+        let stamp = event_time(e)
+        if stamp.family == 0 { continue }
+        if found.family == 0 { found = stamp }
+        else if stamp.family != found.family || stamp.value/86400 != found.value/86400 {
+            return Time {}
+        }
+    }
+    found
+}
+
+priv fn suggest(p:studio.Project,first:studio.Fact,second:studio.Fact) -> (str,str) {
+    if first.classification == "Unknown" || second.classification == "Unknown" ||
+        std.num.min(first.confidence,second.confidence) < 50 { return ("抽出誤り","Warning") }
+    if second.category == "Character" && second.key == "年齢" {
+        if age(first.value) is .Some(a) && age(second.value) is .Some(b) {
+            let former = chapter_time(p,first.chapter_id)
+            let latter = chapter_time(p,second.chapter_id)
+            if former.family != 0 && former.family == latter.family {
+                let before = former.value/86400
+                let after = latter.value/86400
+                let days = std.num.max(before,after)-std.num.min(before,after)
+                let ages = std.num.max(a,b)-std.num.min(a,b)
+                let years = days/(if former.family == 1 { 372u64 } else { 365u64 })
+                if days == 0 || (after > before && b < a) || (after < before && b > a) ||
+                    ages > years+1 || (years > 1 && ages < years-1) {
+                    return ("設定矛盾","Warning")
+                }
+                return ("正常な時間経過","Info")
+            }
+            if first.chapter_id != second.chapter_id &&
+                ((b > a && !backward_scene(p,first.chapter_id,second.chapter_id)) ||
+                 (b < a && backward_scene(p,first.chapter_id,second.chapter_id))) {
+                return ("正常な時間経過","Info")
+            }
+        }
+    }
+    if first.classification == "Explicit" && second.classification == "Explicit" {
+        return ("設定矛盾","Warning")
+    }
+    ("抽出誤り・別人物などを確認","Info")
+}
+
+priv fn compare_key(f:studio.Fact) -> bool {
+    let keys:Vec<str> = match f.category {
+        "Character" => ["年齢","性別","外見","経歴","職業","所属","一人称","話し方","能力"],
+        "World" | "Rule" => ["世界のルール","制約","適用範囲","地理","国家","政治","経済","宗教","文化",
+            "歴史","技術","魔法","能力","種族","法律","慣習","用語"],
+        "Location" => ["地域","外観","内部","歴史"],
+        "Organization" => ["目的","思想","組織構造","リーダー","拠点"],
+        "Item" => ["所有者","能力","由来","現在位置"],
+        _ => []
+    }
+    keys.contains(f.key)
+}
+
+priv fn review_decision(p:studio.Project,first:studio.Fact,second:studio.Fact) -> str {
+    let a = source(first)
+    let b = source(second)
+    for decision in p.chronology_reviews {
+        if same_source(decision.first,a) && same_source(decision.second,b) { return decision.interpretation.clone() }
+    }
+    ""
+}
+
+pub fn setting_candidates(p:studio.Project) -> Vec<SettingCandidate> {
+    let ordered = Vec.new<u64>()
+    for i in 0..p.facts.len() {
+        let f = p.facts[i]
+        if active(f) && compare_key(f) && chapter_index(p,f.chapter_id) < p.chapters.len() { ordered.push(i) }
+    }
+    ordered.sort_by(|a:u64,b:u64| -> std.Ordering {
+        let first = p.facts[a]
+        let second = p.facts[b]
+        let ca = chapter_index(p,first.chapter_id)
+        let cb = chapter_index(p,second.chapter_id)
+        if ca != cb { return ca.cmp(cb) }
+        if first.start != second.start { return first.start.cmp(second.start) }
+        a.cmp(b)
+    })
+    let previous = Map.new<str,u64>()
+    let results = Vec.new<SettingCandidate>()
+    for i in ordered {
+        let f = p.facts[i]
+        let group:Vec<str> = [f.category.clone(),subject(p,f),f.key.clone()]
+        let key = std.json.encode(group)
+        let left = previous.lookup(key) ?? p.facts.len()
+        previous.insert(key,i)
+        if left >= p.facts.len() { continue }
+        let before = p.facts[left]
+        if before.value == f.value { continue }
+        let (suggested,severity) = suggest(p,before,f)
+        results.push(SettingCandidate {first:left,second:i,suggested,severity,
+            confidence:std.num.min(before.confidence,f.confidence),decision:review_decision(p,before,f)})
+    }
+    results
+}
+
+pub fn save_interpretation(mut p:studio.Project,a:u64,b:u64,decision:str) -> bool {
+    if a >= p.facts.len() || b >= p.facts.len() || !interpretations().contains(decision) { return false }
+    let left = source(p.facts[a])
+    let right = source(p.facts[b])
+    p.chronology_reviews.retain({ d => !same_source(d.first,left) || !same_source(d.second,right) })
+    if decision == "未確認" { return true }
+    p.chronology_reviews.push(ReviewDecision {first:move left,second:move right,interpretation:decision.clone()})
+    true
+}
+
+pub fn setting_issues(p:studio.Project) -> Vec<Issue> {
+    let results = Vec.new<Issue>()
+    for item in setting_candidates(p) {
+        if !item.decision.is_empty() && item.decision != "設定矛盾" { continue }
+        let first = p.facts[item.first]
+        let second = p.facts[item.second]
+        let chosen = if item.decision.is_empty() { item.suggested.clone() } else { item.decision.clone() }
+        results.push(Issue {severity:if item.decision == "設定矛盾" { "Warning" } else { item.severity.clone() },
+            type:"Setting",chapter_id:second.chapter_id.clone(),start:second.start,end:second.end,
+            description:"${second.name}・${second.key}「${first.value}」→「${second.value}」 ($chosen)",
+            suggested_fix:"時間経過・矛盾・抽出誤り・別人物の可能性を根拠と照合してください。",
+            evidence:second.evidence.clone(),fact_index:item.second,other_fact_index:item.first,
+            source_run:second.run_id.clone(),model:second.model.clone(),confidence:item.confidence})
+    }
+    results
+}

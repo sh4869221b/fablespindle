@@ -78,7 +78,7 @@ priv fn migrate() needs { sql.Db } fails { sql.Error, Error } {
             let _ = tx.exec(sql.frag("CREATE INDEX generations_by_project ON generations(project_id, created, id)"))?
             let _ = tx.exec(sql.frag("PRAGMA user_version = 1"))?
         })?
-    } else if version < 1 || version > 3 {
+    } else if version < 1 || version > 4 {
         fail Error { message: "対応していないDBのバージョンです: ${version}" }
     }
     if version <= 1 {
@@ -96,6 +96,10 @@ priv fn migrate() needs { sql.Db } fails { sql.Error, Error } {
             """))?
             let _ = tx.exec(sql.frag("PRAGMA user_version = 3"))?
         })?
+    }
+    if version <= 3 {
+        semantic_schema()?
+        let _ = sql.exec("PRAGMA user_version = 4",[])?
     }
 }
 
@@ -157,9 +161,16 @@ priv fn chapter_path(directory: str, file: str) -> str {
 }
 
 priv fn load_project(row: ProjectRow, with_body: bool) -> studio.Project needs { sql.Db, std.sys.Fs } fails { sql.Error, std.json.Bad, std.sys.IoError, std.Malformed, Error } {
+    decode_project(row,chapter_rows(row.id)?,with_body)?
+}
+
+priv fn chapter_rows(id:str) -> Vec<ChapterRow> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<ChapterRow>("SELECT id,file,data FROM chapters WHERE project_id=? ORDER BY position", [sql.text(id)])?
+}
+
+priv fn decode_project(row:ProjectRow, chapters:[ChapterRow], with_body:bool) -> studio.Project needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.Malformed, Error } {
     let project = std.json.decode<studio.Project>(row.data)?
     if project.id != row.id { fail Error { message: "作品のIDが一致しません: ${row.id}" } }
-    let chapters = sql.query_as<ChapterRow>("SELECT id,file,data FROM chapters WHERE project_id=? ORDER BY position", [sql.text(row.id)])?
     project.chapters = []
     if !with_body {
         project.facts.clear()
