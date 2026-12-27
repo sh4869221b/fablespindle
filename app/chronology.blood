@@ -171,7 +171,7 @@ pub fn chronology_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool 
         "chronology-earlier" | "chronology-later" => {
             if studio.chronology.move_event(mut b.work.project,b.work.nav.entity,cmd.id == "chronology-earlier",std.sys.Clock.wall().ns) {
                 modified(mut b.work)
-            }
+            } else { notice(mut b.work,"先頭・末尾またはイベントの前後関係により移動できません",false) }
         },
         "chronology-extract" => {
             b.work.action = Action {id:"analyze",name:"Timeline Details",index:0}

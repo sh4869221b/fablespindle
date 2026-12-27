@@ -287,7 +287,19 @@ pub fn move_event(mut p:studio.Project,index:u64,earlier:bool,now:i64) -> bool {
         return false
     }
     let other = if earlier { position-1 } else { position+1 }
+    // Check the proposed slots against the same references used for display
+    // before committing any rank or timestamp changes.
+    let proposed = Vec.new<u64>()
+    for i in 0..slots.len() {
+        let source = if i == position { other } else if i == other { position } else { i }
+        for n in slots[source] { proposed.push(n) }
+    }
+    let ordered = proposed.clone()
+    let issues = Vec.new<Issue>()
+    order_references(p,mut ordered,mut issues,false)
+    if ordered != proposed { return false }
     let renumber = ranks[position] == std.u64.MAX || ranks[other] == std.u64.MAX || ranks[position] == ranks[other]
+    for i in 1..ranks.len() { if ranks[i-1] > ranks[i] { renumber = true; break } }
     for i in 0..slots.len() {
         let destination = if i == position { other } else if i == other { position } else { i }
         let rank = if renumber { destination+1 } else { ranks[destination] }

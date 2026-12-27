@@ -1,5 +1,23 @@
 namespace studio.chronology
 
+test "timeline refuses an impossible move without saving conflicting ranks" {
+    for predecessor in [true,false] {
+        let p = studio.Project {id:"p",title:"港",entities:[
+            timeline_example("a","出発","","1","","通常"),
+            timeline_example("b","到着","","2","","通常"),
+            timeline_example("c","寄港","","3","","通常")
+        ]}
+        if predecessor { studio.set(mut p.entities[1].fields,"先行イベント","a") }
+        else { studio.set(mut p.entities[0].fields,"後続イベント","到着") }
+        assert !move_event(mut p,1,true,12) && !move_event(mut p,0,false,12)
+        assert event_rank(p.entities[0]) == 1 && event_rank(p.entities[1]) == 2
+        assert p.entities[0].updated == 0 && p.entities[1].updated == 0
+        assert timeline_issues(p).is_empty()
+        assert move_event(mut p,2,true,13)
+        assert events(p,"Story","","") == [0u64,2u64,1u64]
+    }
+}
+
 test "timeline distinguishes an unspecified clock from midnight in both calendars" {
     for (day,previous) in [("第2日","1日目"),("2026年12月2日","2026-12-01")] {
         let p = studio.Project {id:"p",title:"旅",chapters:[
