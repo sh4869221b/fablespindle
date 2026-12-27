@@ -35,12 +35,12 @@ pub enum Reply {
     JobSaved { job:studio.Job, project:studio.Project, runs:Vec<studio.Generation> },
     BatchCreated { id:str,jobs:Vec<studio.Job>,works:Vec<studio.Project> },
     JobError { id:str, message:str, runs:Vec<studio.Generation> },
-    Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project> },
+    Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project>, warning:str },
     Opened { project: studio.Project, directory: str, history: Vec<studio.Generation>, recovery: Option<studio.Project>, works: Vec<studio.Project> },
     Rescue { project:studio.Project, message:str },
     Saved { id: str, directory: str, works: Vec<studio.Project> },
-    Removed { id:str, works:Vec<studio.Project> },
-    Preferences(studio.Settings),
+    Removed { id:str, works:Vec<studio.Project>, warning:str },
+    Preferences {prefs:studio.Settings,warning:str},
     Recorded,
     Drafted,
     Discarded,
@@ -141,7 +141,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             store.checkpoint(s,updated,job,runs)?
             .JobSaved { job:job.clone(), project:move updated, runs:runs.clone() }
         },
-        .Start => .Started { jobs:store.recover_jobs(s)?,root:root.clone(), prefs:store.settings(s)?, works:store.list(s)? },
+        .Start => .Started { jobs:store.recover_jobs(s)?,root:root.clone(), prefs:store.settings(s)?, works:store.list(s)?,warning:s.startup_warning.clone() },
         .Derive {parent,relation,plot,record} => {
             let p = store.derive_project(s,parent,relation,plot)?
             store.record(s,record)?
@@ -201,12 +201,12 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             open_work(s,move copy)?
         },
         .Remove(id) => {
-            store.remove(s,id)?
-            .Removed { id:id.clone(), works:store.list(s)? }
+            let warning = store.remove(s,id)?
+            .Removed { id:id.clone(), works:store.list(s)?, warning }
         },
         .Settings(prefs) => {
-            store.set_settings(s,prefs)?
-            .Preferences(store.settings(s)?)
+            let warning = store.set_settings(s,prefs)?
+            .Preferences {prefs:store.settings(s)?,warning}
         },
         .History(g) => { store.record(s,g)?; .Recorded }
     }
