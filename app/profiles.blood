@@ -117,7 +117,7 @@ priv fn profiles_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool fails {
 }
 
 priv fn job_model(s:AppState,j:studio.Job) -> str {
-    if j.kind == "Batch" { return j.model.clone() }
+    if j.kind == "Batch" || j.kind == "Vision" { return j.model.clone() }
     let configured = studio.profiles.assigned(s.settings,studio.profiles.purpose(j))
     if !configured.is_empty() { return configured }
     if !j.model.is_empty() || s.model.loaded.is_some() { return j.model.clone() }

@@ -106,7 +106,7 @@ priv fn models_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64)
     }
 }
 
-priv fn models_update(mut s: AppState,disk: app.disk.Bus) {
+priv fn models_update(mut s: AppState,disk: app.disk.Bus,configuring_vision:bool=false) {
     if s.model.inspected is .Some(result) {
         let inspected = result.clone()
         s.model.inspected = .None
@@ -151,7 +151,7 @@ priv fn models_update(mut s: AppState,disk: app.disk.Bus) {
         }
         notice(mut s,"モデルを読み込みました",false)
     }
-    if s.model.status == .Ready && s.model.loaded is .Some(info) && info.vision {
+    if configuring_vision && s.model.status == .Ready && s.model.loaded is .Some(info) && info.vision {
         let key = vision_projector_key(s)
         if studio.get(s.settings.options,key) != info.projector_path {
             studio.set(mut s.settings.options,key,info.projector_path)

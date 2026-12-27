@@ -35,7 +35,8 @@ test "vision and grouped requests use the configured VRAM policy" {
         let s = AppState {project:studio.Project {id:"p",title:"港",entities:[studio.Entity {id:"a",name:"澪"}]}}
         s.model.loaded = .Some(move info)
         studio.set(mut s.settings.options,"VRAM Policy","Conservative")
-        let j = studio.Job {id:"j",kind:"Vision",operation:VISION_OPERATION,project_id:"p",target:"a",source:"image.png",
+        s.loaded_path = "text.gguf"
+        let j = studio.Job {id:"j",kind:"Vision",model:"text.gguf",operation:VISION_OPERATION,project_id:"p",target:"a",source:"image.png",
             options:[studio.Field {key:"画像プロジェクター",value:"image.gguf"}]}
         let (_,opts) = prepare_vision(s,j)?
         assert opts.vram_policy == "Conservative"

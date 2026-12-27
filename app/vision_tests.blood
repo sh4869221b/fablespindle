@@ -1,5 +1,104 @@
 namespace app
 
+test "vision preparation failure has fresh statistics and retry uses the original paired projector" {
+    provide {std.sys.Host,inference.Llama,std.Unsafe,std.mem.Arena} {
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        inference.load_model(mut engine,"fake","")?
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project = studio.Project {id:"p",title:"港",entities:[studio.Entity {id:"a",name:"澪"}]}
+        b.work.model.loaded = inference.capabilities(engine)
+        b.work.model.status = .Ready
+        b.work.loaded_path = "A.gguf"
+        b.work.settings.registered = [studio.Model {path:"A.gguf",name:"A",architecture:"fake",backend:"fake"},
+            studio.Model {path:"B.gguf",name:"B",architecture:"fake",backend:"fake"}]
+        studio.set(mut b.work.settings.options,"Image Projector: A.gguf","A-image.gguf")
+        studio.set(mut b.work.settings.options,"Image Projector: B.gguf","B-image.gguf")
+        studio.set(mut b.work.settings.options,studio.profiles.model_key("画像"),"A.gguf")
+        let temp = std.test.TempDir.with_prefix("spindle-vision-input")?
+        defer std.test.TempDir.close(move temp)?
+        let path = std.path.join(temp.path(),"画像.png")
+        std.sys.Fs.write(path,[1u8,2u8,3u8])?
+        let job = new_job(b.work,"Vision",VISION_OPERATION)?
+        job.source = path
+        job.stage = "画像解析"
+        job.target = "a"
+        job.retries = 1
+        studio.set(mut job.options,"画像プロジェクター","A-image.gguf")
+        for cancelled in [true,false] {
+            let prior = inference.Options {fake_text:["前の","生成"]}
+            if cancelled {
+                inference.begin(mut engine,"前回",prior)?
+                let _ = inference.next(mut engine)?
+                inference.cancel(mut engine)
+            } else { let _ = inference.generate(mut engine,"前回",prior)? }
+            assert inference.stats(engine).generated_tokens > 0 && inference.stats(engine).cancelled == cancelled
+            dispatch_run(mut b.work,models,disk,job)?
+            app.model.answer(models,mut engine,"")?
+            assert app.model.poll(models,mut b.work.model) && b.work.model.failure.is_some()
+            assert !b.work.model.stats.cancelled && b.work.model.stats.generated_tokens == 0 && b.work.model.stats.elapsed_us == 0
+            completed_generation(mut b,disk)
+            job = b.work.jobs[0].clone()
+            assert job.status == if cancelled { "Pending" } else { "Failed" }
+            let last = b.work.history[b.work.history.len()-1]
+            assert last.status != "停止" && last.tokens == 0 && last.duration_us == 0
+            assert last.parameters.contains("model=A.gguf") && last.parameters.contains("projector=A-image.gguf")
+            studio.set(mut b.work.settings.options,studio.profiles.model_key("画像"),"B.gguf")
+            assert job_model(b.work,job) == "A.gguf"
+        }
+        b.work.loaded_path = "B.gguf"
+        assert (try prepare_vision(b.work,job)).is_err()
+        assert b.work.project.entities[0].fields.is_empty() && b.work.history.len() == 2
+    }
+}
+
+test "manual repair of failed image output is validated as a new draft with independent history" {
+    provide {std.sys.Host,inference.Llama,std.Unsafe,std.mem.Arena} {
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        inference.load_model(mut engine,"fake","")?
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project = studio.Project {id:"p",title:"港",entities:[studio.Entity {id:"a",name:"澪"}]}
+        b.work.model.loaded = inference.capabilities(engine)
+        b.work.model.status = .Ready
+        let j = new_job(b.work,"Vision",VISION_OPERATION)?
+        j.status = "Failed"
+        j.stage = "画像解析"
+        j.target = "a"
+        j.source = "画像.png"
+        j.generation_id = "failed"
+        studio.set(mut j.options,"画像プロジェクター","projector.gguf")
+        assert job_retry_keys(j)[5] == "JSON修復"
+        b.work.jobs = [j.clone()]
+        b.work.history = [studio.Generation {id:"failed",job_id:j.id.clone(),project_id:"p",operation:VISION_OPERATION,status:"失敗",output:"not JSON"}]
+        b.work.nav.page = .Jobs
+        let raw = r#"{"髪":"黒","目":"青","服装":"赤い上着","体格":"不明","推定年代":"不明","外見的特徴":"短髪","印象":"穏やかそう"}"#
+        for repair in [r#"{"髪":"黒"}"#,raw.clone()] {
+            assert jobs_action(mut b,models,disk,Action {id:"job-edit",index:5,name:"JSON修復"})?
+            b.field.body = repair.clone()
+            assert jobs_action(mut b,models,disk,Action {id:"apply"})?
+            assert jobs_action(mut b,models,disk,Action {id:"job-retry"})?
+            let retry = b.work.jobs[0].clone()
+            dispatch_run(mut b.work,models,disk,retry)?
+            assert !app.model.busy(b.work.model)
+            completed_generation(mut b,disk)
+            if repair != raw { assert b.work.jobs[0].status == "Failed" && b.work.generation.review.is_none() }
+        }
+        assert b.work.history.len() == 3 && b.work.history[0].output == "not JSON"
+        assert b.work.history[2].parameters.contains("手動JSON修復") && b.work.history[2].output == raw
+        assert b.work.generation.review.is_some() && b.work.generation.proposals.len() == 1
+        assert b.work.project.entities[0].fields.is_empty()
+    }
+}
+
 test "image appearance drafts require checked fields and persist only the selected values" {
     provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
         let tmp = std.test.TempDir.with_prefix("fablespindle-vision")?
