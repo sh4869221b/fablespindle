@@ -148,6 +148,45 @@ test "clicks and drags in a scrolled input follow the rendered Japanese text" {
     }
 }
 
+test "analysis shortcuts share the palette scope and chapter keys stop at the ends" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        opened(mut b,mut l,studio.Project {id:"p",title:"旅",chapters:[
+            studio.Chapter {id:"a",title:"朝",body:"朝の港。"},studio.Chapter {id:"b",title:"夜",body:"夜の港。"}]})
+        go(mut b,.Manuscript)
+        for selected in [true,false] {
+            app.editor.place(mut b.doc,3,false)
+            if selected { app.editor.place(mut b.doc,9,true) }
+            assert desktop_key(mut b,mut l,97,0,true,true)
+            let key = std.mem.replace(mut b.work.action,Action {})
+            dialog(mut b,"commands","コマンド","",0)
+            let entry = for item in commands(b) {
+                if item.name.contains("Ctrl Shift A") { break item.clone() }
+            } else { Action {} }
+            assert key.id == entry.id && !key.id.is_empty()
+            action(mut b,mut l,models,disk,entry)?
+            let cmd = std.mem.replace(mut b.work.action,Action {})
+            let job = analysis_job(b,cmd.name,cmd.index)?
+            if selected {
+                assert job.target == "Selection Analysis" && job.chapters.len() == 1 && job.chapter_id == "a"
+                assert job.source == "の港" && job.start == 3 && job.end == 9
+            } else { assert job.target == "Full Analysis" && job.chapters.len() == 2 }
+        }
+        for (key,expected) in [(65365u32,""),(65366u32,"next"),(65366u32,""),(65365u32,"previous")] {
+            assert desktop_key(mut b,mut l,key,0,true,false)
+            let cmd = std.mem.replace(mut b.work.action,Action {})
+            assert cmd.id == expected
+            if !cmd.id.is_empty() { assert chapter_action(mut b,mut l,cmd)? }
+        }
+        assert b.work.nav.chapter == 0 && b.doc.body == "朝の港。"
+    }
+}
+
 priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ctrl: bool, shift: bool) -> bool {
     if b.work.quitting || b.work.opening { return true }
     if composing(b) {
@@ -191,11 +230,22 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
     }
     if ctrl {
         if shift && key == 102 { queue(mut b.work,"global_search",0); return true }
-        if shift && key == 97 { queue(mut b.work,"analyze",if manuscript(b) && b.doc.cursor != b.doc.anchor { 2 } else { 0 }); return true }
+        if shift && key == 97 {
+            let id = if analysis_selection(b) { "analyze-selection" } else { "analyze-full" }
+            queue(mut b.work,id,0)
+            return true
+        }
+        if key == 65365 || key == 65366 {
+            if manuscript(b) {
+                let id = chapter_step(b.work,key == 65365)
+                if !id.is_empty() { queue(mut b.work,id,0) }
+            }
+            return true
+        }
         let action = match key {
             110 => "new", 111 => "library", 115 => "save", 107 => "commands",
             102 => "search", 104 => "replace", 103 => "generate", 46 => "stop",
-            109 => "models", 44 => "settings", 65365 => "previous", 65366 => "next",
+            109 => "models", 44 => "settings",
             _ => ""
         }
         if !action.is_empty() { queue(mut b.work,action,0); return true }

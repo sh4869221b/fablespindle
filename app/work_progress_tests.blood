@@ -1,5 +1,38 @@
 namespace app
 
+test "narrow status keeps generation, measured VRAM, device and queue visible during errors" {
+    let s = AppState {running:"a",error:true,message:"別作品でのエラー",jobs:[
+        studio.Job {id:"a",project_id:"p",operation:"執筆",stage:"本文",status:"Running"},
+        studio.Job {id:"b",project_id:"q",operation:"執筆",status:"Pending"}]}
+    let info = inference.Capabilities {backend:"vulkan",device:"GPU 3",device_index:3,
+        architecture:"gemma4",quantization:"Q4",context:2048,model_name:"非常に長いモデル名を表示するテスト用の文章生成モデル",
+        vram_total:8589934592,vram_free:2147483648}
+    s.model.loaded = .Some(info.clone())
+    s.model.status = .Generating
+    s.model.stats = inference.Stats {generated_tokens:30,elapsed_us:1000000}
+    let f = app.ui.Frame {}
+    app.ui.begin(mut f,390.0,670.0,.{light:false,modal:false})
+    status_bar(mut f,s)
+    let job = false
+    let alert = false
+    let speed = false
+    let device = false
+    for item in f.items {
+        assert item.bounds.y >= 64.0+app.ui.pane(f,.Center).clip.h && item.bounds.y+item.bounds.h <= f.height
+        if item.role == .Warning { alert = item.name == s.message }
+        if item.name.starts_with("実行中 1 件") && item.name.contains("待機 1 件") { job = true }
+        if item.name.starts_with("生成中") && item.name.contains("30 tok/s") && item.name.contains("計測 6144/8192 MiB") { speed = true }
+        if item.name.starts_with("vulkan #3  ·  GPU 3") { device = true }
+    }
+    assert job && alert && speed && device
+    info.vram_total = 0
+    s.model.loaded = .Some(info.clone())
+    assert model_status(s).contains("VRAM 未取得")
+    info.backend = "cpu"
+    s.model.loaded = .Some(info)
+    assert model_status(s).contains("CPU実行") && model_status(s).contains("VRAM 対象外")
+}
+
 test "parallel work progress and saved histories follow each project" {
     provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
         let tmp = std.test.TempDir.with_prefix("spindle-parallel-progress")?

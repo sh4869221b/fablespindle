@@ -1,0 +1,76 @@
+namespace app
+
+test "AT-SPI lists the library selection and preserves manuscript identity as focus moves" {
+    let w = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+        input:0,data:0,manager:0,viewport:0,fractional:0,width:1280,height:800}
+    let b = Book {doc:app.editor.new("海に出た。"),field:app.editor.new("")}
+    b.work.enabled = true
+    b.work.library = [studio.Project {id:"p",title:"旅"},studio.Project {id:"q",title:"雪"}]
+    arrange(mut b,w)
+    app.ui.cycle(mut b.work.frame,false)
+    let library = access_nodes(b,true)
+    let cards = 0u64
+    for node in library {
+        if node.role != app.a11y.ROLE_LIST_ITEM { continue }
+        assert node.name == "旅" || node.name == "雪"
+        assert (node.state & app.a11y.SELECTED != 0) == (node.name == "旅")
+        assert node.state & app.a11y.FOCUSED == 0 && node.state & app.a11y.SHOWING != 0
+        assert node.value.contains("章")
+        cards += 1
+    }
+    assert cards == 2
+    b.work.project = studio.Project {id:"p",title:"旅",chapters:[studio.Chapter {id:"a",title:"出発",body:b.doc.body.clone()}]}
+    go(mut b,.Manuscript)
+    app.editor.place(mut b.doc,6,false)
+    arrange(mut b,w)
+    let writing = access_nodes(b,true)
+    let paper = for i in 0..writing.len() { if writing[i].role == app.a11y.ROLE_TEXT { break i } } else { writing.len() }
+    assert paper < writing.len() && writing[paper].state & app.a11y.FOCUSED != 0
+    assert writing[paper].caret == 2 && writing[paper].name == "出発"
+    app.ui.cycle(mut b.work.frame,false)
+    let moved = access_nodes(b,true)
+    assert moved[paper].path == writing[paper].path && moved[paper].state & app.a11y.FOCUSED == 0
+    assert (for node in moved { if node.name == "前章" && node.role == app.a11y.ROLE_BUTTON && node.state & app.a11y.ENABLED == 0 { break true } } else { false })
+    for node in access_nodes(b,false) { assert node.state & app.a11y.FOCUSED == 0 }
+}
+
+test "AT-SPI exposes only the dialog target, review text and decisions before adoption or deletion" {
+    provide {std.sys.Host} {
+        let w = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+            input:0,data:0,manager:0,viewport:0,fractional:0,width:1200,height:600}
+        let b = Book {doc:app.editor.new("原稿"),field:app.editor.new("")}
+        b.work.enabled = true
+        b.work.project = studio.Project {id:"p",title:"旅",chapters:[studio.Chapter {id:"a",title:"出発",body:"原稿"}]}
+        b.work.library = [b.work.project.clone()]
+        go(mut b,.Manuscript)
+        arrange(mut b,w)
+        let behind = access_nodes(b,true)
+        b.work.generation.review = .Some(Run {record:studio.Generation {id:"r",project_id:"p",chapter_id:"a",
+            operation:"章要約",status:"Draft"},kind:.Some(.Summary),source:"原稿"})
+        b.work.generation.proposals = [studio.ai.Candidate {fields:[studio.Field {key:"要約",value:"船が出た。"}],refs:[]}]
+        dialog(mut b,"proposal","生成候補の確認","",0)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        for review in [true,false] {
+            if !review { assert library_action(mut b,disk,Action {id:"library_delete",index:0})? }
+            arrange(mut b,w)
+            let nodes = access_nodes(b,true)
+            let text = if review { "船が出た。" } else { "「旅」を本棚から削除" }
+            let action = if review { "この候補を採用" } else { "実行する" }
+            let title = if review { "出発" } else { "作品を削除しますか？" }
+            assert (for node in nodes { if node.role == app.a11y.ROLE_HEADING && node.name.contains(title) { break true } } else { false })
+            assert (for node in nodes { if node.role == app.a11y.ROLE_BUTTON && node.name == action { break true } } else { false })
+            let focused = 0u64
+            for i in 1..nodes.len() {
+                let node = nodes[i]
+                for previous in behind { assert previous.path != node.path }
+                if node.state & app.a11y.FOCUSED != 0 {
+                    assert node.role == app.a11y.ROLE_PARAGRAPH && node.name.contains(text)
+                    focused += 1
+                }
+            }
+            assert focused == 1 && b.work.action.id.is_empty()
+            dismiss(mut b)
+        }
+    }
+}

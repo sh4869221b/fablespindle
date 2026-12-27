@@ -96,8 +96,8 @@ priv fn chapter_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     if n >= chapters.len() { return }
     let c = chapters[n]
     let wide = content_width(f,.Center)
-    let prev = if n > 0 { "previous" } else { "" }
-    let next = if n+1 < chapters.len() { "next" } else { "" }
+    let prev = chapter_step(s,true)
+    let next = chapter_step(s,false)
     app.ui.put(mut f,.Center,app.ui.rect(20.0,y,54.0,34.0),card_item(.Button,"前章","",prev,0))
     app.ui.put(mut f,.Center,app.ui.rect(82.0,y,wide-124.0,34.0),card_item(.Menu,chapter_heading(n,c.title),chapter_progress(s,c),"chapters",0))
     app.ui.put(mut f,.Center,app.ui.rect(20.0+wide-54.0,y,54.0,34.0),card_item(.Button,"次章","",next,0))
@@ -157,6 +157,11 @@ priv fn find_text(mut b:Book,mut l: app.layout.Layout,keep_selected:bool) -> boo
     found
 }
 
+priv fn chapter_step(s:AppState,back:bool) -> str {
+    if back { if s.nav.chapter > 0 { "previous" } else { "" } }
+    else if s.nav.chapter+1 < s.project.chapters.len() { "next" } else { "" }
+}
+
 priv fn chapter_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
     needs { std.sys.Clock,std.sys.Random } fails { store.Error } {
     if b.work.nav.page != .Manuscript && !(b.work.nav.page == .Summary && (cmd.id == "chapters" || cmd.id == "jump")) { return false }
@@ -192,8 +197,9 @@ priv fn chapter_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         }
         dismiss(mut b)
     } else if cmd.id == "previous" || cmd.id == "next" || cmd.id == "jump" {
-        let target = if cmd.id == "previous" { (n+count-1)%count }
-            else if cmd.id == "next" { (n+1)%count } else { cmd.index }
+        if cmd.id != "jump" && chapter_step(b.work,cmd.id == "previous").is_empty() { return true }
+        let target = if cmd.id == "previous" { n-1 }
+            else if cmd.id == "next" { n+1 } else { cmd.index }
         if target < count && target != n { editor_for(mut b,mut l,target) }
         dismiss(mut b)
     } else if cmd.id == "undo" || cmd.id == "redo" {

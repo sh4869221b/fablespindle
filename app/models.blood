@@ -30,28 +30,39 @@ priv fn group_status(group:[app.model.GroupResult]) -> str {
     std.text.join(parts,"  ·  ")
 }
 
-priv fn model_status(s: AppState) -> str {
+priv fn model_summary(s: AppState,compact:bool=false) -> str {
     let m = s.model
     let status = match m.status {
         .Empty => if m.embedding_path.is_empty() { "モデル未読込" } else { "文章生成モデル未読込  ·  埋め込みモデル読込済み（CPU）" },
         .Inspecting => "GGUF 検査中",
         .Loading => "読込中",
-        .Ready => if !m.group.is_empty() { group_status(m.group) } else if m.stats.cancelled { "停止済み" } else if m.stats.limited { "出力上限" } else if m.stats.generated_tokens > 0 { "生成完了" } else { "準備完了" },
+        .Ready => if !m.group.is_empty() { if compact { "一括処理終了" } else { group_status(m.group) } } else if m.stats.cancelled { "停止済み" } else if m.stats.limited { "出力上限" } else if m.stats.generated_tokens > 0 { "生成完了" } else { "準備完了" },
         .Generating => "生成中",
         .Searching => "意味検索中",
         .Stopping => "停止中",
         .Unloading => "解放中",
         .Failed => "エラー"
     }
-    if m.status == .Loading || m.status == .Unloading { return status }
-    let .Some(info) = m.loaded else { return "$status  ·  GPU/VRAM 未取得" }
+    let .Some(info) = m.loaded else { return status }
     let rate = if m.stats.elapsed_us <= 0 { "未取得" } else {
         "${(m.stats.generated_tokens.to_f64()*1000000.0/m.stats.elapsed_us.to_f64()).to_u64()}"
     }
-    let memory = if info.vram_total == 0 || info.vram_free > info.vram_total { "未取得" } else {
-        "${(info.vram_total-info.vram_free)/1048576}/${info.vram_total/1048576} MiB"
+    let memory = if info.backend == "cpu" { "対象外" }
+        else if info.vram_total == 0 || info.vram_free > info.vram_total { "未取得" } else {
+        "計測 ${(info.vram_total-info.vram_free)/1048576}/${info.vram_total/1048576} MiB"
     }
-    "$status  ·  ${info.model_name}  ·  $rate tok/s  ·  VRAM $memory  ·  ${info.backend}  ${info.device}"
+    "$status  ·  $rate tok/s  ·  VRAM $memory"
+}
+
+priv fn model_device(info:inference.Capabilities) -> str {
+    let backend = if info.backend == "cpu" { "CPU実行" } else { "${info.backend} #${info.device_index}" }
+    "$backend  ·  ${info.device}  ·  ${info.model_name}"
+}
+
+priv fn model_status(s:AppState) -> str {
+    let summary = model_summary(s)
+    if s.model.loaded is .Some(info) { summary.push("\n${model_device(info)}") }
+    summary
 }
 
 priv fn models_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
@@ -81,7 +92,9 @@ priv fn models_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64)
         caption(mut f,.Right,mut side,"構造: ${model.architecture}  ·  ${model.quantization}")
         caption(mut f,.Right,mut side,"容量: ${model.bytes/1048576} MiB")
         caption(mut f,.Right,mut side,"コンテキスト長: ${model.context}")
-        caption(mut f,.Right,mut side,"推定VRAM: ${model.bytes/1048576+1024} MiB")
+        if model.backend == "cpu" { caption(mut f,.Right,mut side,"CPU実行  ·  VRAM 対象外") }
+        else if model.bytes > 0 { caption(mut f,.Right,mut side,"推定VRAM: ${model.bytes/1048576+1024} MiB") }
+        else { caption(mut f,.Right,mut side,"推定VRAM 未取得") }
         caption(mut f,.Right,mut side,"選択バックエンド: ${model.backend}")
         pair(mut f,.Right,mut side,("CPU","model-cpu"),("Vulkan","model-vulkan"))
         button(mut f,.Right,mut side,"HIP / ROCm","model-hip",false)
