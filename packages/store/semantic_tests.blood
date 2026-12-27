@@ -5,6 +5,11 @@ test "semantic index reserves vectors for a work and replaces changed rows and d
         let tmp=std.test.TempDir.with_prefix("spindle-semantic")?
         defer std.test.TempDir.close(move tmp)?
         let root=tmp.path().clone()
+        let initial=open(root)?
+        let prefs=settings(initial)?
+        let default_cache=prefs.cache.clone()
+        prefs.cache=std.path.join(root,"selected-cache")
+        let _=set_settings(initial,prefs)?
         let db=open(root)?
         let a=studio.Project {id:new_id()?,title:"海"}
         let b=studio.Project {id:new_id()?,title:"山"}
@@ -15,6 +20,12 @@ test "semantic index reserves vectors for a work and replaces changed rows and d
         let row=SemanticEntry {key:"chapter",model:first.model.clone(),source_text:"海で魚を取る",vector:[0.5f32,0.25f32,-0.1f32]}
         let removed=SemanticEntry {key:"character",model:first.model.clone(),source_text:"海の人物",vector:[1.0f32,0.0f32,0.0f32]}
         semantic_store(first,[row.clone(),removed],[])?
+        let index_path=std.path.join(prefs.cache,"semantic-index.db")
+        assert std.sys.Fs.exists(index_path)?
+        assert !std.sys.Fs.exists(std.path.join(default_cache,"semantic-index.db"))?
+        provide {sql.sqlite.Open(db_path(db),.{})} {
+            assert sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE name='semantic_index'",[])?==0
+        }
         let other=row.clone()
         other.source_text="山で植物を育てる"
         semantic_store(second,[other],[])?
@@ -37,5 +48,71 @@ test "semantic index reserves vectors for a work and replaces changed rows and d
         remove(db,a.id)?
         assert semantic_cached(first)?.is_empty()
         assert semantic_cached(second)?.len()==1
+        provide {sql.sqlite.Open(index_path,.{})} {
+            assert sql.scalar<i64>("SELECT count(*) FROM semantic_index WHERE project_id=?",[sql.text(a.id)])?==0
+        }
+
+        // A second catalogue using the same cache and work ID has independent rows.
+        let shared=open(std.path.join(root,"another-library"))?
+        let shared_prefs=settings(shared)?
+        shared_prefs.cache=prefs.cache.clone()
+        let _=set_settings(shared,shared_prefs)?
+        save(shared,b)?
+        let shared_cache=SemanticCache {root:std.path.join(root,"another-library"),project_id:b.id.clone(),model:second.model.clone()}
+        assert semantic_cached(shared_cache)?.is_empty()
+        semantic_store(shared_cache,[row.clone()],[])?
+        assert semantic_cached(shared_cache)?[0].source_text==row.source_text
+        assert semantic_cached(second)?[0].source_text=="山で植物を育てる"
+
+        let moved=prefs.clone()
+        moved.cache=std.path.join(root,"new-cache")
+        let _=set_settings(db,moved)?
+        std.sys.Fs.remove(index_path)?
+        let reopened=open(root)?
+        assert settings(reopened)?.cache==moved.cache
+        assert semantic_cached(second)?.is_empty()
+        semantic_store(second,[row.clone()],[])?
+        assert std.sys.Fs.exists(std.path.join(moved.cache,"semantic-index.db"))?
+        assert semantic_cached(second)?[0].vector==row.vector
+        assert load(reopened,b.id)?.title==b.title
+
+        let new_index_path=std.path.join(moved.cache,"semantic-index.db")
+        std.sys.Fs.remove(new_index_path)?
+        std.sys.write_text(new_index_path,"broken cache")?
+        let recoverable=open(root)?
+        assert load(recoverable,b.id)?.title==b.title
+        assert (try semantic_cached(second)).is_err()
+        assert remove(recoverable,b.id)?.contains("索引")
+        assert list(recoverable)?.is_empty()
+    }
+}
+
+test "migration to separate semantic cache preserves the work and rebuilds derived rows" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("spindle-semantic-migration")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=tmp.path().clone()
+        let db=open(root)?
+        let p=studio.Project {id:new_id()?,title:"旅",chapters:[studio.Chapter {id:"a",title:"出発",body:"保存してある本文。"}]}
+        save(db,p)?
+        provide {sql.sqlite.Open(db_path(db),.{})} {
+            sql.exec_script("""
+                CREATE TABLE semantic_index(project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    chunk_key TEXT NOT NULL, model TEXT NOT NULL, source_text TEXT NOT NULL, vector BLOB NOT NULL,
+                    PRIMARY KEY(project_id,chunk_key));
+                PRAGMA user_version=4
+            """)?
+            let _=sql.exec("INSERT INTO semantic_index VALUES(?,'chapter','legacy','保存してある本文。',X'0000803F')",[sql.text(p.id)])?
+        }
+        let migrated=open(root)?
+        assert load(migrated,p.id)?.chapters[0].body=="保存してある本文。"
+        let cache=SemanticCache {root,project_id:p.id.clone(),model:"current"}
+        assert semantic_cached(cache)?.is_empty()
+        let row=SemanticEntry {key:"chapter",model:cache.model.clone(),source_text:"保存してある本文。",vector:[1.0f32]}
+        semantic_store(cache,[row],[])?
+        assert semantic_cached(cache)?.len()==1
+        provide {sql.sqlite.Open(db_path(migrated),.{})} {
+            assert sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE name='semantic_index'",[])?==0
+        }
     }
 }

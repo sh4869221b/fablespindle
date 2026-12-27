@@ -51,12 +51,35 @@ priv fn material_relative(source:str,path:str) -> str {
     ""
 }
 
+// The destination already contains the project's own materials. Capture
+// explicitly selected external images beside them without overwriting assets.
+priv fn capture_image(source:str,destination:str,image:(str,str)) -> str
+    needs {std.sys.Fs} fails {std.sys.IoError,Error} {
+    let (path,tag) = image
+    if path.is_empty() { return "" }
+    let relative = material_relative(source,path)
+    if !relative.is_empty() {
+        expect_kind(std.path.join(destination,relative),.File)?
+        return relative
+    }
+    if !std.path.is_abs(path) { fail Error {message:"表紙・口絵の画像パスが不正です: $path"} }
+    expect_kind(path,.File)?
+    let data = std.sys.Fs.read(path)?
+    let ext = package_image_extension(data)
+    if ext.is_empty() { fail Error {message:"表紙・口絵には PNG または JPEG を指定してください: $path"} }
+    let i = 1u64
+    relative = "images/backup-$tag.$ext"
+    while std.sys.Fs.exists(std.path.join(destination,relative))? {
+        i += 1
+        relative = "images/backup-$tag-$i.$ext"
+    }
+    std.sys.Fs.write_durable(std.path.join(destination,relative),data,.Stable)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.join(destination,"images")))?
+    relative
+}
+
 priv fn materialize_archive(s: ProjectStore, p: studio.Project, source: str, destination: str) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     let meta = Backup { version: 1, project: p.clone(), settings: settings(s)?, history: history(s, p.id)? }
-    for key in ["EPUB 表紙","EPUB 口絵"] {
-        let relative = material_relative(source,studio.get(meta.project.meta,key))
-        if !relative.is_empty() { studio.set(mut meta.project.meta,key,relative) }
-    }
     try {
         std.sys.Fs.create_dir(destination)?
         std.sys.Fs.create_dir(std.path.join(destination, "manuscript"))?
@@ -66,6 +89,10 @@ priv fn materialize_archive(s: ProjectStore, p: studio.Project, source: str, des
         }
         for kind in ["assets", "images"] {
             copy_assets(std.path.join(source, kind), std.path.join(destination, kind))?
+        }
+        for item in [("EPUB 表紙","cover"),("EPUB 口絵","frontispiece")] {
+            let relative = capture_image(source,destination,(studio.get(meta.project.meta,item.0),item.1.clone()))?
+            if !relative.is_empty() { studio.set(mut meta.project.meta,item.0,relative) }
         }
         std.sys.write_text(std.path.join(destination, "project.json"), std.json.encode(meta))?
         std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(destination))?
@@ -161,15 +188,37 @@ pub fn backup_settings(path: str) -> studio.Settings needs { std.sys.Fs } fails 
     read_archive(path)?.settings.clone()
 }
 
-priv fn import_copy(s: ProjectStore, p: studio.Project, runs: [studio.Generation], source: str) -> studio.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+priv fn import_copy(s: ProjectStore, p: studio.Project, runs: [studio.Generation], source: str, archived:bool) -> studio.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
     let project = p.clone()
     project.id = new_id()?
     let new_runs = Vec.new<studio.Generation>()
+    let generation_ids = Map.new<str,str>()
+    let review_ids = Map.new<str,str>()
     for run in runs {
         let g = run.clone()
         g.id = new_id()?
         g.project_id = project.id.clone()
+        let _ = generation_ids.insert(run.id.clone(),g.id.clone())
+        if run.operation == "詳細レビュー・文章" || run.operation == "詳細レビュー・設定" {
+            let _ = review_ids.insert(run.id.clone(),g.id.clone())
+        }
         new_runs.push(g)
+    }
+    let marker = " · 生成履歴 "
+    for node in mut project.map.nodes {
+        if !node.origin.starts_with("AI ") { continue }
+        let at = node.origin.find(marker) ?? node.origin.len()
+        if at == node.origin.len() { continue }
+        let start = at+marker.len()
+        if generation_ids.get_view(node.origin[start..]) is .Some(id) {
+            node.origin = "${node.origin[..start]}$id"
+        }
+    }
+    for finding in mut project.findings {
+        // Findings derived from analyzed facts refer to analysis runs, not
+        // the detailed review generation which provides its own source ID.
+        if finding.fact_index != std.u64.MAX { continue }
+        if review_ids.get_cloned(finding.source_run) is .Some(id) { finding.source_run = id }
     }
     let projects_dir = settings(s)?.projects
     let directory = std.path.join(projects_dir, project.id)
@@ -185,10 +234,11 @@ priv fn import_copy(s: ProjectStore, p: studio.Project, runs: [studio.Generation
         for kind in ["assets", "images"] {
             copy_assets(std.path.join(source, kind), std.path.join(directory, kind))?
         }
-        for key in ["EPUB 表紙","EPUB 口絵"] {
+        for item in [("EPUB 表紙","cover"),("EPUB 口絵","frontispiece")] {
+            let key = item.0
             let image = studio.get(project.meta,key)
-            let relative = material_relative(source,image)
-            if relative.is_empty() && !p.id.is_empty() && std.path.is_abs(image) {
+            let relative = if archived { material_relative(source,image) } else { capture_image(source,directory,(image.clone(),item.1.clone()))? }
+            if archived && relative.is_empty() && !p.id.is_empty() && std.path.is_abs(image) {
                 // Older backups stored absolute paths to the original
                 // project's own assets. Rebase them when their copy exists.
                 let part = "/${p.id}/"
@@ -224,11 +274,11 @@ priv fn import_copy(s: ProjectStore, p: studio.Project, runs: [studio.Generation
 
 pub fn restore(s: ProjectStore, path: str) -> studio.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
     let meta = read_archive(path)?
-    import_copy(s, meta.project, meta.history, path)?
+    import_copy(s, meta.project, meta.history, path,true)?
 }
 
 pub fn duplicate(s: ProjectStore, id: str) -> studio.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
-    import_copy(s, load(s, id)?, history(s, id)?, project_dir(s, id)?)?
+    import_copy(s, load(s, id)?, history(s, id)?, project_dir(s, id)?,false)?
 }
 
 // Saving against the original ID would read the damaged chapter or clear its draft.
@@ -237,5 +287,5 @@ pub fn rescue_copy(s:ProjectStore,p:studio.Project) -> studio.Project needs {std
     copy.title.push("（復旧）")
     copy.created = std.sys.Clock.wall().ns
     copy.updated = copy.created
-    import_copy(s,copy,history(s,p.id)?,project_dir(s,p.id)?)?
+    import_copy(s,copy,history(s,p.id)?,project_dir(s,p.id)?,false)?
 }

@@ -50,6 +50,7 @@ priv fn settings_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f6
     generation_preferences(mut f,s,mut y)
     row(mut f,.Center,mut y,8.0,card_item(.Divider,"","","",0))
     caption(mut f,.Center,mut y,pref_text(p,"保存先","Storage"))
+    if !s.storage_warning.is_empty() { paragraph(mut f,.Center,mut y,s.storage_warning) }
     entry(mut f,.Center,mut y,pref_text(p,"新規作品の保存先","New Projects Directory"),p.projects,"prefs-projects",0)
     entry(mut f,.Center,mut y,pref_text(p,"モデルフォルダー","Model Directory"),p.models,"prefs-models",0)
     entry(mut f,.Center,mut y,pref_text(p,"キャッシュフォルダー","Cache Directory"),p.cache,"prefs-cache",0)
@@ -73,7 +74,7 @@ priv fn settings_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f6
             paragraph(mut f,.Right,mut side,paths[i])
         }
     }
-    paragraph(mut f,.Right,mut side,pref_text(p,"作品の保存先を変更しても既存作品の保存場所は変わりません。モデルフォルダーはファイル選択の初期位置に使います。キャッシュは保存先の設定のみです。","Changing the projects directory preserves existing locations. The models directory is the file selection starting location. Cache currently configures the directory only."))
+    paragraph(mut f,.Right,mut side,pref_text(p,"作品の保存先を変更しても既存作品の保存場所は変わりません。モデルフォルダーはファイル選択の初期位置に使います。キャッシュフォルダーには再作成可能な意味検索の索引を保存します。","Changing the projects directory preserves existing locations. The models directory is the file selection starting location. The cache directory stores the rebuildable semantic search index."))
 }
 
 priv fn pref_number(value: str, minimum: u32, maximum: u32, message: str) -> u32 fails { store.Error } {

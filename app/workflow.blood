@@ -133,13 +133,15 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 }
                 notice(mut b.work,message,true)
             },
-            .Started { jobs,root,prefs,works } => {
+            .Started { jobs,root,prefs,works,warning } => {
                 b.work.jobs = move jobs
                 b.work.root = move root
                 b.work.settings = move prefs
                 b.work.library = move works
                 b.work.opening = false
-                notice(mut b.work,"ローカル  ·  準備完了",false)
+                b.work.storage_warning = warning.clone()
+                if warning.is_empty() { notice(mut b.work,"ローカル  ·  準備完了",false) }
+                else { notice(mut b.work,warning,true) }
             },
             .Rescue { project,message } => {
                 b.work.opening = false
@@ -183,7 +185,7 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                     if !b.work.dirty { notice(mut b.work,"保存済み",false) }
                 }
             },
-            .Removed { id,works } => {
+            .Removed { id,works,warning } => {
                 refresh_search(mut b.work,disk)
                 b.work.jobs.retain(|j:studio.Job| { j.project_id != id })
                 b.work.opening = false
@@ -195,11 +197,14 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 }
                 go(mut b,.Library)
                 b.work.library = move works
-                notice(mut b.work,"本棚から削除しました",false)
+                if warning.is_empty() { notice(mut b.work,"本棚から削除しました",false) }
+                else { notice(mut b.work,"本棚から削除しました。$warning",true) }
             },
-            .Preferences(prefs) => {
+            .Preferences {prefs,warning} => {
                 b.work.settings = move prefs
-                notice(mut b.work,"環境設定を保存しました",false)
+                b.work.storage_warning = warning.clone()
+                if warning.is_empty() { notice(mut b.work,"環境設定を保存しました",false) }
+                else { notice(mut b.work,warning,true) }
             },
             .Recorded => {},
             .BatchPublished(job) => {
@@ -212,9 +217,9 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
             },
             .Published { job,path } => {
                 let i = studio.job_index(b.work.jobs,job.id)
+                if job.project_id == b.work.project.id { b.work.published = move path }
                 if i < b.work.jobs.len() { b.work.jobs[i] = move job }
                 b.work.running = ""
-                b.work.published = move path
                 notice(mut b.work,"書き出しが完了しました",false)
             },
             .Drafted => {

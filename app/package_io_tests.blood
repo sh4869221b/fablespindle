@@ -44,6 +44,24 @@ test "Project Package uses the normal export job and Library import workflow" {
             assert b.work.library.len() == 2
             let job = analysis_job(b,"Reconstruct Project",0)?
             assert job.project_id == b.work.project.id && job.chapters[0] == "one"
+            // Retrying the original project's export must not replace this copy's last output.
+            go(mut b,.Export)
+            action(mut b,mut l,models,disk,Action {id:"txt"})?
+            idle_disk(mut b,mut l,disk)?
+            let shown = b.work.published.clone()
+            assert shown.starts_with(b.work.directory) && std.sys.Fs.exists(shown)?
+            go(mut b,.Jobs)
+            b.work.jobs[0].status = "Failed"
+            b.work.selected_job = b.work.jobs[0].id.clone()
+            assert jobs_action(mut b,models,disk,Action {id:"job-retry"})?
+            idle_disk(mut b,mut l,disk)?
+            assert dispatch_next(mut b,mut l,models,disk)?
+            idle_disk(mut b,mut l,disk)?
+            let retried = b.work.jobs[0]
+            let path = studio.get(retried.options,"出力先")
+            assert retried.status == "Completed" && retried.project_id == p.id
+            assert path.starts_with(store.project_dir(s,p.id)?) && std.sys.Fs.exists(path)?
+            assert b.work.project.id == job.project_id && b.work.published == shown
         }
         assert store.load(s,p.id)?.chapters[0].body == p.chapters[0].body
     }

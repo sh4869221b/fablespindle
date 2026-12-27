@@ -5,6 +5,7 @@ pub struct Error { pub message: str }
 
 pub struct ProjectStore {
     priv root: str
+    pub startup_warning: str = ""
 }
 
 @derive(sql.Row)
@@ -52,9 +53,20 @@ priv fn configured_dirs(s: ProjectStore, prefs: studio.Settings) -> studio.Setti
     result
 }
 
-priv fn create_dirs(s: ProjectStore, prefs: studio.Settings) needs { std.sys.Fs } fails { Error } {
-    let paths = configured_dirs(s, prefs)
-    for path in [paths.projects, paths.models, paths.cache] { ensure_dir(path)? }
+priv fn create_dirs(paths: studio.Settings, previous: studio.Settings) -> str needs { std.sys.Fs } fails { Error } {
+    ensure_dir(paths.projects)?
+    let warning = ""
+    // An unavailable existing location must not prevent repairing the other one.
+    for (label,path,old) in [("モデル",paths.models.clone(),previous.models.clone()),("キャッシュ",paths.cache.clone(),previous.cache.clone())] {
+        try { ensure_dir(path)? } catch {
+            Error {message} => {
+                if path != old { fail Error {message:"${label}：$message"} }
+                if !warning.is_empty() { warning.push("\n") }
+                warning.push("${label}フォルダーを環境設定で変更してください。$message")
+            }
+        }
+    }
+    warning
 }
 
 priv fn db_path(s: ProjectStore) -> str { std.path.join(s.root, "app.db") }
@@ -78,7 +90,7 @@ priv fn migrate() needs { sql.Db } fails { sql.Error, Error } {
             let _ = tx.exec(sql.frag("CREATE INDEX generations_by_project ON generations(project_id, created, id)"))?
             let _ = tx.exec(sql.frag("PRAGMA user_version = 1"))?
         })?
-    } else if version < 1 || version > 4 {
+    } else if version < 1 || version > 5 {
         fail Error { message: "対応していないDBのバージョンです: ${version}" }
     }
     if version <= 1 {
@@ -97,23 +109,25 @@ priv fn migrate() needs { sql.Db } fails { sql.Error, Error } {
             let _ = tx.exec(sql.frag("PRAGMA user_version = 3"))?
         })?
     }
-    if version <= 3 {
-        semantic_schema()?
-        let _ = sql.exec("PRAGMA user_version = 4",[])?
+    if version <= 4 {
+        // Legacy embeddings are derived data and are rebuilt in the configured cache directory.
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            let _ = tx.exec(sql.frag("DROP TABLE IF EXISTS semantic_index"))?
+            let _ = tx.exec(sql.frag("PRAGMA user_version = 5"))?
+        })?
     }
 }
 
 pub fn open(root: str) -> ProjectStore needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     ensure_dir(root)?
     let s = ProjectStore { root: std.path.normalize(root) }
-    for name in ["projects", "models", "batches", "cache"] {
-        ensure_dir(std.path.join(s.root, name))?
-    }
+    ensure_dir(std.path.join(s.root, "batches"))?
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
             migrate()?
-            create_dirs(s, read_settings()?)?
+            let paths = configured_dirs(s, read_settings()?)
+            s.startup_warning = create_dirs(paths,paths)?
         }
     } catch {
         Error { message } => fail Error { message: message },
@@ -142,9 +156,9 @@ pub fn settings(s: ProjectStore) -> studio.Settings needs { std.sys.Fs, std.sys.
     }
 }
 
-pub fn set_settings(s: ProjectStore, prefs: studio.Settings) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+pub fn set_settings(s: ProjectStore, prefs: studio.Settings) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     let paths = configured_dirs(s, prefs)
-    create_dirs(s, paths)?
+    let warning = create_dirs(paths,settings(s)?)?
     let data = std.json.encode(paths)
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
@@ -154,6 +168,7 @@ pub fn set_settings(s: ProjectStore, prefs: studio.Settings) needs { std.sys.Fs,
     } catch {
         e => fail Error { message: "設定を保存できませんでした: ${e}" }
     }
+    warning
 }
 
 priv fn chapter_path(directory: str, file: str) -> str {
@@ -338,7 +353,7 @@ priv fn publish_project(s:ProjectStore,p:studio.Project,runs:[studio.Generation]
     }
 }
 
-pub fn remove(s: ProjectStore, id: str) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+pub fn remove(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
@@ -354,6 +369,7 @@ pub fn remove(s: ProjectStore, id: str) needs { std.sys.Fs, std.sys.Clock } fail
         Error { message } => fail Error { message },
         e => fail Error { message: "作品を削除できませんでした: ${id}: ${e}" }
     }
+    semantic_remove(s,id)
 }
 
 pub fn record(s: ProjectStore, g: studio.Generation) needs { std.sys.Fs, std.sys.Clock } fails { Error } {

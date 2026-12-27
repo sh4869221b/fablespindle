@@ -58,6 +58,7 @@ pub struct AppState {
     pub search_jump: Option<studio.Hit> = .None
     pub generation: GenerationManager = GenerationManager {}
     pub root: str = ""
+    pub storage_warning: str = ""
     pub directory: str = ""
     pub pending: u64 = 0
     pub opening: bool = false
