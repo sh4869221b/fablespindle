@@ -212,7 +212,9 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     paragraph(mut f,.Right,mut side,if difference.previous.is_empty() { "該当する値がありません" } else { difference.previous })
     if !difference.candidate_id.is_empty() {
         let n = entity_index(s.project,difference.candidate_id)
-        if n < s.project.entities.len() { caption(mut f,.Right,mut side,"照合候補  ${s.project.entities[n].name}") }
+        if n < s.project.entities.len() { paragraph(mut f,.Right,mut side,"照合候補  ${resolved_label(s.project,difference.candidate_id,fact.name)}") }
+    } else if difference.canonical_name != fact.name {
+        paragraph(mut f,.Right,mut side,"「${difference.canonical_name}」の別名候補です。未確定のため、通常の採用では抽出名「${fact.name}」を使います。")
     }
     caption(mut f,.Right,mut side,"原文根拠")
     if !fact.parts.is_empty() {
@@ -277,11 +279,25 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     let kind = studio.analysis.entity_kind(fact.category,fact.key)
     if !kind.is_empty() {
         if fact.category != "Relationship" { button(mut f,.Right,mut side,"別の設定として分離・作成…","analysis-create",false) }
+        else {
+            let chosen = if s.analysis.partner_for == i { s.analysis.partner_id.clone() } else { difference.partner_id.clone() }
+            caption(mut f,.Right,mut side,"「${fact.value}」に対応する関係の相手")
+            if chosen.is_empty() && difference.partner_name != fact.value {
+                paragraph(mut f,.Right,mut side,"別名候補「${difference.partner_name}」。相手を確認して選択してください。")
+            }
+            for n in 0..s.project.entities.len() {
+                let entity = s.project.entities[n]
+                if entity.kind != "Character" { continue }
+                let item = card_item(.Item,entity.name,entity.id,"analysis-partner",n)
+                item.selected = entity.id == chosen
+                row(mut f,.Right,mut side,48.0,move item)
+            }
+        }
         caption(mut f,.Right,mut side,"既存の設定に統合する先を選択")
         for n in 0..s.project.entities.len() {
             let entity = s.project.entities[n]
             if entity.kind == kind {
-                row(mut f,.Right,mut side,48.0,card_item(.Item,entity.name,"","analysis-merge",n))
+                row(mut f,.Right,mut side,48.0,card_item(.Item,entity.name,entity.id,"analysis-merge",n))
             }
         }
     }

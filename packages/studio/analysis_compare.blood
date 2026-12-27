@@ -4,6 +4,9 @@ pub struct Difference {
     pub fact_index:u64
     pub status:str
     pub candidate_id:str = ""
+    pub partner_id:str = ""
+    pub partner_name:str = ""
+    pub ambiguous:bool = false
     pub canonical_name:str = ""
     pub previous:str = ""
     pub missing:Vec<u64> = []
@@ -21,7 +24,7 @@ pub fn entity_kind(category:str,key:str="") -> str {
     }
 }
 
-priv fn normalized(name:str) -> str {
+pub fn normalized(name:str) -> str {
     std.text.lower(name.trim()).replace("　","").replace(" ","").replace("\t","")
 }
 
@@ -83,18 +86,16 @@ pub fn entities_named(p:studio.Project,kind:str,name:str) -> Vec<u64> {
     indices
 }
 
-pub fn related_entities(p:studio.Project,f:studio.Fact,threshold:u32) -> Vec<u64> {
-    let name = canonical_name(p,f,threshold)
-    related_with_name(p,f,name)
-}
-
-priv fn related_with_name(p:studio.Project,f:studio.Fact,name:str) -> Vec<u64> {
+// A proposed alias is useful for comparison but cannot bind a write.
+pub fn registered(p:studio.Project,f:studio.Fact,partner:bool=false) -> Vec<u64> {
     let kind = entity_kind(f.category,f.key)
-    let candidates = entities_named(p,kind,name)
-    if normalized(name) != normalized(f.name) {
-        for i in entities_named(p,kind,f.name) { if !candidates.contains(i) { candidates.push(i) } }
+    let id = if partner { f.relation_target_id.clone() } else { f.entity_id.clone() }
+    if !id.is_empty() {
+        let n = studio.chronology.entity_index(p,id)
+        if n < p.entities.len() && p.entities[n].kind == kind { return [n] }
+        return []
     }
-    candidates
+    entities_named(p,kind,if partner { f.value.clone() } else { f.name.clone() })
 }
 
 priv fn chapter_index(p:studio.Project,id:str) -> u64 {
@@ -174,18 +175,35 @@ priv fn compare(p:studio.Project,index:u64,threshold:u32,merge_policy:str,names:
     let matched_entity = false
     let identity_uncertain = false
     if !entity_kind(category).is_empty() {
-        let matched = related_with_name(p,f,result.canonical_name)
-        if matched.len() > 1 { return result }
+        let matched = registered(p,f)
+        let review_alias = merge_policy != "High Confidence" || !strong(f,threshold)
+        if category == "Relationship" {
+            let targets = registered(p,f,true)
+            if targets.len() == 1 {
+                let other = p.entities[targets[0]]
+                result.partner_id = other.id.clone()
+                result.partner_name = other.name.clone()
+                if f.relation_target_id.is_empty() && normalized(f.value) != normalized(other.name) && review_alias {
+                    identity_uncertain = true
+                }
+            } else {
+                let other = f.clone()
+                other.name = f.value.clone()
+                result.partner_name = canonical_name(p,other,threshold)
+                identity_uncertain = true
+            }
+        }
+        if matched.len() > 1 { result.ambiguous = true; return result }
         if matched.len() == 1 {
             matched_entity = true
             let e = p.entities[matched[0]]
             result.candidate_id = e.id.clone()
-            identity_uncertain = normalized(e.name) != normalized(f.name) && (merge_policy != "High Confidence" || !strong(f,threshold))
+            if !f.entity_id.is_empty() { result.canonical_name = e.name.clone() }
+            if f.entity_id.is_empty() && normalized(e.name) != normalized(f.name) && review_alias { identity_uncertain = true }
             if category == "Relationship" {
-                let targets = entities_named(p,"Character",f.value)
-                if targets.len() != 1 { return result }
+                if result.partner_id.is_empty() || result.partner_id == e.id { return result }
                 for link in e.links {
-                    if link.target == p.entities[targets[0]].id {
+                    if link.target == result.partner_id {
                         if link.kind == f.key { old = f.value.clone(); break }
                         old = "${link.kind}：${f.value}"
                     }
@@ -205,7 +223,8 @@ priv fn compare(p:studio.Project,index:u64,threshold:u32,merge_policy:str,names:
     if (sources && different_source_values(p,index,f,result.canonical_name,threshold,names)) ||
         (!old.is_empty() && old != f.value) {
         result.status = "Conflict"
-    } else if old == f.value { result.status = "Match" }
+    } else if !matched_entity && normalized(result.canonical_name) != normalized(f.name) { result.status = "Uncertain" }
+    else if old == f.value { result.status = "Match" }
     else if matched_entity { result.status = "Updated" }
     else { result.status = "New" }
     result

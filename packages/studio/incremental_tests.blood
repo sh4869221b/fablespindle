@@ -23,6 +23,7 @@ test "incremental analysis compares current aliases and values across runs while
             if decision == "切離し" { p.facts[i].detached_from = "old" }
         }
         let d = difference(p,4,75,"Review")
-        assert d.canonical_name == "美奈" && d.status == "New"
+        // The remaining alias is a suggestion, not an approved identity.
+        assert d.canonical_name == "美奈" && d.candidate_id.is_empty() && d.status == "Uncertain"
     }
 }

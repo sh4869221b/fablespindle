@@ -1,0 +1,94 @@
+namespace app
+
+test "selected approval catches conflicting aliases before confirmation and commits separate fields together" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.project = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"c1",title:"朝",body:"港のミナ"}],
+            entities:[studio.Entity {id:"blue",name:"青",fields:[studio.Field {key:"別名",value:"蒼 葉"}]},
+                studio.Entity {id:"green",name:"緑"}],
+            facts:[fact_for_test("Character","青","年齢","17歳","Explicit"),
+                fact_for_test("Character","蒼　葉","年齢","18歳","Explicit"),
+                fact_for_test("Character","蒼葉","職業","案内人","Explicit"),
+                fact_for_test("Character","緑","年齢","18歳","Explicit")]}
+        b.work.nav.page = .Analyze
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
+        b.work.analysis.checked = [0,1]
+        assert (try analysis_action(mut b,mut l,Action {id:"analysis-selected"})).is_err()
+        assert b.work.nav.dialog.is_empty() && studio.get(b.work.project.entities[0].fields,"年齢").is_empty()
+        b.work.analysis.checked = [0,2,3]
+        assert analysis_action(mut b,mut l,Action {id:"analysis-selected"})?
+        assert b.work.confirm_text.contains("蒼葉") && b.work.confirm_text.contains("ID blue")
+        b.work.analysis.checked.push(1)
+        assert (try analysis_action(mut b,mut l,Action {id:"confirm"})).is_err()
+        assert b.work.project.facts[0].decision == "未確認"
+        let _ = b.work.analysis.checked.pop()?
+        assert analysis_action(mut b,mut l,Action {id:"confirm"})?
+        assert studio.get(b.work.project.entities[0].fields,"年齢") == "17歳"
+        assert studio.get(b.work.project.entities[0].fields,"職業") == "案内人"
+        assert studio.get(b.work.project.entities[1].fields,"年齢") == "18歳"
+        assert b.work.project.facts[1].decision == "未確認" && b.work.project.facts[2].entity_id == "blue"
+    }
+}
+
+test "a suggested alias stays separate until both ends of a relationship are chosen" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.project = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"c1",title:"朝",body:"港のミナ"}],
+            entities:[studio.Entity {id:"mei",name:"美奈"},studio.Entity {id:"ao",name:"葵"}],
+            facts:[fact_for_test("Character","美奈","別名","ミナ","Explicit"),
+                fact_for_test("Character","ミナ","職業","漁師","Explicit"),
+                fact_for_test("Relationship","ミナ","信頼","アオイ","Explicit"),
+                fact_for_test("Character","葵","愛称","アオイ","Explicit"),
+                fact_for_test("Character","ミナ","目的","帰郷","Explicit")]}
+        b.work.nav.page = .Analyze
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
+        let d = studio.analysis.difference(b.work.project,1,75,"High Confidence")
+        assert d.canonical_name == "美奈" && d.candidate_id.is_empty() && d.status == "Uncertain"
+        assert !analysis_bulk_indices(b.work,false).contains(1)
+        assert analysis_action(mut b,mut l,Action {id:"analysis-select",index:1})?
+        assert analysis_action(mut b,mut l,Action {id:"analysis-accept"})?
+        assert b.work.confirm_text.contains("新規作成「ミナ」")
+        assert analysis_action(mut b,mut l,Action {id:"confirm"})?
+        assert b.work.project.entities.len() == 3 && b.work.project.entities[2].name == "ミナ"
+        assert b.work.project.facts[1].entity_id == b.work.project.entities[2].id
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
+        assert analysis_action(mut b,mut l,Action {id:"analysis-select",index:4})?
+        assert analysis_action(mut b,mut l,Action {id:"analysis-merge",index:0})?
+        assert b.work.confirm_text.contains("ID mei")
+        assert analysis_action(mut b,mut l,Action {id:"confirm"})?
+        assert b.work.project.facts[4].entity_id == "mei"
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
+        assert analysis_action(mut b,mut l,Action {id:"analysis-select",index:2})?
+        assert (try analysis_action(mut b,mut l,Action {id:"analysis-accept"})).is_err()
+        assert analysis_action(mut b,mut l,Action {id:"analysis-partner",index:1})?
+        assert analysis_action(mut b,mut l,Action {id:"analysis-merge",index:0})?
+        assert b.work.confirm_text.contains("美奈") && b.work.confirm_text.contains("葵") && b.work.confirm_text.contains("アオイ")
+        assert analysis_action(mut b,mut l,Action {id:"confirm"})?
+        let p = b.work.project.clone()
+        assert p.facts[0].decision == "未確認" && p.facts[3].decision == "未確認"
+        assert p.facts[2].entity_id == "mei" && p.facts[2].relation_target_id == "ao"
+        p.entities[0].name = "美波"
+        p.entities[1].name = "碧"
+        let after = studio.analysis.difference(p,2,75,"Review")
+        assert after.candidate_id == "mei" && after.partner_id == "ao" && after.status == "Match"
+        let graph = studio.chronology.relationship_graph(p,0)
+        assert (for edge in graph.edges {
+            if edge.fact_index == 2 && graph.people[edge.left].entity == 0 && graph.people[edge.right].entity == 1 { break true }
+        } else { false })
+    }
+}
+
+test "registered aliases need the same review for both sides of a relationship" {
+    let p = studio.Project {id:"p",title:"港",entities:[
+        studio.Entity {id:"a",name:"青",fields:[studio.Field {key:"別名",value:"蒼"}]},
+        studio.Entity {id:"b",name:"碧",fields:[studio.Field {key:"愛称",value:"緑"}]}],
+        facts:[fact_for_test("Relationship","青","信頼","緑","Explicit"),
+            fact_for_test("Relationship","蒼","信頼","碧","Explicit")]}
+    for i in 0..2 {
+        let d = studio.analysis.difference(p,i,75,"Review")
+        assert d.status == "Uncertain" && d.candidate_id == "a" && d.partner_id == "b"
+        assert studio.analysis.difference(p,i,75,"High Confidence").status == "Updated"
+    }
+}

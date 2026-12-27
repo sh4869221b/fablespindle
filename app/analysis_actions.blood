@@ -13,6 +13,8 @@ pub struct AnalysisState {
     pub finding:u64 = std.u64.MAX
     pub comparison:AnalysisComparison = .{}
     pub comparing:bool = false
+    pub partner_for:u64 = std.u64.MAX
+    pub partner_id:str = ""
 }
 
 pub struct AnalysisComparison {
@@ -50,6 +52,8 @@ priv fn compared(s:AppState) -> bool {
 priv fn invalidate_comparison(mut s:AppState) {
     s.analysis.comparison = AnalysisComparison {}
     s.analysis.comparing = false
+    s.analysis.partner_for = std.u64.MAX
+    s.analysis.partner_id.clear()
 }
 
 priv fn request_comparison(mut s:AppState,disk:app.disk.Bus) -> bool {
@@ -125,7 +129,7 @@ priv fn register_appearance(mut p:studio.Project,index:u64,chapter_id:str,genera
     }
 }
 
-priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existing_id:str,create:bool)
+priv fn apply_analysis_fact(mut p:studio.Project,index:u64,_threshold:u32,existing_id:str,create:bool,partner_id:str="")
     needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
     if index >= p.facts.len() { fail store.Error { message:"解析候補が見つかりません" } }
     let f = p.facts[index].clone()
@@ -137,7 +141,7 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
     let kind = studio.analysis.entity_kind(f.category,f.key)
     let current = outline_find(p,f.chapter_id)
     if !kind.is_empty() {
-        let candidates = studio.analysis.related_entities(p,f,threshold)
+        let candidates = studio.analysis.registered(p,f)
         let target = std.u64.MAX
         if !existing_id.is_empty() {
             target = entity_index(p,existing_id)
@@ -147,18 +151,19 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
         } else if !create && candidates.len() == 1 { target = candidates[0] }
         else if !create && candidates.len() > 1 { fail store.Error { message:"同一候補が複数あります。統合先を指定してください" } }
         if f.category == "Relationship" {
-            let partners = studio.analysis.entities_named(p,"Character",f.value)
-            if target >= p.entities.len() || partners.len() != 1 || partners[0] == target {
+            let partners = studio.analysis.registered(p,f,true)
+            let other = if !partner_id.is_empty() { entity_index(p,partner_id) }
+                else if partners.len() == 1 { partners[0] } else { p.entities.len() }
+            if target >= p.entities.len() || other >= p.entities.len() || p.entities[other].kind != "Character" || other == target {
                 fail store.Error { message:"関係する2人をStory Bibleで確定してから、人物関係を採用してください" }
             }
-            add_link(mut p.entities,target,partners[0],f.key,now)
-            p.facts[index].relation_target_id = p.entities[partners[0]].id.clone()
-            register_appearance(mut p,partners[0],f.chapter_id)
+            add_link(mut p.entities,target,other,f.key,now)
+            p.facts[index].relation_target_id = p.entities[other].id.clone()
+            register_appearance(mut p,other,f.chapter_id)
         } else {
             let creating = target >= p.entities.len()
             if creating {
-                let name = if f.key == "名前" { f.value.clone() } else if create { f.name.clone() }
-                    else { studio.analysis.canonical_name(p,f,threshold) }
+                let name = new_entity_name(f)
                 if name.trim().is_empty() { fail store.Error { message:"設定の名前がありません" } }
                 p.entities.push(studio.Entity { id:store.new_id()?,kind:kind.clone(),name,created:now,updated:now })
                 target = p.entities.len()-1
@@ -205,6 +210,54 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
     p.facts[index].decision = "採用"
 }
 
+priv fn new_entity_name(f:studio.Fact) -> str {
+    if f.key == "名前" { f.value.clone() } else { f.name.clone() }
+}
+
+priv fn resolved_label(p:studio.Project,id:str,source:str) -> str {
+    let at = entity_index(p,id)
+    if at >= p.entities.len() { return "新規作成「$source」" }
+    let target = p.entities[at]
+    "「${target.name}」  ID ${target.id}"
+}
+
+priv fn selection_summary(s:AppState,indices:[u64]) -> str fails {store.Error} {
+    let seen = Map.new<str,str>()
+    let summary = "${indices.len()} 件の選択内容を確認してください。"
+    for i in indices {
+        let f = s.project.facts[i]
+        let .Some(d) = comparison_for(s,i) else { fail store.Error {message:"設定との差分を照合中です"} }
+        if d.ambiguous { fail store.Error {message:"同名の設定があります。統合先を個別に指定してください"} }
+        let kind = studio.analysis.entity_kind(f.category,f.key)
+        let warning = if evidence_current(s.project,f) { "" } else { " / 原文未照合" }
+        summary.push("\n${f.name}・${f.key}：${f.value}（${f.classification} ${f.confidence}%$warning）")
+        if f.category == "Relationship" {
+            if d.candidate_id.is_empty() || d.partner_id.is_empty() || d.partner_id == d.candidate_id {
+                fail store.Error {message:"関係の両端の人物を個別に確認してください"}
+            }
+            summary.push("\n${resolved_label(s.project,d.candidate_id,f.name)} → ${resolved_label(s.project,d.partner_id,f.value)}")
+            continue
+        }
+        let identity = ""
+        if !kind.is_empty() {
+            let name = new_entity_name(f)
+            identity = if d.candidate_id.is_empty() { "new/${studio.analysis.normalized(name)}" } else { "id/${d.candidate_id}" }
+            summary.push("\n反映先  ${resolved_label(s.project,d.candidate_id,name)}")
+        } else if f.category == "Metadata" && !studio.analysis.idea_destination(f.key).is_empty() {
+            summary.push("\n作品情報と企画に反映  ·  現在：${if d.previous.is_empty() { "なし" } else { d.previous }}")
+        }
+        let category = studio.analysis.target_category(f)
+        let chapter = if category is "Outline" | "Summary" | "State" { f.chapter_id.clone() } else { "" }
+        let parts:Vec<str> = [if kind.is_empty() { category } else { kind },identity,f.key.clone(),chapter]
+        let key = std.json.encode(parts)
+        if seen.get_view(key) is .Some(value) && value != f.value {
+            fail store.Error {message:"選択内容に同じ項目の異なる値があります。採用する候補を1件選んでください"}
+        }
+        seen.insert(key,f.value.clone())
+    }
+    summary
+}
+
 priv fn analysis_bulk_indices(s:AppState,selected:bool) -> Vec<u64> {
     let results = Vec.new<u64>()
     if !compared(s) { return results }
@@ -224,6 +277,7 @@ priv fn analysis_accept_many(mut b:Book,selected:bool) needs {std.sys.Clock,std.
     analysis_mutable(b.work)?
     if !compared(b.work) { fail store.Error {message:"設定との差分を照合中です"} }
     let indices = analysis_bulk_indices(b.work,selected)
+    if selected { let _ = selection_summary(b.work,indices)? }
     let p = b.work.project.clone()
     let threshold = analysis_threshold(b.work)
     let policy = analysis_policy(b.work)
@@ -231,7 +285,18 @@ priv fn analysis_accept_many(mut b:Book,selected:bool) needs {std.sys.Clock,std.
     for i in indices {
         let d = studio.analysis.current_difference(p,i,threshold,policy)
         if !selected && (d.status == "Conflict" || d.status == "Uncertain") { continue }
-        apply_analysis_fact(mut p,i,threshold,"",false)?
+        let .Some(plan) = comparison_for(b.work,i) else { fail store.Error {message:"設定との差分を照合中です"} }
+        if d.candidate_id != plan.candidate_id || d.partner_id != plan.partner_id || d.ambiguous {
+            let n = entity_index(p,d.candidate_id)
+            let same_new = plan.candidate_id.is_empty() && n >= b.work.project.entities.len() && n < p.entities.len() &&
+                p.facts[i].category != "Relationship" &&
+                studio.analysis.normalized(p.entities[n].name) == studio.analysis.normalized(new_entity_name(p.facts[i]))
+            if !same_new {
+                if !selected { continue }
+                fail store.Error {message:"選択した変更で統合先が変わります。別名や改名を先に個別に確認してください"}
+            }
+        }
+        apply_analysis_fact(mut p,i,threshold,d.candidate_id,false,d.partner_id)?
         adopted += 1
     }
     b.work.project = move p
@@ -308,8 +373,9 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         } else if key == "analysis-plot" { analysis_plot(mut b.work.project) }
         else if key == "analysis-accept" || key == "analysis-merge" || key == "analysis-create" {
             let target = if !b.choices.is_empty() { b.choices[0].clone() } else { "" }
+            let partner = if b.choices.len() > 1 { b.choices[1].clone() } else { "" }
             let threshold = analysis_threshold(b.work)
-            apply_analysis_fact(mut b.work.project,at,threshold,target,key == "analysis-create")?
+            apply_analysis_fact(mut b.work.project,at,threshold,target,key == "analysis-create",partner)?
             b.work.analysis.checked.retain({ n => n != at })
         } else { return false }
         dismiss(mut b)
@@ -384,6 +450,13 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
             b.work.analysis.checked.retain({ n => n != i })
             modified(mut b.work)
         }
+    } else if cmd.id == "analysis-partner" {
+        let i = analysis_selected(b.work)
+        if i < b.work.project.facts.len() && b.work.project.facts[i].category == "Relationship" &&
+            cmd.index < b.work.project.entities.len() && b.work.project.entities[cmd.index].kind == "Character" {
+            b.work.analysis.partner_for = i
+            b.work.analysis.partner_id = b.work.project.entities[cmd.index].id.clone()
+        }
     } else if cmd.id == "analysis-accept" || cmd.id == "analysis-create" || cmd.id == "analysis-merge" {
         analysis_mutable(b.work)?
         let i = analysis_selected(b.work)
@@ -397,16 +470,28 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         }
         let previous = difference.previous.clone()
         b.choices.clear()
+        let target = difference.candidate_id.clone()
         if cmd.id == "analysis-merge" {
             if cmd.index >= b.work.project.entities.len() { return true }
             let entity = b.work.project.entities[cmd.index]
-            b.choices = [entity.id.clone()]
-            destination = entity.name.clone()
+            target = entity.id.clone()
             previous = if f.key == "名前" { entity.name.clone() } else { studio.get(entity.fields,f.key) }
-        } else if cmd.id == "analysis-create" { destination = "新しい設定"; previous = "" }
-        else if !difference.candidate_id.is_empty() {
-            let n = entity_index(b.work.project,difference.candidate_id)
-            if n < b.work.project.entities.len() { destination = b.work.project.entities[n].name.clone() }
+        } else if cmd.id == "analysis-create" { target = ""; previous = "" }
+        else if difference.ambiguous { fail store.Error {message:"同名の設定があります。統合先を指定するか分離してください"} }
+        if !studio.analysis.entity_kind(f.category,f.key).is_empty() {
+            destination = "抽出名「${f.name}」 → ${resolved_label(b.work.project,target,new_entity_name(f))}"
+            b.choices = [target.clone()]
+        }
+        if f.category == "Relationship" {
+            let partner = if b.work.analysis.partner_for == i { b.work.analysis.partner_id.clone() }
+                else { difference.partner_id.clone() }
+            let n = entity_index(b.work.project,target)
+            if n >= b.work.project.entities.len() || entity_index(b.work.project,partner) >= b.work.project.entities.len() ||
+                target == partner { fail store.Error {message:"関係する2人の人物を選択してください"} }
+            destination.push("\n相手「${f.value}」 → ${resolved_label(b.work.project,partner,f.value)}")
+            previous = ""
+            for link in b.work.project.entities[n].links { if link.target == partner { previous = link.kind.clone(); break } }
+            b.choices.push(move partner)
         }
         if previous.is_empty() { previous = "なし" }
         let source = if evidence_current(b.work.project,f) { "" } else { "\n原文引用を現在の本文で照合できていません。" }
@@ -422,35 +507,21 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
             fail store.Error { message:"未確認の候補だけを選択してください" }
         }
         if selected {
-            let seen = Map.new<str,str>()
-            let summary = "${candidates.len()} 件の選択内容を確認してください。"
-            let threshold = analysis_threshold(b.work)
-            for i in candidates {
-                let fact = b.work.project.facts[i]
-                if fact.category != "Relationship" {
-                    let identity = if studio.analysis.entity_kind(fact.category).is_empty() { "" }
-                        else { studio.analysis.canonical_name(b.work.project,fact,threshold) }
-                    let chapter = if fact.category == "Outline" || fact.category == "Summary" ||
-                        fact.category == "State" || fact.category == "Foreshadowing" { fact.chapter_id.clone() } else { "" }
-                    let parts:Vec<str> = [studio.analysis.target_category(fact),identity,fact.key.clone(),chapter]
-                    let key = std.json.encode(parts)
-                    let old = seen.get_cloned(key)
-                    if old is .Some(value) && value != fact.value {
-                        fail store.Error { message:"選択内容に同じ項目の異なる値があります。採用する候補を1件選んでください" }
-                    }
-                    seen.insert(key,fact.value.clone())
-                }
-                let warning = if evidence_current(b.work.project,fact) { "" } else { " / 原文未照合" }
-                summary.push("\n${fact.name}・${fact.key}：${fact.value}（${fact.classification} ${fact.confidence}%$warning）")
-                if fact.category == "Metadata" && !studio.analysis.idea_destination(fact.key).is_empty() {
-                    if comparison_for(b.work,i) is .Some(d) {
-                        summary.push("\n作品情報と企画に反映  ·  現在：${if d.previous.is_empty() { "なし" } else { d.previous }}")
-                    }
-                }
-            }
-            b.work.confirm_text = move summary
+            b.work.confirm_text = selection_summary(b.work,candidates)?
         } else {
             b.work.confirm_text = "${candidates.len()} 件を採用します。矛盾・低確度・推定・原文照合できない項目は個別に確認してください。"
+            for i in candidates {
+                let f = b.work.project.facts[i]
+                if f.category != "Character" && f.category != "Relationship" { continue }
+                let .Some(d) = comparison_for(b.work,i) else { continue }
+                let n = entity_index(b.work.project,d.candidate_id)
+                if n < b.work.project.entities.len() && b.work.project.entities[n].name != f.name {
+                    b.work.confirm_text.push("\n${f.name} → ${resolved_label(b.work.project,d.candidate_id,f.name)}")
+                }
+                if f.category == "Relationship" {
+                    b.work.confirm_text.push("\n${f.name}・${f.key}の相手 ${f.value} → ${resolved_label(b.work.project,d.partner_id,f.value)}")
+                }
+            }
         }
         dialog(mut b,"confirm","解析候補をまとめて採用",cmd.id,0)
     } else if cmd.id == "analysis-state" || cmd.id == "analysis-plot" {
