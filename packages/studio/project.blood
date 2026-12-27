@@ -16,7 +16,12 @@ pub fn set(mut fields: Vec<Field>, key: str, value: str) {
 }
 
 @derive(std.Json)
-pub struct Link { pub target: str, pub kind: str }
+pub struct Link {
+    pub target: str
+    pub kind: str
+    // A separately configured relationship can predate a matching analysis.
+    pub configured: bool = false
+}
 
 @derive(std.Json)
 pub struct Entity {

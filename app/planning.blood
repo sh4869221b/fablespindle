@@ -89,23 +89,30 @@ priv fn reverse_relation(relation: str,from:str,target:str) -> str {
     relation.clone()
 }
 
-priv fn add_link(mut entities:Vec<studio.Entity>,a:u64,b:u64,relation:str,now:i64) {
+priv fn add_link(mut entities:Vec<studio.Entity>,a:u64,b:u64,relation:str,now:i64,from_fact:bool=false) {
     if a == b || a >= entities.len() || b >= entities.len() { return }
     let first = entities[a].id.clone()
     let second = entities[b].id.clone()
     let back = reverse_relation(relation,entities[a].kind,entities[b].kind)
-    let forward_exists = for link in entities[a].links {
-        if link.target == second && link.kind == relation { break true }
+    let configured = !from_fact && entities[a].kind == "Character" && entities[b].kind == "Character"
+    let forward_exists = for link in mut entities[a].links {
+        if link.target == second && link.kind == relation {
+            if configured { link.configured = true }
+            break true
+        }
     } else { false }
-    let backward_exists = for link in entities[b].links {
-        if link.target == first && link.kind == back { break true }
+    let backward_exists = for link in mut entities[b].links {
+        if link.target == first && link.kind == back {
+            if configured { link.configured = true }
+            break true
+        }
     } else { false }
     let first_name = entities[a].name.clone()
     let second_name = entities[b].name.clone()
     reflect_link(mut entities,a,b,relation,second_name)
     reflect_link(mut entities,b,a,back,first_name)
-    if !forward_exists { entities[a].links.push(studio.Link { target:move second, kind:relation.clone() }) }
-    if !back.is_empty() && !backward_exists { entities[b].links.push(studio.Link { target:move first, kind:move back }) }
+    if !forward_exists { entities[a].links.push(studio.Link { target:move second, kind:relation.clone(),configured }) }
+    if !back.is_empty() && !backward_exists { entities[b].links.push(studio.Link { target:move first, kind:move back,configured }) }
     entities[a].updated = now
     entities[b].updated = now
 }
@@ -276,6 +283,7 @@ priv fn planning_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     }
     let e = s.project.entities[i]
     heading(mut f,.Center,mut y,e.name)
+    let name_item = f.items.len()
     entry(mut f,.Center,mut y,"名前",e.name,"planning-entity-name",i)
     pair(mut f,.Center,mut y,("複製","planning-duplicate"),("削除…","planning-delete"))
     if e.kind == "Event" && s.nav.page == .Timeline {
@@ -358,6 +366,10 @@ priv fn planning_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         let label = if unresolved { "${target.name} · ${entity_label(target.kind)} · ${target.id}" } else { target.name.clone() }
         row(mut f,.Right,mut side,54.0,card_item(.Item,label,roles,"planning-link",n))
     }
+    if f.initial_focus && !f.modal && s.nav.page == .Characters && name_item < f.items.len() {
+        app.ui.focus(mut f,name_item)
+        app.ui.scroll(mut f,.Center,f.items[name_item].bounds.y-app.ui.pane(f,.Center).scroll-52.0)
+    }
 }
 
 priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
@@ -390,13 +402,9 @@ priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sy
             },
             "planning-entity-field" => {
                 if n >= b.work.project.entities.len() { return true }
-                if b.work.project.entities[n].kind == "Event" {
-                    if title == "順序" && !value.is_empty() {
-                        let _ = std.num.parse_u64(value) ?? fail store.Error { message:"物語順には0以上の整数を指定してください" }
-                    }
-                    if title == "場面の種類" && !value.is_empty() && !studio.chronology.scene_types().contains(value) {
-                        fail store.Error { message:"場面の種類は通常・回想・未来・時間経過の省略・並行・不明から指定してください" }
-                    }
+                if b.work.project.entities[n].kind == "Event" && !value.is_empty() {
+                    let message = studio.chronology.event_field_error(title,value)
+                    if !message.is_empty() { fail store.Error {message} }
                 }
                 let stored = if chapter_ref_field(title) { std.text.join(chapter_refs(b.work.project,value),"、") } else { value.clone() }
                 set_entity_field(mut b.work.project,n,title,stored,now)

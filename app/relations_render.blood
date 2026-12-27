@@ -1,15 +1,38 @@
 namespace app.paint
 
-pub fn relations_draw(cr:u64,r:app.ui.Rect,s:app.AppState,scale:f64) needs {Cairo,app.mapgfx.Cairo,app.mapgfx.Gpu,std.Unsafe,std.mem.Arena} fails {std.Malformed} {
-    let graph = app.relations_graph(s)
-    if graph.people.is_empty() {
-        let colors = app.mapgfx.theme(s.frame.light)
-        box(cr,r.x,r.y,r.w,r.h,colors.background)
-        font_ui(cr,14.0,false)
-        fitted(cr,r.x+16.0,r.y+r.h/2.0,r.w-32.0,"この章までに表示できる人物がいません",colors.muted)?
-        return
+priv fn relation_text(cr:u64,r:app.ui.Rect,text:str,mut y:f64,tint:u32) needs {Cairo,std.mem.Arena} fails {std.Malformed} {
+    for row in app.relation_lines(text,r.w) {
+        let line = text[row.start..row.end]
+        let advance = width(cr,line)?
+        let factor = std.num.clamp((r.w-16.0)/std.num.max(1.0,advance),0.1,1.0)
+        Cairo.save(cr)
+        Cairo.scale(cr,factor,1.0)
+        label(cr,(r.x+r.w/2.0)/factor-advance/2.0,y,line,tint)?
+        Cairo.restore(cr)
+        y += 20.0
     }
-    let m = app.relations_map(graph,r.w)
-    let camera = app.mapgfx.fit(m,r.w,std.num.max(1.0,r.h-24.0))
-    app.mapgfx.draw(cr,r,m,camera,s.map.renderer,s.frame.light,[],.None,scale)?
+}
+
+priv fn relations_draw(cr:u64,r:app.ui.Rect,item:app.ui.Item,p:Palette,hover:bool,focused:bool,stacked:bool)
+    needs {Cairo,std.mem.Arena} fails {std.Malformed} {
+    let person = item.value.is_empty()
+    let tint = if hover || focused { p.hover } else if person { p.card } else { p.background }
+    let border = if focused || hover { p.focus } else { p.border }
+    if person { outlined(cr,r,9.0,tint,border) }
+    else {
+        if stacked { box(cr,r.x+r.w/2.0-1.0,r.y,2.0,r.h,p.accent) }
+        else { box(cr,r.x,r.y+r.h/2.0-1.0,r.w,2.0,p.accent) }
+        let badge = if stacked { app.ui.rect(r.x,r.y+4.0,r.w,r.h-8.0) }
+            else { app.ui.rect(r.x+10.0,r.y,r.w-20.0,r.h) }
+        outlined(cr,badge,14.0,tint,border)
+    }
+    let lines = app.relation_lines(item.name,r.w).len()
+    if !person { lines += app.relation_lines(item.value,r.w).len() }
+    let y = r.y+(r.h-lines.to_f64()*20.0)/2.0+15.0
+    font_ui(cr,14.0,true)
+    relation_text(cr,r,item.name,mut y,if person { p.ink } else { p.accent })?
+    if !person {
+        font_ui(cr,12.0,false)
+        relation_text(cr,r,item.value,mut y,p.muted)?
+    }
 }

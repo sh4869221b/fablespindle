@@ -65,18 +65,15 @@ test "chronology timeline, foreshadowing and relationship actions persist decisi
         assert chronology_action(mut b,mut l,Action {id:"relations-next"})?
         let after = relations_graph(b.work)
         assert after.edges.len() == 2 && after.edges[1].kind == "信頼" && after.edges[1].status == "未確認"
-        let map = relations_map(after,800.0)
-        assert map.nodes.len() == 2 && map.edges.len() == 1 && map.edges[0].relation.contains("候補:")
         let window = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
             input:0,data:0,manager:0,viewport:0,fractional:0,width:1280,height:800}
         arrange(mut b,window)
-        assert (for item in b.work.frame.items { if item.role == .RelationsCanvas { break true } } else { false })
+        assert (for item in b.work.frame.items {
+            if item.role == .RelationsCanvas && item.name.contains("信頼") && item.value.contains("候補") && item.index == 3 { break true }
+        } else { false })
         let pixels = app.wire.buffer(window)?
         defer app.wire.release(pixels)
         let _ = app.paint.workspace(pixels,window,b.work.frame,b,mut l,app.Controls {})?
-        let png = std.path.join(temp.path(),"relations.png")
-        app.mapgfx.render_png(map,png)?
-        assert std.sys.Fs.read(png)?.len() > 100
         assert chronology_action(mut b,mut l,Action {id:"relations-source",index:3})?
         assert b.work.nav.page == .Analyze && b.work.analysis.selected == 3
         store.save(db,b.work.project)?

@@ -1,0 +1,145 @@
+namespace app
+
+test "relationship settings survive a later feeling and a new analysis without leaking into earlier chapters" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project = studio.Project {id:"p",title:"旅",chapters:[
+            studio.Chapter {id:"c1",title:"朝"},studio.Chapter {id:"c2",title:"昼"},
+            studio.Chapter {id:"c3",title:"夜",body:"鍵を隠した。"}
+        ],entities:[studio.Entity {id:"m",name:"澪",fields:[studio.Field {key:"登場章",value:"c1"}]},
+            studio.Entity {id:"a",name:"葵"}],
+            facts:[story_observation("Relationship","警戒","葵","c3","未確認"),
+                story_observation("Relationship","疑念","葵","c3","未確認")]}
+        go(mut b,.Characters)
+        b.work.nav.entity = 0
+        assert planning_action(mut b,Action {id:"planning-link",index:1})?
+        b.field.body = "家族"
+        assert planning_action(mut b,Action {id:"apply"})?
+        apply_analysis_fact(mut b.work.project,0,75,"m",false,"a")?
+        let first = studio.chronology.relationship_graph(b.work.project,0)
+        assert first.people.len() == 2 && first.edges.len() == 1 && first.edges[0].kind == "家族"
+        let third = studio.chronology.relationship_graph(b.work.project,2)
+        assert third.edges.len() == 3 && third.edges[0].kind == "家族"
+        assert third.edges[1].kind == "警戒" && third.edges[1].status == "採用"
+        let job = studio.Job {id:"new",project_id:"p",operation:"解析",target:"Relationship Changes"}
+        studio.analysis.replace_sources(mut b.work.project,job,2)
+        let next = story_observation("Relationship","信頼","葵","c3","未確認")
+        next.run_id = "new"
+        b.work.project.facts.push(move next)
+        let reopened = std.json.decode<studio.Project>(std.json.encode(b.work.project))?
+        assert studio.chronology.relationship_graph(reopened,0).edges.len() == 1
+        let current = studio.chronology.relationship_graph(reopened,2)
+        assert current.edges.len() == 3 && current.edges[0].kind == "家族"
+        assert current.edges[1].kind == "警戒" && current.edges[1].status == "設定" && current.edges[1].fact_index == 0
+        assert current.edges[2].kind == "信頼" && current.edges[2].status == "未確認"
+        assert studio.chronology.relationship_changes(reopened,2).len() == 1
+        assert studio.chronology.relationship_changes(reopened,2,true).len() == 3
+    }
+}
+
+test "relationship sources distinguish reciprocal roles, the opposite direction and matching manual links" {
+    provide {std.sys.Host} {
+        let p = studio.Project {id:"p",title:"旅",chapters:[
+            studio.Chapter {id:"c1",title:"朝"},studio.Chapter {id:"c2",title:"昼"}
+        ],entities:[studio.Entity {id:"m",name:"澪"},studio.Entity {id:"a",name:"葵"}],
+            facts:[story_observation("Relationship","信頼","葵","c2","未確認"),
+                story_observation("Relationship","上司","葵","c2","未確認")]}
+        add_link(mut p.entities,1,0,"信頼",1)
+        apply_analysis_fact(mut p,0,75,"m",false,"a")?
+        let earlier = studio.chronology.relationship_graph(p,0)
+        assert earlier.edges.len() == 1 && earlier.people[earlier.edges[0].left].name == "葵"
+        add_link(mut p.entities,0,1,"信頼",1)
+        apply_analysis_fact(mut p,1,75,"m",false,"a")?
+        let graph = studio.chronology.relationship_graph(p,0)
+        assert graph.edges.len() == 2 && graph.edges[0].kind == "信頼" && graph.edges[1].kind == "信頼"
+        assert graph.edges[0].left == graph.edges[1].right && graph.edges[0].right == graph.edges[1].left
+        let later = studio.chronology.relationship_graph(p,1)
+        assert later.edges.len() == 4 && later.edges[2].kind == "信頼" && later.edges[3].kind == "上司"
+    }
+}
+
+test "relationship diagram keeps forty two people and their sources selectable after resizing, filtering and chapter changes" {
+    provide {std.sys.Host,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,app.paint.Cairo,app.wire.Unix} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let w = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+            input:0,data:0,manager:0,viewport:0,fractional:0,width:1280,height:800}
+        b.work.enabled = true
+        b.work.project = studio.Project {id:"p",title:"旅",chapters:[
+            studio.Chapter {id:"c1",title:"朝"},studio.Chapter {id:"c2",title:"夜",body:"鍵を隠した。"}
+        ],entities:[studio.Entity {id:"place",kind:"Location",name:"駅"}],
+            facts:[story_observation("Relationship","警戒","葵","c2","採用")]}
+        for i in 1u64..43u64 {
+            let name = if i == 41 { "灯台の管理を引き継いだ末の妹・澪" } else if i == 39 || i == 40 { "葵" } else { "人物$i" }
+            b.work.project.entities.push(studio.Entity {id:"e$i",name})
+            if i > 1 && i <= 41 { add_link(mut b.work.project.entities,i-1,i,"友人",1) }
+        }
+        b.work.project.facts[0].entity_id = "e41"
+        b.work.project.facts[0].relation_target_id = "e40"
+        go(mut b,.Relations)
+        assert chronology_action(mut b,mut l,Action {id:"relations-next"})?
+        let chosen = ""
+        for narrow in [false,true] {
+            if narrow { w.width = 390; w.height = 680 }
+            arrange(mut b,w)
+            let people = Set.new<u64>()
+            let labels = Set.new<str>()
+            let links = 0u64
+            let source = std.u64.MAX
+            for i in 0..b.work.frame.items.len() {
+                let item = b.work.frame.items[i]
+                if item.role != .RelationsCanvas { continue }
+                assert item.bounds.w >= 120.0 && item.bounds.h >= 48.0
+                if item.action == "relations-person" {
+                    let _ = people.insert(item.index)
+                    assert item.name.starts_with(b.work.project.entities[item.index].name)
+                    let _ = labels.insert(item.name.clone())
+                    if item.index == 40 { chosen = item.name.clone() }
+                } else {
+                    links += 1
+                    if item.action == "relations-evidence" {
+                        assert item.name.contains("警戒") && item.value.contains("第2章")
+                        assert item.name.contains(if narrow { "↓" } else { "→" })
+                        source = i
+                    } else { assert item.name.contains("友人") && item.value == "設定" }
+                }
+            }
+            assert people.len() == 42 && labels.len() == 42 && links == 41 && source < b.work.frame.items.len()
+            app.ui.focus(mut b.work.frame,source)
+            let r = app.ui.bounds(b.work.frame,source)
+            assert app.ui.at(b.work.frame,app.layout.Point {x:r.x+r.w/2.0,y:r.y+r.h/2.0}) == source
+            let pixels = app.wire.buffer(w)?
+            defer app.wire.release(pixels)
+            let _ = app.paint.workspace(pixels,w,b.work.frame,b,mut l,app.Controls {})?
+        }
+        assert chronology_action(mut b,mut l,Action {id:"relations-filter"})?
+        b.field.body = "灯台"
+        assert chronology_action(mut b,mut l,Action {id:"apply"})?
+        assert chronology_action(mut b,mut l,Action {id:"relations-prev"})?
+        arrange(mut b,w)
+        assert relations_graph(b.work).edges.len() == 1
+        assert !(for item in b.work.frame.items { if item.action == "relations-evidence" { break true } } else { false })
+        let person = for i in 0..b.work.frame.items.len() {
+            let item = b.work.frame.items[i]
+            if item.role == .RelationsCanvas && item.action == "relations-person" && item.name == chosen { break i }
+        } else { std.u64.MAX }
+        app.ui.focus(mut b.work.frame,person)
+        activate(mut b.work,person)
+        let open = std.mem.replace(mut b.work.action,Action {})
+        assert chronology_action(mut b,mut l,open)?
+        arrange(mut b,w)
+        assert b.work.nav.page == .Characters && b.work.nav.entity == 40
+        assert app.ui.visible(b.work.frame,b.work.frame.focus) && b.work.frame.items[b.work.frame.focus].action == "planning-entity-name"
+        go(mut b,.Relations)
+        assert chronology_action(mut b,mut l,Action {id:"relations-next"})?
+        arrange(mut b,w)
+        let source = for i in 0..b.work.frame.items.len() {
+            if b.work.frame.items[i].action == "relations-evidence" { break i }
+        } else { std.u64.MAX }
+        app.ui.focus(mut b.work.frame,source)
+        assert desktop_key(mut b,mut l,65293,0,false,false)
+        let jump = std.mem.replace(mut b.work.action,Action {})
+        assert chronology_action(mut b,mut l,jump)?
+        assert b.work.nav.page == .Manuscript && b.work.nav.chapter == 1 && app.editor.selected(b.doc) == "鍵を"
+    }
+}

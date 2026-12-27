@@ -95,6 +95,16 @@ pub fn scene_types() -> Vec<str> {
     ["通常","回想","未来","時間経過の省略","並行","不明"]
 }
 
+pub fn event_field_error(key:str,value:str) -> str {
+    if key == "順序" {
+        let _ = std.num.parse_u64(value) ?? return "物語順には0以上の整数を指定してください"
+    }
+    if key == "場面の種類" && !scene_types().contains(value) {
+        return "場面の種類は${std.text.join(scene_types(),"・")}から指定してください"
+    }
+    ""
+}
+
 // Story time and the place where it was narrated are independent. Chapter
 // references alone identify an occurrence when no verified quote is saved.
 pub fn text_position(p:studio.Project,e:studio.Entity) -> (u64,u64) {

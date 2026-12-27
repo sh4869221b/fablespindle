@@ -184,6 +184,10 @@ pub fn validate(mode:str,raw:str,source:str,base:u64,chapter_id:str,run_id:str,m
         if !allowed.contains(category) || !keys(category).contains(key) {
             fail Invalid { message:"解析対象の分類またはフィールドが不正です" }
         }
+        if category == "Event" {
+            let message = studio.chronology.event_field_error(key,value)
+            if !message.is_empty() { fail Invalid {message} }
+        }
         if !(classification == "Explicit" || classification == "Inferred" || classification == "Unknown") || confidence > 100 {
             fail Invalid { message:"事実分類または確度が不正です" }
         }
