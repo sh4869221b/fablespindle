@@ -213,10 +213,10 @@ priv fn analysis_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     let changed = 0u64
     for chapter in s.project.chapters { if !chapter.analyzed && !chapter.body.is_empty() { changed += 1 } }
     if changed > 0 { button(mut f,.Center,mut y,"変更・未解析の章だけを再構築  ($changed 章)","analysis-changed",false) }
-    if s.nav.page == .Analyze { button(mut f,.Center,mut y,"整合性・詳細レビュー  ·  指摘候補 ${s.project.findings.len()}件","checks-open",false) }
+    if s.nav.page == .Analyze { button(mut f,.Center,mut y,"整合性・詳細レビュー  ·  指摘候補 ${studio.checks.active_count(s.project)}件","checks-open",false) }
     if s.nav.page == .Review {
         if s.analysis.show_checks { checks_view(mut f,s,mut y,mut side); return }
-        button(mut f,.Center,mut y,"整合性・詳細レビュー  ·  指摘候補 ${s.project.findings.len()}件","checks-open",true)
+        button(mut f,.Center,mut y,"整合性・詳細レビュー  ·  指摘候補 ${studio.checks.active_count(s.project)}件","checks-open",true)
     }
     if s.nav.page == .Review && !s.project.chapters.is_empty() {
         pair(mut f,.Center,mut y,("章要約を見る","analysis-summary-page"),("原文を編集","analysis-manuscript-page"))

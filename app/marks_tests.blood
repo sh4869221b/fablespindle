@@ -1,0 +1,79 @@
+namespace app
+
+test "mark ranges round trip through manuscript undo and redo without reverting mark edits or resurrecting deletions" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled = true
+        let l = app.layout.Layout {}
+        opened(mut b,mut l,studio.Project {id:store.new_id()?,title:"目印の試験",chapters:[
+            studio.Chapter {id:"one",title:"第一章",body:"abc",marks:[
+                studio.Mark {id:"h",kind:"Highlight",text:"b",start:1,end:2},
+                studio.Mark {id:"n",kind:"Note",text:"old",start:1,end:2}
+            ]}
+        ]})
+        go(mut b,.Manuscript)
+        app.editor.place(mut b.doc,1,false)
+        app.editor.place(mut b.doc,2,true)
+        app.editor.erase(mut b.doc,true)
+        edited_chapter(mut b)
+        assert b.doc.body == "ac"
+        assert b.work.project.chapters[0].marks[0].start == 1 && b.work.project.chapters[0].marks[0].end == 1
+        assert mark_action(mut b,mut l,Action {id:"mark-detail",index:1})?
+        assert mark_action(mut b,mut l,Action {id:"mark-edit"})?
+        b.field = app.editor.new("new note")
+        assert mark_action(mut b,mut l,Action {id:"apply"})?
+        assert mark_action(mut b,mut l,Action {id:"mark-detail",index:0})?
+        assert mark_action(mut b,mut l,Action {id:"mark-color",index:2})?
+        dismiss(mut b)
+        assert chapter_action(mut b,mut l,Action {id:"undo"})?
+        assert b.doc.body == "abc"
+        for mark in b.work.project.chapters[0].marks { assert mark.start == 1 && mark.end == 2 }
+        assert b.work.project.chapters[0].marks[0].color == 2
+        assert b.work.project.chapters[0].marks[1].text == "new note"
+        // The desktop keyboard path changes the editor; the event loop
+        // synchronizes the resulting ranges with the manuscript.
+        assert desktop_key(mut b,mut l,122,0,true,true)
+        edited_chapter(mut b)
+        assert b.doc.body == "ac" && b.work.project.chapters[0].marks[0].end == 1
+        assert mark_action(mut b,mut l,Action {id:"mark-detail",index:0})?
+        assert mark_action(mut b,mut l,Action {id:"mark-remove"})?
+        assert desktop_key(mut b,mut l,122,0,true,false)
+        edited_chapter(mut b)
+        assert b.doc.body == "abc"
+        let marks = b.work.project.chapters[0].marks
+        assert marks.len() == 1 && marks[0].id == "n" && marks[0].text == "new note"
+        assert marks[0].start == 1 && marks[0].end == 2
+        assert chapter_action(mut b,mut l,Action {id:"redo"})?
+        assert b.doc.body == "ac" && b.work.project.chapters[0].marks[0].end == 1
+    }
+}
+
+test "marks added after an insertion recover their ranges on the subsequent redo and remain independent of IME history" {
+    let e = app.editor.new("甲丙")
+    app.editor.place(mut e,"甲".len(),false)
+    app.editor.insert(mut e,"乙")
+    let marks:Vec<studio.Mark> = [
+        studio.Mark {id:"new",kind:"Highlight",text:"乙",start:"甲".len(),end:"甲乙".len()},
+        studio.Mark {id:"point",kind:"Bookmark",text:"乙の前",start:"甲".len(),end:"甲".len()}
+    ]
+    app.editor.load_marks(mut e,marks)
+    app.editor.undo(mut e)
+    app.editor.sync_marks(e,mut marks)
+    assert e.body == "甲丙" && marks[0].start == 3 && marks[0].end == 3
+    app.editor.redo(mut e)
+    app.editor.sync_marks(e,mut marks)
+    assert e.body == "甲乙丙" && marks[0].start == 3 && marks[0].end == 6
+    assert marks[1].start == 3 && marks[1].end == 3
+    // Simulate the deletion preceding a delayed IME reconversion event.
+    app.editor.place(mut e,6,false)
+    app.editor.erase(mut e,true)
+    app.editor.resume_conversion(mut e)
+    app.editor.sync_marks(e,mut marks)
+    assert e.body == "甲乙丙" && marks[0].start == 3 && marks[0].end == 6
+    assert marks[1].start == 3 && marks[1].end == 3
+    app.editor.compose(mut e,"おつ",3)
+    app.editor.commit(mut e,0,0,"おつ")
+    app.editor.undo(mut e)
+    app.editor.sync_marks(e,mut marks)
+    assert e.body == "甲乙丙" && marks[0].start == 3 && marks[0].end == 6
+}

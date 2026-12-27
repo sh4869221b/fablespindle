@@ -7,6 +7,7 @@ pub struct Editor {
     pub preedit: str = ""
     pub preedit_cursor: u64 = 0
     pub edits: u64 = 0
+    priv mark_ranges: Vec<MarkRange> = []
     priv original_selection: Option<(u64, u64)> = .None
     priv past: Vec<Change> = []
     priv future: Vec<Change> = []
@@ -19,12 +20,87 @@ priv struct Change {
     added: str
     cursor: u64
     anchor: u64
+    ranges: Vec<RangeChange> = []
 }
+
+@derive(Copy,Eq)
+priv struct Bounds { start:u64, end:u64 }
+
+priv struct MarkRange { id:str, bounds:Bounds }
+priv struct RangeChange { id:str, before:Bounds, after:Bounds }
 
 @derive(Copy)
 pub enum Motion { Left, Right, Home, End, Start, Finish, WordLeft, WordRight, ParagraphUp, ParagraphDown }
 
 pub fn new(body: str) -> Editor { Editor { body: body.clone() } }
+
+pub fn load_marks(mut e:Editor,marks:[studio.Mark]) {
+    e.mark_ranges.clear()
+    for mark in marks {
+        e.mark_ranges.push(MarkRange {id:mark.id.clone(),bounds:Bounds {start:mark.start,end:mark.end}})
+    }
+}
+
+pub fn sync_marks(e:Editor,mut marks:Vec<studio.Mark>) {
+    for i in 0..marks.len() {
+        // Mark operations keep the live editor order synchronized with the
+        // chapter. ID lookup also preserves the association after reordering.
+        let at = if i < e.mark_ranges.len() && e.mark_ranges[i].id == marks[i].id { i } else {
+            for n in 0..e.mark_ranges.len() {
+                if e.mark_ranges[n].id == marks[i].id { break n }
+            } else { e.mark_ranges.len() }
+        }
+        if at < e.mark_ranges.len() {
+            marks[i].start = e.mark_ranges[at].bounds.start
+            marks[i].end = e.mark_ranges[at].bounds.end
+        }
+    }
+}
+
+priv fn move_bounds(bounds:Bounds,lo:u64,hi:u64,right:u64) -> Bounds {
+    let start = bounds.start
+    let end = bounds.end
+    if start >= hi { start = right+(start-hi) }
+    else if start > lo { start = lo }
+    if bounds.start == bounds.end { end = start }
+    else if end > hi { end = right+(end-hi) }
+    else if end > lo { end = right }
+    Bounds {start,end}
+}
+
+// A deletion can collapse several distinct ranges to the same point. Keep
+// their previous offsets in the corresponding text edit to undo that loss
+// of position. Only live marks are visited: notes, colors and deletion are
+// independent of text history. A newly added or repositioned mark gets a
+// range transition for the next traversal of this same edit.
+priv fn change_ranges(mut e:Editor,mut edit:Change,forward:bool) {
+    let lo = edit.at
+    let hi = lo+(if forward { edit.removed.len() } else { edit.added.len() })
+    let right = lo+(if forward { edit.added.len() } else { edit.removed.len() })
+    let previous = edit.ranges.len()
+    for mark in mut e.mark_ranges {
+        let original = mark.bounds
+        let found = for i in 0..previous { if edit.ranges[i].id == mark.id { break i } }
+            else { previous }
+        if found < previous {
+            let existing = edit.ranges[found]
+            let from = if forward { existing.before } else { existing.after }
+            if original == from {
+                mark.bounds = if forward { existing.after } else { existing.before }
+                continue
+            }
+        }
+        let updated = move_bounds(original,lo,hi,right)
+        mark.bounds = updated
+        if found < previous {
+            edit.ranges[found].before = if forward { original } else { updated }
+            edit.ranges[found].after = if forward { updated } else { original }
+        } else if original != updated || move_bounds(updated,lo,right,hi) != original {
+            edit.ranges.push(RangeChange {id:mark.id.clone(),before:if forward { original } else { updated },
+                after:if forward { updated } else { original }})
+        }
+    }
+}
 
 pub fn start(e: Editor) -> u64 { std.num.min(e.cursor, e.anchor) }
 pub fn end(e: Editor) -> u64 { std.num.max(e.cursor, e.anchor) }
@@ -159,10 +235,12 @@ priv fn splice(mut body: str, lo: u64, hi: u64, text: str) {
 priv fn replace(mut e: Editor, lo: u64, hi: u64, text: str) {
     if e.body[lo..hi] != text {
         e.edits += 1
-        e.past.push(Change {
+        let change = Change {
             at: lo, removed: e.body[lo..hi].clone(), added: text.clone(),
             cursor: e.cursor, anchor: e.anchor
-        })
+        }
+        change_ranges(mut e,mut change,true)
+        e.past.push(move change)
         e.future.clear()
         splice(mut e.body, lo, hi, text)
     }
@@ -179,6 +257,7 @@ pub fn resume_conversion(mut e: Editor) {
         return
     }
     splice(mut e.body,prev.at,prev.at,prev.removed)
+    change_ranges(mut e,mut prev,false)
     e.edits += 1
     e.original_selection = .Some((prev.cursor,prev.anchor))
     e.anchor = prev.at
@@ -217,6 +296,7 @@ pub fn undo(mut e: Editor) {
     }
     let .Some(edit) = e.past.try_pop() else { return }
     splice(mut e.body, edit.at, edit.at + edit.added.len(), edit.removed)
+    change_ranges(mut e,mut edit,false)
     e.edits += 1
     e.cursor = edit.cursor
     e.anchor = edit.anchor
@@ -227,6 +307,7 @@ pub fn redo(mut e: Editor) {
     cancel(mut e)
     let .Some(edit) = e.future.try_pop() else { return }
     splice(mut e.body, edit.at, edit.at + edit.removed.len(), edit.added)
+    change_ranges(mut e,mut edit,true)
     e.edits += 1
     e.cursor = edit.at + edit.added.len()
     e.anchor = e.cursor

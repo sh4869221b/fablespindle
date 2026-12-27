@@ -85,10 +85,11 @@ test "EPUB2 NCX fragments and OPF spine order restore several chapters in one XH
         add_epub_text(mut archive,"OPS/text/a.xhtml","""
             <html xmlns="http://www.w3.org/1999/xhtml"><head><title>本文</title></head>
             <body><section><h1><a id="one"/>第一章</h1><p>水面に<ruby>星<rt>ほし</rt></ruby>が映る。</p></section>
-              <section id="two"><h1>第二章</h1><p>海に &amp; 空に。</p><img src="../img/map.png" alt="地図"/></section></body>
+              <section id="two"><h1>第二章</h1><p>海に &amp; 空に。<img src="../img/map.png" alt="地図"/>岬に着いた。</p><p><img src="../img/map.png" alt="再掲"/></p></section></body>
             </html>
             """)?
-        add_epub_entry(mut archive,"OPS/img/map.png",[137u8,80u8,78u8])?
+        let image = std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?
+        add_epub_entry(mut archive,"OPS/img/map.png",image)?
         let path = std.path.join(tmp.path(),"星の道.epub")
         std.sys.Fs.write(path,finish_epub(move archive)?)?
         let p = import_epub(s,path)?
@@ -103,7 +104,41 @@ test "EPUB2 NCX fragments and OPF spine order restore several chapters in one XH
         assert p.chapters[2].title == "第三章"
         assert p.chapters[2].body == "夜空に輝く。"
         assert studio.get(p.meta,"EPUB 取込目次") == "第一章\n第二章\n第三章"
-        assert std.bytes.eq(std.sys.Fs.read(std.path.join(project_dir(s,p.id)?,"assets/epub/OPS/img/map.png"))?,[137u8,80u8,78u8])
+        let directory = project_dir(s,p.id)?
+        let material = std.path.join(directory,"assets/epub/OPS/img/map.png")
+        assert std.bytes.eq(std.sys.Fs.read(material)?,image)
+        let reexport = publish_epub(s,p.id)?
+        let entries = read_epub_entries(std.sys.Fs.read(reexport)?)?
+        let copied = entries.get_cloned("EPUB/material1.png") ?? fail Error {message:"挿絵がありません"}
+        assert std.bytes.eq(copied,image)
+        assert !entries.contains("EPUB/material2.png")
+        let manifest = epub_entry_text(entries,"EPUB/package.opf")?
+        assert manifest.contains("<item id=\"material1\" href=\"material1.png\" media-type=\"image/png\"/>")
+        let chapter = epub_entry_text(entries,"EPUB/chapter2.xhtml")?
+        assert chapter.contains("海に &amp; 空に。<img src=\"material1.png\" alt=\"地図\"/>岬に着いた。")
+        assert chapter.contains("<img src=\"material1.png\" alt=\"再掲\"/>")
+        assert !chapter.contains("assets/epub/")
+
+        let outside = std.path.join(tmp.path(),"outside.png")
+        std.sys.Fs.write(outside,image)?
+        let original = std.path.join(directory,"assets/epub/OPS/img/original.png")
+        std.sys.Fs.rename(material,original)?
+        std.sys.Fs.symlink(outside,material)?
+        assert (try publish_epub(s,p.id)).is_err()
+        std.sys.Fs.write(std.path.join(directory,"outside.png"),image)?
+        p.chapters[1].body = "![外部](<assets/epub/../../outside.png>)"
+        save(s,p)?
+        assert (try publish_epub(s,p.id)).is_err()
+        let folder = std.path.join(directory,"assets/epub/OPS/img")
+        std.sys.Fs.rename(folder,std.path.join(directory,"assets/epub/OPS/original"))?
+        std.sys.Fs.symlink(tmp.path(),folder)?
+        p.chapters[1].body = "![外部](<assets/epub/OPS/img/outside.png>)"
+        save(s,p)?
+        assert (try publish_epub(s,p.id)).is_err()
+        std.sys.write_text(std.path.join(directory,"assets/epub/external.svg"),"<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"https://example.invalid/remote.png\"/></svg>")?
+        p.chapters[1].body = "![外部](<assets/epub/external.svg>)"
+        save(s,p)?
+        assert (try publish_epub(s,p.id)).is_err()
     }
 }
 

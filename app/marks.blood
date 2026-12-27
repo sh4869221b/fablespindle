@@ -4,28 +4,6 @@ priv fn mark_name(kind:str) -> str {
     if kind == "Highlight" { "ハイライト" } else if kind == "Note" { "ノート" } else { "しおり" }
 }
 
-priv fn shift_marks(mut marks:Vec<studio.Mark>,before:str,after:str) {
-    if marks.is_empty() || before == after { return }
-    let a = 0u64
-    let left = before.len()
-    let right = after.len()
-    while a < left && a < right && before.byte(a) == after.byte(a) { a += 1 }
-    a = before.floor_char_boundary(a)
-    while left > a && right > a && before.byte(left-1) == after.byte(right-1) {
-        left -= 1
-        right -= 1
-    }
-    while left < before.len() && before.floor_char_boundary(left) != left { left += 1; right += 1 }
-    for mark in mut marks {
-        let point = mark.start == mark.end
-        if mark.start >= left { mark.start = right+(mark.start-left) }
-        else if mark.start > a { mark.start = a }
-        if point { mark.end = mark.start }
-        else if mark.end > left { mark.end = right+(mark.end-left) }
-        else if mark.end > a { mark.end = right }
-    }
-}
-
 priv fn mark_menu(mut f:app.ui.Frame,b:Book,mut y:f64) {
     let n = b.work.nav.chapter
     if n >= b.work.project.chapters.len() { return }
@@ -120,6 +98,7 @@ priv fn mark_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
             dismiss(mut b)
         }
     }
+    app.editor.load_marks(mut b.doc,b.work.project.chapters[n].marks)
     modified(mut b.work)
     true
 }

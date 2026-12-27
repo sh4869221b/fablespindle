@@ -46,7 +46,7 @@ pub fn publish_named(s:ProjectStore,id:str,format:str,prefix:str) -> str
         "epub" => "epub",
         _ => fail Error { message:"対応していない出力形式です" }
     }
-    let bytes = if ext == "epub" { epub_data(p, std.sys.Clock.wall())? }
+    let bytes = if ext == "epub" { epub_data(p, project_dir(s,id)?, std.sys.Clock.wall())? }
         else { export_text_data(p,ext == "md") }
     let path = export_destination(s,p,ext,prefix)?
     try {

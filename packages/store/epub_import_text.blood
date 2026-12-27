@@ -123,8 +123,11 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
             return
         }
         let image = epub_ref(base,src)?
-        let label = alt.replace("[","").replace("]","")
-        epub_chars(mut out,"![$label](<assets/epub/${image.path}>)",false)
+        let label = alt.replace("[","").replace("]","").replace("\n"," ").replace("\r"," ").replace("\t"," ")
+        // Flush HTML text spacing at the start, without collapsing spaces
+        // within the archive filename itself.
+        epub_chars(mut out,"![",false)
+        epub_chars(mut out,"$label](<assets/epub/${image.path}>)",true)
         return
     }
     let blocks:Vec<str> = ["p","div","section","article","blockquote","pre","li","dt","dd","tr","hr","figure","figcaption"]

@@ -53,6 +53,7 @@ pub struct Issue {
     pub model:str = ""
     pub confidence:u32 = 0
     pub decision:str = "未確認"
+    pub previous:bool = false
 }
 
 pub fn chapter_index(p:studio.Project,id:str) -> u64 {

@@ -94,6 +94,24 @@ test "normal consistency and detailed review retain manuscripts on failure and p
             assert studio.checks.current(b.work.project,b.work.project.findings[1])
             assert b.work.project.chapters[0].body==doc
             assert b.work.history.len()>=3
+
+            let original = b.work.project.findings[1].source_run.clone()
+            go(mut b,.Review)
+            action(mut b,mut l,models,disk,Action {id:"checks-select",index:0})?
+            action(mut b,mut l,models,disk,Action {id:"checks-reject"})?
+            action(mut b,mut l,models,disk,Action {id:"checks-detailed"})?
+            pump(mut b,mut l,models,disk)?
+            app.model.answer(models,mut engine,"not a review")?
+            let _ = tick(mut b,mut l,models,disk)
+            assert b.work.jobs[2].status=="Failed"
+            notice(mut b.work,"",false)
+            idle_disk(mut b,mut l,disk)?
+            let saved = store.load(s,p.id)?
+            assert saved.findings.len()==2 && saved.findings[0].decision=="却下"
+            assert saved.findings[1].source_run==original && saved.findings[1].decision=="対応済み"
+            assert saved.findings[1].evidence=="澪は走るた。"
+            assert !saved.findings[0].previous && saved.findings[1].previous
+            assert studio.checks.active_count(saved)==1
         }
     }
 }

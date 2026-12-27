@@ -23,10 +23,7 @@ priv fn modified(mut s: AppState) needs { std.sys.Clock } {
 priv fn edited_chapter(mut b: Book) needs { std.sys.Clock } {
     let n = b.work.nav.chapter
     if n >= b.work.project.chapters.len() { return }
-    if !b.work.project.chapters[n].marks.is_empty() {
-        let before = b.work.project.chapters[n].body.clone()
-        shift_marks(mut b.work.project.chapters[n].marks,before,b.doc.body)
-    }
+    app.editor.sync_marks(b.doc,mut b.work.project.chapters[n].marks)
     b.work.project.chapters[n].body = b.doc.body.clone()
     b.work.chapter_counts = chapter_counts(b.doc.body)
     b.work.project.chapters[n].analyzed = false
@@ -54,6 +51,7 @@ priv fn editor_for(mut b: Book, mut l: app.layout.Layout, n: u64) {
     b.work.project.current = n
     b.doc = if n < b.work.project.chapters.len() { app.editor.new(b.work.project.chapters[n].body) }
         else { app.editor.new("") }
+    if n < b.work.project.chapters.len() { app.editor.load_marks(mut b.doc,b.work.project.chapters[n].marks) }
     b.work.chapter_counts = chapter_counts(b.doc.body)
     b.focus_changed = true
     l.first = 0

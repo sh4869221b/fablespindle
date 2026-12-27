@@ -1,5 +1,30 @@
 namespace studio.checks
 
+// Reuse a decision only for the same problem at the same cited passage.
+// The original model, confidence and source describe what the user judged.
+pub fn collect(mut saved:Vec<studio.chronology.Issue>,fresh:[studio.chronology.Issue]) {
+    let previous = saved.len()
+    for item in fresh {
+        let match_index = for i in 0..previous {
+            let old = saved[i]
+            if old.previous && old.chapter_id==item.chapter_id && old.start==item.start && old.end==item.end &&
+                old.type==item.type && old.severity==item.severity && old.entity_id==item.entity_id &&
+                old.evidence==item.evidence && old.other_fact_index==item.other_fact_index &&
+                old.description==item.description && old.suggested_fix==item.suggested_fix {
+                break i
+            }
+        } else { previous }
+        if match_index==previous { saved.push(item.clone()) }
+        else { saved[match_index].previous=false }
+    }
+}
+
+pub fn active_count(p:studio.Project) -> u64 {
+    let count = 0u64
+    for item in p.findings { if !item.previous {count+=1} }
+    count
+}
+
 pub fn current(p:studio.Project,finding:studio.chronology.Issue) -> bool {
     let n = studio.chronology.chapter_index(p,finding.chapter_id)
     if n >= p.chapters.len() || finding.evidence.is_empty() || finding.start >= finding.end { return false }
