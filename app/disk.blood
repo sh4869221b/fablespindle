@@ -20,7 +20,7 @@ pub enum Request {
     Restore(str),
     InspectBackup(str),
     Duplicate(str),
-    Derive {parent:str,relation:str,plot:Vec<studio.Field>,record:studio.Generation},
+    Derive {parent:str,relation:str,plot:Vec<studio.Field>,state:Vec<studio.Field>,record:studio.Generation},
     Publish(studio.Job),
     BatchExport(studio.Job),
     Remove(str),
@@ -142,8 +142,8 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             .JobSaved { job:job.clone(), project:move updated, runs:runs.clone() }
         },
         .Start => .Started { jobs:store.recover_jobs(s)?,root:root.clone(), prefs:store.settings(s)?, works:store.list(s)?,warning:s.startup_warning.clone() },
-        .Derive {parent,relation,plot,record} => {
-            let p = store.derive_project(s,parent,relation,plot)?
+        .Derive {parent,relation,plot,state,record} => {
+            let p = store.derive_project(s,parent,relation,plot,.Some(state.clone()))?
             store.record(s,record)?
             open_work(s,move p)?
         },

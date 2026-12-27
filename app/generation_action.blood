@@ -43,11 +43,17 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
         let candidate = b.work.generation.proposals[c].clone()
         if !run.derivative.is_empty() {
             if b.work.dirty { fail store.Error {message:"親作品を保存してから派生作品を作成してください"} }
+            if run.derivative == "続編" {
+                let state = studio.closing_state(b.work.project)
+                if state.is_empty() || std.json.encode(state) != std.json.encode(run.derivative_state) {
+                    fail store.Error {message:"前作の最終状態が変更されています。続編のプロットを生成し直してください"}
+                }
+            }
             let plot = Vec.new<studio.Field>()
             studio.ai.accept(mut plot,candidate)
             run.record.status = "派生作品に採用"
             send_disk(mut b.work,disk,.Derive {parent:run.record.project_id.clone(),relation:run.derivative.clone(),
-                plot:move plot,record:run.record.clone()})
+                plot:move plot,state:run.derivative_state.clone(),record:run.record.clone()})
             b.work.opening = true
             return
         }

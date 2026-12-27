@@ -223,19 +223,30 @@ pub fn reconcile(p:studio.Project,run_id:str,threshold:u32,merge_policy:str) -> 
     results
 }
 
-// The provenance remains attached to each accepted source fact. The state
-// snapshot never includes material from chapters after the selected cutoff.
-pub fn state_at(p:studio.Project,target:str,run_id:str) -> Vec<studio.Field> {
+// Resolve one chapter's reviewed changes, preferring values already adopted
+// into the chapter over extracted observations of the same field.
+pub fn chapter_state(p:studio.Project,chapter:u64) -> Vec<studio.Field> {
+    let c = p.chapters[chapter]
     let result = Vec.new<studio.Field>()
-    let end = chapter_index(p,target)
-    if end >= p.chapters.len() { return result }
-    for i in 0..end+1 {
-        for fact in p.facts {
-            if fact.decision == "採用" && fact.chapter_id == p.chapters[i].id && target_category(fact) == "State" &&
-                (run_id.is_empty() || fact.run_id == run_id) {
-                studio.set(mut result,fact.key,fact.value)
-            }
+    for fact in p.facts {
+        if fact.decision == "採用" && fact.chapter_id == c.id && target_category(fact) == "State" &&
+            !fact.superseded && fact.detached_from.is_empty() && !c.stale_state.contains(fact.key) &&
+            !fact.value.trim().is_empty() && fact.value != "なし" {
+            studio.set(mut result,fact.key,fact.value)
         }
+    }
+    for field in studio.current_state(c) {
+        if !field.value.trim().is_empty() && field.value != "なし" { studio.set(mut result,field.key,field.value) }
+    }
+    result
+}
+
+pub fn state_at(p:studio.Project,target:str,_run_id:str) -> Vec<studio.Field> {
+    let end = chapter_index(p,target)
+    if end >= p.chapters.len() { return [] }
+    let result = p.initial_state.clone()
+    for i in 0..end+1 {
+        for field in chapter_state(p,i) { studio.set(mut result,field.key,field.value) }
     }
     result
 }

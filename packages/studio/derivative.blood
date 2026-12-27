@@ -5,13 +5,10 @@ pub fn derivative_types() -> Vec<str> {
 }
 
 pub fn closing_state(p:Project) -> Vec<Field> {
-    let fields = p.initial_state.clone()
-    for chapter in p.chapters {
-        for f in chapter.state {
-            if !f.value.is_empty() { set(mut fields,f.key,f.value) }
-        }
-    }
-    fields
+    if p.chapters.is_empty() { return [] }
+    let last = p.chapters.len()-1
+    if p.chapters[last].body.trim().is_empty() || studio.analysis.chapter_state(p,last).is_empty() { return [] }
+    studio.analysis.state_at(p,p.chapters[last].id,"")
 }
 
 // World sharing copies only world records into each independent work.

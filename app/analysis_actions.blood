@@ -294,9 +294,10 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         }
         if key == "analysis-state" {
             if at >= b.work.project.chapters.len() { fail store.Error { message:"状態を復元する章がありません" } }
-            let fields = studio.analysis.state_at(b.work.project,b.work.project.chapters[at].id,b.work.analysis.run)
+            let fields = studio.analysis.state_at(b.work.project,b.work.project.chapters[at].id,"")
             if fields.is_empty() { fail store.Error { message:"指定章までに採用済みの物語状態がありません" } }
-            for field in fields { studio.set(mut b.work.project.chapters[at].state,field.key,field.value) }
+            // Inherited values are resolved by state_at, not adopted as new chapter facts.
+            for field in studio.analysis.chapter_state(b.work.project,at) { studio.set(mut b.work.project.chapters[at].state,field.key,field.value) }
             b.work.project.chapters[at].updated = std.sys.Clock.wall().ns
         } else if key == "analysis-plot" { analysis_plot(mut b.work.project) }
         else if key == "analysis-accept" || key == "analysis-merge" || key == "analysis-create" {
@@ -435,6 +436,9 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
             let n = b.work.nav.chapter
             if n >= b.work.project.chapters.len() { return true }
             b.work.confirm_text = "第${n+1}章「${b.work.project.chapters[n].title}」までの採用済み情報から物語状態を反映します。"
+            for field in studio.analysis.state_at(b.work.project,b.work.project.chapters[n].id,"") {
+                b.work.confirm_text.push("\n${field.key}：${field.value}")
+            }
             dialog(mut b,"confirm","指定章の状態を復元",cmd.id,n)
         } else {
             b.work.confirm_text = "現在の承認済みプロットを三幕構成の3段階へ整理します。テンプレートの各段階を更新します。"

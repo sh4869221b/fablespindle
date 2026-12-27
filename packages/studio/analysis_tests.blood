@@ -85,3 +85,41 @@ test "different aliases for the same observed character reveal contradictory cha
     p.facts.push(example("Character","ユキ","別名","ミナ","c3","r"))
     assert canonical_name(p,p.facts[1],75) == "ミナ"
 }
+
+test "confirmed story state resolves each field across runs and chapters without stale or future evidence" {
+    let p = studio.Project {id:"p",title:"旅",initial_state:[studio.Field {key:"所持品",value:"地図"},studio.Field {key:"現在地",value:"出発地"}],chapters:[
+        studio.Chapter {id:"a",title:"朝",body:"港に着く。",state:[studio.Field {key:"現在地",value:"港"}]},
+        studio.Chapter {id:"b",title:"昼",body:"海を渡る。",state:[studio.Field {key:"人物状態",value:"航海中"},studio.Field {key:"負傷",value:"旧状態"}],stale_state:["負傷"]},
+        studio.Chapter {id:"c",title:"夜",body:"島に着く。"}
+    ]}
+    let facts:Vec<studio.Fact> = [
+        example("State","章","現在地","古い港","a","old"),
+        example("State","章","所持品","羅針盤","a","old"),
+        example("State","章","目標","北へ","b","next"),
+        example("State","章","人物状態","古い人物状態","b","next"),
+        example("State","章","負傷","古い負傷","b","next"),
+        example("State","章","失効","失効値","b","next"),
+        example("State","章","切離","切離値","b","next"),
+        example("State","章","未確認","下書き","b","next"),
+        example("State","章","削除","削除章","deleted","next"),
+        example("State","章","現在地","島","c","future")
+    ]
+    for fact in mut facts { fact.decision = "採用" }
+    facts[5].superseded = true
+    facts[6].detached_from = "old"
+    facts[7].decision = "未確認"
+    p.facts = move facts
+    studio.set(mut p.chapters[1].state,"所持品","なし")
+    let result = state_at(p,"b","next")
+    assert result.len() == 4
+    assert studio.get(result,"現在地") == "港" && studio.get(result,"所持品") == "羅針盤"
+    assert studio.get(result,"目標") == "北へ" && studio.get(result,"人物状態") == "航海中"
+    assert studio.closing_state(p).len() == 4 && studio.get(studio.closing_state(p),"現在地") == "島"
+    let text = studio.context.build(p,2,"指定章から続ける","続章を執筆",8192,768)?
+    for value in ["港","羅針盤","北へ","航海中"] { assert text.contains(value) }
+    for value in ["出発地","古い港","古い負傷","旧状態","古い人物状態","失効値","切離値","下書き","削除章","島"] {
+        assert !text.contains(value)
+    }
+    p.facts[9].decision = "未確認"
+    assert studio.closing_state(p).is_empty()
+}
