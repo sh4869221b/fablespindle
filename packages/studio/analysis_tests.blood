@@ -1,5 +1,19 @@
 namespace studio.analysis
 
+test "ambiguous Japanese quotations retain no source position until the range is unique" {
+    let source = "兄は十七歳。妹も十七歳。"
+    let raw = r#"[{"category":"Character","name":"妹","key":"年齢","value":"17歳","classification":"Explicit","confidence":98,"evidence":"十七歳"}]"#
+    let repeated = validate("Character Only",raw,source,0,"c","r","test",1,true)?[0]
+    assert repeated.classification == "Unknown" && repeated.confidence == 0 && repeated.end == repeated.start
+    assert !strong(repeated,75) && repeated.evidence == "十七歳"
+    let unique = validate("Character Only",raw.replace("十七歳","妹も十七歳"),source,0,"c","r","test",1,true)?[0]
+    assert strong(unique,75) && unique.start == "兄は十七歳。".len() && source[unique.start..unique.end] == "妹も十七歳"
+    let selected = validate("Character Only",raw,"妹も十七歳。","兄は十七歳。".len(),"c","r","test",1,true)?[0]
+    assert strong(selected,75) && selected.start == "兄は十七歳。妹も".len()
+    assert source[selected.start..selected.end] == selected.evidence
+    assert !strong(validate("Character Only",raw.replace("十七歳","ああ"),"あああ",0,"c","r","test",1,false)?[0],75)
+}
+
 test "analysis validates classification, source quotes, Unicode offsets and selected extraction modes" {
     let source = "港でミナはランタンを掲げた。"
     let raw = r#"[{"category":"Character","name":"ミナ","key":"名前","value":"ミナ","classification":"Explicit","confidence":96,"evidence":"ミナはランタン"}]"#

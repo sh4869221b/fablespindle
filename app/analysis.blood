@@ -158,7 +158,8 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     if fact.confidence < analysis_threshold(s) || fact.classification != "Explicit" {
         row(mut f,.Right,mut side,36.0,card_item(.Warning,"個別確認が必要","","",0))
     }
-    caption(mut f,.Right,mut side,"既存設定")
+    let combined = fact.category == "Metadata" && !studio.analysis.idea_destination(fact.key).is_empty()
+    caption(mut f,.Right,mut side,if combined { "既存設定  ·  作品情報と企画" } else { "既存設定" })
     paragraph(mut f,.Right,mut side,if difference.previous.is_empty() { "該当する値がありません" } else { difference.previous })
     if !difference.candidate_id.is_empty() {
         let n = entity_index(s.project,difference.candidate_id)
@@ -197,13 +198,15 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
         }
         if !fact.evidence.is_empty() {
             paragraph(mut f,.Right,mut side,fact.evidence)
-            if !evidence_current(s.project,fact) {
+            if fact.end <= fact.start {
+                paragraph(mut f,.Right,mut side,"引用が複数箇所に一致します。範囲を絞るか、長い引用で再解析してください。")
+            } else if !evidence_current(s.project,fact) {
                 row(mut f,.Right,mut side,36.0,card_item(.Warning,"本文で現在の根拠を照合できません","","",0))
             }
         } else if fact.parts.is_empty() {
             paragraph(mut f,.Right,mut side,if fact.end > fact.start { "引用本文は保存されていません。" } else { "原文と照合できる引用がありません。" })
         }
-        if fact.parts.is_empty() || fact.end > fact.start {
+        if fact.end > fact.start {
             row(mut f,.Right,mut side,36.0,card_item(.Button,"本文の該当箇所へ","","planning-evidence",i))
         }
     } else if fact.category == "Metadata" && fact.chapter_id.is_empty() {
@@ -220,7 +223,7 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     heading(mut f,.Right,mut side,"候補の反映")
     button(mut f,.Right,mut side,"この内容を採用","analysis-accept",true)
     pair(mut f,.Right,mut side,("修正","analysis-edit"),("却下","analysis-reject"))
-    let kind = studio.analysis.entity_kind(fact.category)
+    let kind = studio.analysis.entity_kind(fact.category,fact.key)
     if !kind.is_empty() {
         if fact.category != "Relationship" { button(mut f,.Right,mut side,"別の設定として分離・作成…","analysis-create",false) }
         caption(mut f,.Right,mut side,"既存の設定に統合する先を選択")

@@ -1,0 +1,46 @@
+namespace app
+
+test "world observations merge only with the matching technology, species or term" {
+    provide {std.sys.Host} {
+        for (key,kind) in [("技術","Technology"),("種族","Species"),("用語","Terminology")] {
+            let p = studio.Project {id:"p",title:"星",chapters:[studio.Chapter {id:"c1",title:"朝",body:"港のミナ"}],
+                entities:[studio.Entity {id:"unrelated",kind:"Concept",name:"星渡り"},
+                    studio.Entity {id:"right",kind:kind.clone(),name:"星渡り"}],
+                facts:[fact_for_test("World","星渡り",key,"空を旅する","Explicit"),
+                    fact_for_test("World","水渡り",key,"水上を旅する","Explicit")]}
+            let d = studio.analysis.difference(p,0,75,"Review")
+            assert d.candidate_id == "right" && d.status == "Updated"
+            assert (try apply_analysis_fact(mut p,0,75,"unrelated",false)).is_err()
+            apply_analysis_fact(mut p,0,75,"",false)?
+            apply_analysis_fact(mut p,1,75,"",false)?
+            assert p.entities.len() == 3 && p.entities[0].fields.is_empty()
+            assert studio.get(p.entities[1].fields,key) == "空を旅する"
+            assert p.entities[2].kind == kind && p.entities[2].name == "水渡り"
+            assert p.facts[0].entity_id == "right" && p.facts[0].confidence == 90 && p.facts[0].evidence == "港のミナ"
+            assert p.facts[1].entity_id == p.entities[2].id
+        }
+    }
+}
+
+test "metadata review protects both project and idea values before accepting a change" {
+    provide {std.sys.Host} {
+        let layout = app.layout.Layout {}
+        for (key,target) in [("キーワード","キーワード"),("副次テーマ","副次テーマ"),("主題","テーマ")] {
+            let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            b.work.project = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"c1",title:"朝",body:"港のミナ"}],
+                idea:[studio.Field {key:target.clone(),value:"故郷"}],facts:[fact_for_test("Metadata","作品",key,"再会","Explicit")]}
+            b.work.nav.page = .Analyze
+            b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
+            let entry = b.work.analysis.comparison.items[0]
+            assert entry.status == "Conflict" && entry.previous == "故郷"
+            assert analysis_bulk_indices(b.work,false).is_empty()
+            studio.set(mut b.work.project.meta,key,"旅立ち")
+            b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
+            assert analysis_action(mut b,mut layout,Action {id:"analysis-accept"})?
+            assert b.work.confirm_text.contains("故郷") && b.work.confirm_text.contains("旅立ち")
+            assert studio.get(b.work.project.idea,target) == "故郷" && studio.get(b.work.project.meta,key) == "旅立ち"
+            assert analysis_action(mut b,mut layout,Action {id:"confirm"})?
+            assert studio.get(b.work.project.idea,target) == "再会" && studio.get(b.work.project.meta,key) == "再会"
+        }
+    }
+}

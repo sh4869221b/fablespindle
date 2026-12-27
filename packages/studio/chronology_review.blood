@@ -90,7 +90,7 @@ pub fn interpretations() -> Vec<str> {
 
 priv fn subject(p:studio.Project,f:studio.Fact) -> str {
     if !f.entity_id.is_empty() && entity_index(p,f.entity_id) < p.entities.len() { return f.entity_id.clone() }
-    let kind = studio.analysis.entity_kind(f.category)
+    let kind = studio.analysis.entity_kind(f.category,f.key)
     if !kind.is_empty() {
         let matches = studio.analysis.entities_named(p,kind,f.name)
         if matches.len() == 1 { return p.entities[matches[0]].id.clone() }
