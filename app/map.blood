@@ -379,9 +379,11 @@ priv fn map_plot(mut s:AppState,key:str) {
     let text = studio.get(s.project.plot,key)
     for id in s.map.selected {
         let i = studio.map_index(s.project.map,id)
-        if i >= s.project.map.nodes.len() || plot_map_registered(s.project,key,id) { continue }
+        if i >= s.project.map.nodes.len() { continue }
         let n = s.project.map.nodes[i]
-        s.project.plot_map_sources.push(plot_map_source(s.project.map,key,n))
+        if !plot_map_registered(s.project,key,id) {
+            s.project.plot_map_sources.push(plot_map_source(s.project.map,key,n))
+        }
         if plot_map_marker(text,n.id) { continue }
         if !text.is_empty() { text.push("\n\n") }
         text.push("${n.title}\n${n.description}\n（マインドマップ ${n.id}）")

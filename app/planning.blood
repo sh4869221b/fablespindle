@@ -477,7 +477,9 @@ priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sy
                 copy.created = now
                 copy.updated = now
                 copy.fields.retain({ field => field.key != "マインドマップID" })
-                let links = std.mem.replace(mut copy.links,Vec.new<studio.Link>())
+                // Keep the forward links with their evidence. add_link fills in
+                // the reverse links for the copy's new ID.
+                let links = copy.links.clone()
                 b.work.project.entities.push(move copy)
                 let index = b.work.project.entities.len()-1
                 for link in links {

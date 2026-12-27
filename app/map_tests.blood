@@ -239,10 +239,16 @@ test "map registration keeps the original setting when its duplicate is edited a
         b.work.map.selected = ["b"]
         assert map_action(mut b,Action { id:"map-bible" })?
         assert b.work.project.entities.len() == 3
+        b.work.nav.page = .Bible
+        b.work.nav.entity = 2
+        assert planning_action(mut b,Action {id:"planning-duplicate"})?
         store.save(db,b.work.project)?
         let reopened = store.load(db,b.work.project.id)?
         assert reopened.entities[2].links[0].target == original
         assert reopened.entities[2].links[0].evidence == "停泊中"
+        assert reopened.entities[3].links.len() == 1 && reopened.entities[3].links[0].target == original
+        assert reopened.entities[3].links[0].evidence == "停泊中"
+        assert reopened.entities[0].links.len() == 2 && reopened.entities[0].links[1].target == reopened.entities[3].id
         assert reopened.entities[1].links.is_empty()
         assert studio.get(reopened.entities[0].fields,"説明") == "元の説明"
         assert studio.get(reopened.entities[1].fields,"説明") == "複製の説明"
@@ -311,6 +317,15 @@ test "map registration tracks plot sources by node ID after rename and deletion 
         let body = studio.get(b.work.project.plot,key)
         assert body.contains("船出") && body.contains("歩き出す")
         assert b.work.project.plot_map_sources.len() == 2
+        map_plot(mut b.work,key)
+        assert studio.get(b.work.project.plot,key) == body && b.work.project.plot_map_sources.len() == 2
+        let l = app.layout.Layout {}
+        b.work.nav.page = .Plot
+        assert outline_action(mut b,mut l,Action {id:"plot_edit",index:0})?
+        b.field.body = "自由記述 （マインドマップ first） の続き"
+        assert outline_action(mut b,mut l,Action {id:"apply"})?
+        assert !studio.get(b.work.project.plot,key).contains("船出")
+        b.work.nav.page = .Map
         map_plot(mut b.work,key)
         assert studio.get(b.work.project.plot,key) == body && b.work.project.plot_map_sources.len() == 2
         assert map_action(mut b,Action { id:"map-title",index:1 })?
