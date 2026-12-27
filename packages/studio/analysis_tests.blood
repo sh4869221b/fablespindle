@@ -102,7 +102,8 @@ test "confirmed story state resolves each field across runs and chapters without
         example("State","章","切離","切離値","b","next"),
         example("State","章","未確認","下書き","b","next"),
         example("State","章","削除","削除章","deleted","next"),
-        example("State","章","現在地","島","c","future")
+        example("State","章","現在地","島","c","future"),
+        example("State","章","所持品","古い荷物","b","old")
     ]
     for fact in mut facts { fact.decision = "採用" }
     facts[5].superseded = true
@@ -115,9 +116,10 @@ test "confirmed story state resolves each field across runs and chapters without
     assert studio.get(result,"現在地") == "港" && studio.get(result,"所持品") == "羅針盤"
     assert studio.get(result,"目標") == "北へ" && studio.get(result,"人物状態") == "航海中"
     assert studio.closing_state(p).len() == 4 && studio.get(studio.closing_state(p),"現在地") == "島"
+    assert studio.get(studio.closing_state(p),"所持品") == "羅針盤"
     let text = studio.context.build(p,2,"指定章から続ける","続章を執筆",8192,768)?
     for value in ["港","羅針盤","北へ","航海中"] { assert text.contains(value) }
-    for value in ["出発地","古い港","古い負傷","旧状態","古い人物状態","失効値","切離値","下書き","削除章","島"] {
+    for value in ["出発地","古い港","古い負傷","旧状態","古い人物状態","失効値","切離値","下書き","削除章","島","古い荷物"] {
         assert !text.contains(value)
     }
     p.facts[9].decision = "未確認"

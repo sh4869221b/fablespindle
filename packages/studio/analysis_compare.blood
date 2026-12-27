@@ -236,7 +236,10 @@ pub fn chapter_state(p:studio.Project,chapter:u64) -> Vec<studio.Field> {
         }
     }
     for field in studio.current_state(c) {
-        if !field.value.trim().is_empty() && field.value != "なし" { studio.set(mut result,field.key,field.value) }
+        if field.value.trim().is_empty() || field.value == "なし" {
+            // An explicit non-update suppresses this chapter's older extraction.
+            result.retain({ previous => previous.key != field.key })
+        } else { studio.set(mut result,field.key,field.value) }
     }
     result
 }
