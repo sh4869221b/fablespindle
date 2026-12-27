@@ -227,15 +227,17 @@ fn entities(mut text: str, limit: u64, p: studio.Project, scores: [u32]) {
     }
 }
 
-fn metadata(mut text: str, limit: u64, p: studio.Project) {
+fn metadata(mut text: str, limit: u64, p: studio.Project,writing:bool) {
     line(mut text,limit,"[作品]",p.title,120)
     for key in ["作者ロール","文体","視点","想定読者","NG要素","制約","ジャンル","サブジャンル","タグ","説明","仮タイトル","目標文字数","目標章数"] {
+        if writing && (key == "文体" || key == "視点") { continue }
         let value = studio.get(p.meta,key)
         line(mut text,limit,"・$key:",value,140)
         let idea = studio.get(p.idea,key)
         if idea != value { line(mut text,limit,"・企画の$key:",idea,100) }
     }
     for field in p.meta {
+        if writing && field.key == "人称" { continue }
         if field.key is "作者ロール" | "文体" | "視点" | "想定読者" | "NG要素" | "制約" | "ジャンル" | "サブジャンル" | "タグ" | "説明" | "仮タイトル" | "目標文字数" | "目標章数" { continue }
         if field.key is "Temperature" | "Top P" | "Seed" | "Max Tokens" | "モデル" | "Batch ID" | "一括制作名" | "作品番号" | "System Prompt" || field.key.starts_with("EPUB ") { continue }
         line(mut text,limit,"・${field.key}:",field.value,100)
@@ -381,7 +383,7 @@ pub fn build_range(p: studio.Project, chapter: u64, operation: str, instruction:
         if end == start { fail TooLong {message:"要約・状態更新の対象本文と文脈量を確認してください"} }
     }
     if entity_edit { entities(mut text,section_end(text,budget,36),p,scores) }
-    metadata(mut text,section_end(text,budget,if idea { 25 } else if writing || analysis { 10 } else { 12 }),p)
+    metadata(mut text,section_end(text,budget,if idea { 25 } else if writing || analysis { 10 } else { 12 }),p,writing)
     if !analysis && !writing && !p.idea.is_empty() {
         let cap = section_end(text,budget,if idea { 32 } else { 12 })
         line(mut text,cap,"[アイデア]","既存の企画",40)

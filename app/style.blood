@@ -134,7 +134,10 @@ pub fn style_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool needs {std.
         } else if key == "style-delete" && index < b.work.project.style_profiles.len() {
             let id = b.work.project.style_profiles[index].id.clone()
             b.work.project.style_profiles.retain({ p => p.id != id })
-            if b.work.project.style_selected == id { b.work.project.style_selected = "" }
+            if b.work.project.style_selected == id {
+                b.work.project.style_selected = ""
+                b.work.project.style_overrides.clear()
+            }
             b.work.style.selected = std.u64.MAX
         } else if key == "style-discard" {
             b.work.project.style_draft = .None
@@ -191,10 +194,11 @@ pub fn style_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool needs {std.
             let n = b.work.style.selected
             if n < b.work.project.style_profiles.len() {
                 b.work.project.style_selected = b.work.project.style_profiles[n].id.clone()
+                b.work.project.style_overrides.clear()
                 modified(mut b.work)
             }
         },
-        "style-clear" => { b.work.project.style_selected = ""; modified(mut b.work) },
+        "style-clear" => { b.work.project.style_selected = ""; b.work.project.style_overrides.clear(); modified(mut b.work) },
         "style-delete" => {
             let n = b.work.style.selected
             if n < b.work.project.style_profiles.len() {

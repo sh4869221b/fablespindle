@@ -46,8 +46,19 @@ priv fn generation_settings(mut f:app.ui.Frame,s:AppState,mut side:f64) {
         button(mut f,.Right,mut side,"生成候補を確認","review",true)
     }
     let keys = generation_keys()
+    let profile = studio.style.selected(s.project)
     for i in 0..keys.len() {
-        entry(mut f,.Right,mut side,keys[i],generation_value(s,i),"generation_option",i)
+        let label = keys[i].clone()
+        if i >= 5 && i <= 7 && profile < s.project.style_profiles.len() {
+            if i == 5 {
+                caption(mut f,.Right,mut side,"文体プロファイル  ·  ${s.project.style_profiles[profile].title}")
+                paragraph(mut f,.Right,mut side,"ここでの指定を優先します。空欄でプロファイルに戻ります。保存済みのプロファイルは変更しません。")
+            }
+            if s.project.style_overrides.contains(keys[i]) { label.push("（上書き）") }
+            else if !studio.style.field(s.project,keys[i]).is_empty() { label.push("（プロファイル）") }
+            else { label.push("（作品設定・既定値）") }
+        }
+        entry(mut f,.Right,mut side,label,generation_value(s,i),"generation_option",i)
     }
 }
 

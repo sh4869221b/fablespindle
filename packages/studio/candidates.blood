@@ -23,10 +23,11 @@ pub fn keys(kind: Kind) -> Vec<str> {
     }
 }
 
-pub fn grammar(kind: Kind, multiple: bool, ids: [str]) -> str {
+pub fn grammar(kind: Kind, multiple: bool, ids: [str], target:str="") -> str {
     let rules = if multiple { "root ::= ws \"[\" ws candidate ws \",\" ws candidate ws \"]\" ws\n" } else { "root ::= ws candidate ws\n" }
     rules.push("candidate ::= \"{\" ws ")
     for key in keys(kind) {
+        if !target.is_empty() && key != target { continue }
         let literal = std.json.encode(std.json.encode(key))
         rules.push(literal)
         rules.push(" ws \":\" ws ")
@@ -63,7 +64,10 @@ pub fn grammar(kind: Kind, multiple: bool, ids: [str]) -> str {
     rules
 }
 
-pub fn instruction(kind: Kind, multiple: bool) -> str {
+pub fn instruction(kind: Kind, multiple: bool, target:str="") -> str {
+    if !target.is_empty() {
+        return "「$target」だけを日本語で具体的に提案してください。「$target」を空欄や「なし」にせず、文字列1つと「参照」のID配列を含むJSONオブジェクトだけを返してください。"
+    }
     let schema = std.text.join(keys(kind), "、")
     let shape = if multiple { "異なる候補を2件含むJSON配列" } else { "候補1件のJSONオブジェクト" }
     "日本語で${shape}を出力してください。必要な項目は${schema}です。各値は文字列とし、説明は20字程度の具体的な短文1つ、その他は簡潔に記述してください。該当しない項目は「なし」としてください。「参照」は入力で提示された人物・設定・章のIDのみを含む文字列配列とし、該当がなければ[]を出力してください。JSON以外の文章は不要です。"
@@ -124,14 +128,19 @@ fn known(project: studio.Project, id: str) -> bool {
     false
 }
 
-fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, section:bool=false) -> Candidate fails { Invalid } {
+fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, section:bool=false,
+    target:str="") -> Candidate fails { Invalid } {
     if !node.is_object() { fail Invalid { kind: .Schema, message: "候補はJSONオブジェクトである必要があります" } }
     let expected = keys(kind)
+    if !target.is_empty() && !expected.contains(target) { fail Invalid {kind:.Required,message:"生成対象の項目がありません"} }
     let fields: Vec<studio.Field> = []
     let total: u64 = 0
     let meaningful: u64 = 0
     for key in expected {
-        let .Some(item) = node.get(key) else { fail Invalid { kind: .Required, message: "必須項目「$key」がありません" } }
+        let .Some(item) = node.get(key) else {
+            if !target.is_empty() && target != key { continue }
+            fail Invalid { kind: .Required, message: "必須項目「$key」がありません" }
+        }
         let .Some(decoded) = item.as_str() else { fail Invalid { kind: .Schema, message: "「$key」は文字列である必要があります" } }
         let value = decoded.trim()
         if value.contains("\0") { fail Invalid { kind:.Schema, message:"「$key」に使用できない文字が含まれています" } }
@@ -155,7 +164,7 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, 
         fields.push(studio.Field { key: key.clone(), value: value.clone() })
     }
     let .Some(references) = node.get("参照") else { fail Invalid { kind: .Required, message: "参照がありません" } }
-    if node.len() != expected.len() + 1 || !references.is_array() || references.len() > 8 {
+    if node.len() != fields.len() + 1 || !references.is_array() || references.len() > 8 {
         fail Invalid { kind: .Schema, message: "候補の項目または参照配列が不正です" }
     }
     let refs: Vec<str> = []
@@ -175,10 +184,15 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, 
         } else { false }
         if !character { fail Invalid { kind:.Reference, message:"関係の相手は既存の人物を指定してください" } }
     }
-    let required = primary(kind)
+    let required = if target.is_empty() { primary(kind) } else { target.clone() }
     if !required.is_empty() {
         let value = studio.get(fields, required)
         if value == "なし" { fail Invalid { kind: .Required, message: "「$required」を記述してください" } }
+    }
+    if !target.is_empty() {
+        // Only the requested change is presented for adoption.
+        fields.retain({ field => field.key == target })
+        return Candidate {fields:move fields,refs:move refs}
     }
     // An individual passage may contain no change to any state field.
     if total < 4 && !(section && kind == .State) { fail Invalid { kind: .TooShort, message: "候補の内容が短すぎます" } }
@@ -194,13 +208,14 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, 
     Candidate { fields: move fields, refs: move refs }
 }
 
-pub fn validate(kind: Kind, multiple: bool, raw: str, project: studio.Project, change:StateChange=.Required) -> Vec<Candidate> fails { Invalid } {
+pub fn validate(kind: Kind, multiple: bool, raw: str, project: studio.Project, change:StateChange=.Required,
+    target:str="") -> Vec<Candidate> fails { Invalid } {
     if raw.trim().is_empty() { fail Invalid { kind: .Empty, message: "出力が空です" } }
     let doc = try { std.json.Doc.parse_with(raw, std.json.ParseOptions { surrogates: .Reject })? } catch {
         std.json.Bad { .. } => fail Invalid { kind: .Syntax, message: "JSONの構文が不正です" }
     }
     let root = doc.root()
-    if !multiple { return [parse_candidate(kind, root, project,change == .Optional)?] }
+    if !multiple { return [parse_candidate(kind, root, project,change == .Optional,target)?] }
     if !root.is_array() || root.len() != 2 { fail Invalid { kind: .Schema, message: "異なる候補2件の配列が必要です" } }
     let candidates: Vec<Candidate> = []
     for i in 0..2 {

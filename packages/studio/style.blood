@@ -343,16 +343,18 @@ pub fn selected(p:studio.Project) -> u64 {
 pub fn field(p:studio.Project,key:str) -> str {
     let n = selected(p)
     if n >= p.style_profiles.len() { return "" }
+    if p.style_overrides.contains(key) { return studio.get(p.meta,key) }
     let value = studio.get(p.style_profiles[n].fields,key)
     if value == "未判定" { "" } else { value[..value.floor_char_boundary(std.num.min(value.len(),360u64))].clone() }
 }
 
-pub fn instruction(p:studio.Project) -> str {
+pub fn instruction(p:studio.Project,voice_in_prompt:bool=false) -> str {
     let n = selected(p)
     if n >= p.style_profiles.len() { return "" }
     let profile = p.style_profiles[n]
     let prompt = "\n選択中の文体プロファイルの特徴を反映してください。"
     for key in keys() {
+        if voice_in_prompt && (key == "文体" || key == "人称" || key == "視点") { continue }
         let value = field(p,key)
         if !value.is_empty() { prompt.push("\n$key: $value") }
     }
