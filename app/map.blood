@@ -362,11 +362,12 @@ priv fn plot_map_source(m:studio.MindMap,key:str,n:studio.MapNode) -> studio.Plo
     studio.PlotMapSource { key:key.clone(),node:n.clone(),relations }
 }
 
-priv fn plot_map_registered(p:studio.Project,key:str,id:str) -> bool {
-    for source in p.plot_map_sources {
-        if source.key == key && source.node.id == id { return true }
+priv fn plot_source_index(p:studio.Project,key:str,id:str) -> u64 {
+    for i in 0..p.plot_map_sources.len() {
+        let source = p.plot_map_sources[i]
+        if source.key == key && source.node.id == id { return i }
     }
-    false
+    p.plot_map_sources.len()
 }
 
 priv fn plot_map_marker(text:str,id:str) -> bool {
@@ -381,10 +382,14 @@ priv fn map_plot(mut s:AppState,key:str) {
         let i = studio.map_index(s.project.map,id)
         if i >= s.project.map.nodes.len() { continue }
         let n = s.project.map.nodes[i]
-        if !plot_map_registered(s.project,key,id) {
+        let present = plot_map_marker(text,n.id)
+        let source = plot_source_index(s.project,key,id)
+        if source == s.project.plot_map_sources.len() {
             s.project.plot_map_sources.push(plot_map_source(s.project.map,key,n))
+        } else if !present {
+            s.project.plot_map_sources[source] = plot_map_source(s.project.map,key,n)
         }
-        if plot_map_marker(text,n.id) { continue }
+        if present { continue }
         if !text.is_empty() { text.push("\n\n") }
         text.push("${n.title}\n${n.description}\n（マインドマップ ${n.id}）")
         if !n.evidence.is_empty() { text.push("\n根拠: ${n.evidence}") }

@@ -44,7 +44,7 @@ priv fn plot_sources_view(mut f:app.ui.Frame,p:studio.Project,mut y:f64,key:str)
     }
     let text = studio.get(p.plot,key)
     for node in p.map.nodes {
-        if !plot_map_registered(p,key,node.id) && plot_map_marker(text,node.id) {
+        if plot_map_marker(text,node.id) && plot_source_index(p,key,node.id) == p.plot_map_sources.len() {
             plot_source_view(mut f,p,mut y,plot_map_source(p.map,key,node))
         }
     }
