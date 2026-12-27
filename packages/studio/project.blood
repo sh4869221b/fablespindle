@@ -21,6 +21,7 @@ pub struct Link {
     pub kind: str
     // A separately configured relationship can predate a matching analysis.
     pub configured: bool = false
+    pub evidence: str = ""
 }
 
 @derive(std.Json)
@@ -103,6 +104,13 @@ pub fn revised_chapter(mut p:Project,n:u64) {
 }
 
 @derive(std.Json)
+pub struct PlotMapSource {
+    pub key: str
+    pub node: MapNode
+    pub relations: Vec<MapEdge> = []
+}
+
+@derive(std.Json)
 pub struct Project {
     pub id: str
     pub title: str
@@ -122,6 +130,7 @@ pub struct Project {
     pub idea: Vec<Field> = []
     pub entities: Vec<Entity> = []
     pub plot: Vec<Field> = []
+    pub plot_map_sources: Vec<PlotMapSource> = []
     pub chapters: Vec<Chapter> = []
     pub current: u64 = 0
     pub map: MindMap = MindMap {}

@@ -8,34 +8,91 @@ pub fn map_candidate_view(mut f:app.ui.Frame,mut y:f64,c:studio.MapCandidate) {
     paragraph(mut f,.Overlay,mut y,"根拠 · ${c.evidence}")
 }
 
-pub fn map_accept(mut s:AppState,operation:str,target:str,generation_id:str,candidates:[studio.MapCandidate]) needs { std.sys.Clock,std.sys.Random } fails { store.Error } {
+priv fn same_map_content(a:studio.MapNode,b:studio.MapNode) -> bool {
+    a.id == b.id && a.title == b.title && a.kind == b.kind && a.description == b.description &&
+        a.tags == b.tags && a.evidence == b.evidence && a.origin == b.origin
+}
+
+priv fn update_map_node(mut n:studio.MapNode,operation:str,c:studio.MapCandidate,origin:str) {
+    if operation == "再構成" {
+        n.title = c.title.clone()
+        n.kind = c.kind.clone()
+        n.tags = c.tags.clone()
+    }
+    n.description = c.description.clone()
+    n.origin = origin.clone()
+    n.evidence = c.evidence.clone()
+}
+
+priv fn map_node_text(n:studio.MapNode) -> str {
+    "タイトル · ${n.title}\n種別 · ${n.kind}\n説明 · ${n.description}\nタグ · ${n.tags}\n根拠 · ${n.evidence}\n由来 · ${n.origin}"
+}
+
+priv fn map_review_view(mut f:app.ui.Frame,s:AppState,mut y:f64,run:Run) {
+    let i = studio.map_index(s.project.map,run.entity_id)
+    if run.record.operation == "アイデアから生成" { caption(mut f,.Overlay,mut y,s.project.title) }
+    else if i < s.project.map.nodes.len() { caption(mut f,.Overlay,mut y,"対象  ·  ${s.project.map.nodes[i].title}") }
+    if run.record.operation != "アイデアから生成" && i >= s.project.map.nodes.len() {
+        paragraph(mut f,.Overlay,mut y,"生成時に選択したノードが見つかりません。マップには反映できません。")
+    } else if run.map_source is .Some(source) && !same_map_content(s.project.map.nodes[i],source) {
+        let current = s.project.map.nodes[i]
+        let next = current.clone()
+        update_map_node(mut next,run.record.operation,run.map_nodes[0],"AI ${run.record.operation} · 生成履歴 ${run.record.id}")
+        paragraph(mut f,.Overlay,mut y,"生成開始後にノードが編集されました。現在の編集と採用後の内容を確認してください。")
+        caption(mut f,.Overlay,mut y,"現在の編集")
+        paragraph(mut f,.Overlay,mut y,map_node_text(current))
+        caption(mut f,.Overlay,mut y,"採用後の内容")
+        paragraph(mut f,.Overlay,mut y,map_node_text(next))
+        if s.generation.map_review is .Some(shown) && same_map_content(current,shown) {
+            button(mut f,.Overlay,mut y,"現在の編集を置き換えて採用","map-replace",false)
+        } else { button(mut f,.Overlay,mut y,"最新の編集を確認","review",false) }
+        button(mut f,.Overlay,mut y,"現在の編集を残して却下","reject",true)
+        return
+    } else {
+        for node in run.map_nodes { map_candidate_view(mut f,mut y,node) }
+        button(mut f,.Overlay,mut y,"マップに採用","accept",true)
+    }
+    button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
+}
+
+priv fn map_free_y(m:studio.MindMap,x:i64,y:i64) -> i64 {
+    let at = y
+    for _ in 0..m.nodes.len() {
+        let occupied = for n in m.nodes {
+            if std.f64.abs((n.x-x).to_f64()) < app.mapgfx.NODE_WIDTH && std.f64.abs((n.y-at).to_f64()) < app.mapgfx.NODE_HEIGHT { break true }
+        } else { false }
+        if !occupied { break }
+        at += 96
+    }
+    at
+}
+
+pub fn map_accept(mut s:AppState,run:Run,replace:bool=false) needs { std.sys.Clock,std.sys.Random } fails { store.Error } {
+    let operation = run.record.operation
+    let candidates = run.map_nodes
     if candidates.len() != studio.map_ai.count(operation) { fail store.Error { message:"確認したマップ候補数が操作と一致しません" } }
     let next = s.project.map.clone()
-    let parent = studio.map_index(next,target)
-    let origin = "AI $operation · 生成履歴 $generation_id"
+    let parent = studio.map_index(next,run.entity_id)
+    let origin = "AI $operation · 生成履歴 ${run.record.id}"
     let chosen = Vec.new<str>()
     if operation != "アイデアから生成" && parent >= next.nodes.len() { fail store.Error { message:"生成時に選択したノードが見つかりません" } }
     if operation == "要約" || operation == "再構成" {
-        let c = candidates[0]
-        if operation == "再構成" {
-            next.nodes[parent].title = c.title.clone()
-            next.nodes[parent].kind = c.kind.clone()
-            next.nodes[parent].tags = c.tags.clone()
+        let expected = if replace { s.generation.map_review } else { run.map_source }
+        if !(expected is .Some(source) && same_map_content(next.nodes[parent],source)) {
+            fail store.Error { message:"対象ノードが変更されています。現在の編集と生成案を確認してください" }
         }
-        next.nodes[parent].description = c.description.clone()
-        next.nodes[parent].origin = origin.clone()
-        next.nodes[parent].evidence = c.evidence.clone()
+        update_map_node(mut next.nodes[parent],operation,candidates[0],origin)
         chosen.push(next.nodes[parent].id.clone())
     } else {
         if operation == "アイデアから生成" {
-            // The hub comes from the user's saved idea. All other nodes are
-            // exactly the proposals just reviewed.
+            let hub = "作品の基本アイデア"
             parent = for i in 0..next.nodes.len() {
-                if next.nodes[i].kind == "Idea" { break i }
+                let n = next.nodes[i]
+                if n.kind == "Idea" && n.origin == hub && n.description == run.source { break i }
             } else { std.u64.MAX }
             if parent >= next.nodes.len() {
-                let idea = studio.get(s.project.idea,"基本アイデア")
-                next.nodes.push(studio.MapNode { id:store.new_id()?,title:s.project.title.clone(),kind:"Idea",description:idea,origin:"作品の基本アイデア" })
+                let y = map_free_y(next,0,0)
+                next.nodes.push(studio.MapNode { id:store.new_id()?,title:s.project.title.clone(),kind:"Idea",description:run.source.clone(),origin:hub,y })
                 parent = next.nodes.len()-1
             }
         }
@@ -45,14 +102,7 @@ pub fn map_accept(mut s:AppState,operation:str,target:str,generation_id:str,cand
         next.nodes[parent].collapsed = false
         for i in 0..candidates.len() {
             let c = candidates[i]
-            let at = y+96*i.to_i64()
-            for _ in 0..next.nodes.len() {
-                let occupied = for n in next.nodes {
-                    if std.f64.abs((n.x-x).to_f64()) < app.mapgfx.NODE_WIDTH && std.f64.abs((n.y-at).to_f64()) < app.mapgfx.NODE_HEIGHT { break true }
-                } else { false }
-                if !occupied { break }
-                at += 96
-            }
+            let at = map_free_y(next,x,y+96*i.to_i64())
             let id = store.new_id()?
             next.nodes.push(studio.MapNode { id:id.clone(),title:c.title.clone(),kind:c.kind.clone(),description:c.description.clone(),tags:c.tags.clone(),
                 x,y:at,evidence:c.evidence.clone(),origin:origin.clone() })

@@ -23,6 +23,33 @@ priv fn plot_template(p: studio.Project) -> str {
 
 priv fn plot_stage_key(template: str, stage: str) -> str { "$template / $stage" }
 
+priv fn plot_source_view(mut f:app.ui.Frame,p:studio.Project,mut y:f64,source:studio.PlotMapSource) {
+    let index = studio.map_index(p.map,source.node.id)
+    let current = if index < p.map.nodes.len() { p.map.nodes[index].title.clone() } else { "削除済み" }
+    paragraph(mut f,.Center,mut y,"登録元: $current\n登録時: ${source.node.title}\nノードID: ${source.node.id}")
+    paragraph(mut f,.Center,mut y,"由来: ${source.node.origin}\n根拠: ${source.node.evidence}")
+    for edge in source.relations {
+        let outgoing = edge.from_id == source.node.id
+        let other = if outgoing { edge.to_id.clone() } else { edge.from_id.clone() }
+        let at = studio.map_index(p.map,other)
+        let name = if at < p.map.nodes.len() { p.map.nodes[at].title.clone() } else { "削除済み" }
+        let direction = if outgoing { "→" } else { "←" }
+        paragraph(mut f,.Center,mut y,"$direction ${edge.relation} · $name\n相手のノードID: $other\n関係の根拠: ${edge.evidence}")
+    }
+}
+
+priv fn plot_sources_view(mut f:app.ui.Frame,p:studio.Project,mut y:f64,key:str) {
+    for source in p.plot_map_sources {
+        if source.key == key { plot_source_view(mut f,p,mut y,source) }
+    }
+    let text = studio.get(p.plot,key)
+    for node in p.map.nodes {
+        if plot_map_marker(text,node.id) && plot_source_index(p,key,node.id) == p.plot_map_sources.len() {
+            plot_source_view(mut f,p,mut y,plot_map_source(p.map,key,node))
+        }
+    }
+}
+
 priv fn outline_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     if !has_project(s) { return }
     let p = s.project
@@ -44,6 +71,7 @@ priv fn outline_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
             app.ui.put(mut f,.Center,app.ui.rect(20.0+width-action_width,y+24.0,action_width,38.0),
                 card_item(.Button,"部分再生成：$key","","suggest",3))
             y += 70.0
+            plot_sources_view(mut f,p,mut y,key)
         }
         caption(mut f,.Right,mut side,"構成テンプレート")
         let templates = plot_templates()

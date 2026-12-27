@@ -67,12 +67,7 @@ priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     if run.record.operation == VISION_OPERATION { vision_candidate_view(mut f,s,mut y,run); return }
     let candidates = s.generation.proposals
     if run.mapping {
-        let n = studio.map_index(s.project.map,run.entity_id)
-        if run.record.operation == "アイデアから生成" { caption(mut f,.Overlay,mut y,s.project.title) }
-        else if n < s.project.map.nodes.len() { caption(mut f,.Overlay,mut y,"対象  ·  ${s.project.map.nodes[n].title}") }
-        for node in run.map_nodes { map_candidate_view(mut f,mut y,node) }
-        button(mut f,.Overlay,mut y,"マップに採用","accept",true)
-        button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
+        map_review_view(mut f,s,mut y,run)
         return
     }
     let target = outline_find(s.project,run.record.chapter_id)

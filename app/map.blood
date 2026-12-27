@@ -316,7 +316,7 @@ priv fn map_bible(mut s:AppState) needs { std.sys.Clock,std.sys.Random } fails {
     let now = std.sys.Clock.wall().ns
     for i in 0..entities.len() {
         let node_id = studio.get(entities[i].fields,"マインドマップID")
-        if !node_id.is_empty() { registered.insert(move node_id,i) }
+        if !node_id.is_empty() && !registered.contains(node_id) { registered.insert(move node_id,i) }
     }
     for id in ids {
         let i = studio.map_index(s.project.map,id)
@@ -344,14 +344,36 @@ priv fn map_bible(mut s:AppState) needs { std.sys.Clock,std.sys.Random } fails {
         let z = registered.lookup(edge.to_id) ?? std.u64.MAX
         if a < entities.len() && z < entities.len() {
             add_link(mut entities,a,z,edge.relation,now)
-            if !edge.evidence.is_empty() {
-                let key = "関連根拠 ${entities[z].name}"
-                studio.set(mut entities[a].fields,key,edge.evidence)
+            let target = entities[z].id.clone()
+            for link in mut entities[a].links {
+                if link.target == target && link.kind == edge.relation { link.evidence = edge.evidence.clone(); break }
             }
         }
     }
     s.project.entities = move entities
     notice(mut s,"世界設定で登録したノードを確認できます",false)
+}
+
+priv fn plot_map_source(m:studio.MindMap,key:str,n:studio.MapNode) -> studio.PlotMapSource {
+    let relations = Vec.new<studio.MapEdge>()
+    for edge in m.edges {
+        if edge.from_id == n.id || edge.to_id == n.id { relations.push(edge.clone()) }
+    }
+    studio.PlotMapSource { key:key.clone(),node:n.clone(),relations }
+}
+
+priv fn plot_source_index(p:studio.Project,key:str,id:str) -> u64 {
+    for i in 0..p.plot_map_sources.len() {
+        let source = p.plot_map_sources[i]
+        if source.key == key && source.node.id == id { return i }
+    }
+    p.plot_map_sources.len()
+}
+
+priv fn plot_map_marker(text:str,id:str) -> bool {
+    let marker = "（マインドマップ $id）"
+    for line in std.text.lines(text) { if line == marker { return true } }
+    false
 }
 
 priv fn map_plot(mut s:AppState,key:str) {
@@ -360,10 +382,16 @@ priv fn map_plot(mut s:AppState,key:str) {
         let i = studio.map_index(s.project.map,id)
         if i >= s.project.map.nodes.len() { continue }
         let n = s.project.map.nodes[i]
-        let origin = "（マインドマップ ${n.id}）"
-        if text.contains(origin) { continue }
+        let present = plot_map_marker(text,n.id)
+        let source = plot_source_index(s.project,key,id)
+        if source == s.project.plot_map_sources.len() {
+            s.project.plot_map_sources.push(plot_map_source(s.project.map,key,n))
+        } else if !present {
+            s.project.plot_map_sources[source] = plot_map_source(s.project.map,key,n)
+        }
+        if present { continue }
         if !text.is_empty() { text.push("\n\n") }
-        text.push("${n.title}\n${n.description}\n$origin")
+        text.push("${n.title}\n${n.description}\n（マインドマップ ${n.id}）")
         if !n.evidence.is_empty() { text.push("\n根拠: ${n.evidence}") }
     }
     studio.set(mut s.project.plot,key,text)

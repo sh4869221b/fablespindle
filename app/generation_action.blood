@@ -8,6 +8,14 @@ priv fn proposal_kind(n:u64) -> studio.ai.Kind fails { store.Error } {
     }
 }
 
+priv fn proposal_dialog(mut b:Book,title:str) {
+    if b.work.generation.review is .Some(run) && run.map_source.is_some() {
+        let i = studio.map_index(b.work.project.map,run.entity_id)
+        b.work.generation.map_review = if i < b.work.project.map.nodes.len() { .Some(b.work.project.map.nodes[i].clone()) } else { .None }
+    }
+    dialog(mut b,"proposal",title,"",0)
+}
+
 priv fn review_close(mut b:Book,disk:app.disk.Bus,status:str) {
     let alternatives = std.mem.replace(mut b.work.generation.alternatives,[])
     if b.work.generation.review is .Some(run) {
@@ -22,18 +30,20 @@ priv fn review_close(mut b:Book,disk:app.disk.Bus,status:str) {
         record_run(mut b.work,disk,updated)
     }
     b.work.generation.review = .None
+    b.work.generation.map_review = .None
     b.work.generation.proposals.clear()
     dismiss(mut b)
 }
 
-priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus,append:bool,selected:bool)
+priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus,append:bool,selected:bool,replace_map:bool=false)
     needs { std.sys.Clock, std.sys.Random } fails { store.Error } {
     let .Some(pending) = b.work.generation.review else { return }
     let run = pending.clone()
     let extension = run.extension
     if run.record.project_id != b.work.project.id { fail store.Error { message:"生成した作品が開かれていません" } }
+    if replace_map && (!run.mapping || b.work.nav.dialog != "proposal") { return }
     if run.mapping {
-        map_accept(mut b.work,run.record.operation,run.entity_id,run.record.id,run.map_nodes)?
+        map_accept(mut b.work,run,replace_map)?
         review_close(mut b,disk,"採用")
         return
     }
@@ -174,15 +184,15 @@ priv fn generation_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bu
         dispatch_run(mut b.work,models,disk,j)?
     } else if cmd.id == "map-suggest" {
         let j = new_job(b.work,"Map",cmd.name)?
-        j.target = map_ai_target(b.work)
+        if cmd.name != "アイデアから生成" { j.target = map_ai_target(b.work) }
         dispatch_run(mut b.work,models,disk,j)?
     } else if cmd.id == "suggest" {
         let k = if cmd.name == "関係を生成" { studio.ai.Kind.Relationship } else { proposal_kind(cmd.index)? }
         start_run(mut b.work,models,disk,.Some(k),cmd.name)?
     } else if cmd.id == "review" {
-        dialog(mut b,"proposal","生成候補の確認","",0)
-    } else if cmd.id == "accept" || cmd.id == "append" || cmd.id == "accept-selected" {
-        accept_proposal(mut b,mut l,models,disk,cmd.id == "append",cmd.id == "accept-selected")?
+        proposal_dialog(mut b,"生成候補の確認")
+    } else if cmd.id == "accept" || cmd.id == "append" || cmd.id == "accept-selected" || cmd.id == "map-replace" {
+        accept_proposal(mut b,mut l,models,disk,cmd.id == "append",cmd.id == "accept-selected",cmd.id == "map-replace")?
     } else if cmd.id == "reject" {
         review_close(mut b,disk,"却下")
         notice(mut b.work,"候補を却下しました。原稿・設定は変更していません",false)

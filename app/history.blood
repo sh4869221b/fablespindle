@@ -18,12 +18,14 @@ pub struct Run {
     pub continuation: bool = false
     pub revisions: Vec<Revision> = []
     pub mapping: bool = false
+    pub map_source: Option<studio.MapNode> = .None
     pub map_nodes: Vec<studio.MapCandidate> = []
 }
 
 pub struct GenerationManager {
     pub current: Option<Run> = .None
     pub review: Option<Run> = .None
+    pub map_review: Option<studio.MapNode> = .None
     pub proposals: Vec<studio.ai.Candidate> = []
     pub history_index: u64 = 0
     pub candidate: u64 = 0

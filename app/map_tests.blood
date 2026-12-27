@@ -22,6 +22,47 @@ test "fit shows all 1000 map nodes and edges and a viewport culls distant geomet
     assert geometry.len() > 90_000
 }
 
+test "reciprocal map edges have separate rectangle ports and label positions" {
+    let m = studio.MindMap { nodes:[
+        studio.MapNode { id:"a",title:"出発",x:0,y:0 },
+        studio.MapNode { id:"b",title:"到着",x:300,y:0 }
+    ],edges:[studio.MapEdge { from_id:"a",to_id:"b",relation:"保護する" }] }
+    let camera = app.mapgfx.Camera {}
+    let single = app.mapgfx.layout(m,camera,600.0,400.0,true)
+    assert single.edges.len() == 1
+    assert single.edges[0].a.x == 186.0 && single.edges[0].a.y == 34.0
+    assert single.edges[0].b.x == 300.0 && single.edges[0].b.y == 34.0
+    m.edges.push(studio.MapEdge { from_id:"b",to_id:"a",relation:"協力する" })
+    let horizontal = app.mapgfx.layout(m,camera,600.0,400.0,true)
+    assert horizontal.edges.len() == 2
+    let a = horizontal.edges[0]
+    let b = horizontal.edges[1]
+    assert a.a.x == 186.0 && a.b.x == 300.0
+    assert b.a.x == 300.0 && b.b.x == 186.0
+    assert a.a.y == 58.0 && a.b.y == 58.0
+    assert b.a.y == 10.0 && b.b.y == 10.0
+    m.nodes[1].x = 0
+    m.nodes[1].y = 240
+    let vertical = app.mapgfx.layout(m,camera,600.0,400.0,true)
+    let a = vertical.edges[0]
+    let b = vertical.edges[1]
+    assert a.a.y == 68.0 && a.b.y == 240.0
+    assert b.a.y == 240.0 && b.b.y == 68.0
+    assert a.a.x == 45.0 && a.b.x == 45.0
+    assert b.a.x == 141.0 && b.b.x == 141.0
+    assert (a.label_limit ?? 0.0)+6.0 < b.a.x-a.a.x
+    m.nodes[1].x = 300
+    m.nodes[1].y = 80
+    let diagonal = app.mapgfx.layout(m,app.mapgfx.Camera { zoom:0.5 },600.0,400.0,true)
+    let a = diagonal.edges[0]
+    let b = diagonal.edges[1]
+    assert a.a.x == 93.0 && a.b.x == 150.0
+    assert b.a.x == 150.0 && b.b.x == 93.0
+    assert a.a.y-b.b.y == 24.0 && a.b.y-b.a.y == 24.0
+    assert a.a.y <= 34.0 && b.b.y >= 0.0
+    assert a.b.y <= 74.0 && b.a.y >= 40.0
+}
+
 test "map drag, selection, clipboard and undo/redo work on the displayed graph" {
     provide { std.sys.Host } {
         let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
@@ -69,10 +110,12 @@ test "map candidates register only on acceptance and the graph persists with sou
         let db = store.open(temp.path())?
         let s = AppState {}
         s.project = studio.Project { id:store.new_id()?, title:"創作試験" }
-        let candidates = [studio.MapCandidate { title:"港の旅人",kind:"Character",description:"灯台を探す旅人。",tags:"潮",relation:"主人公",evidence:"創作案" }]
+        let candidates:Vec<studio.MapCandidate> = [studio.MapCandidate { title:"港の旅人",kind:"Character",description:"灯台を探す旅人。",tags:"潮",relation:"主人公",evidence:"創作案" }]
         s.project.map.nodes.push(studio.MapNode { id:"idea",title:"夜明けの港",kind:"Idea" })
         assert s.project.entities.is_empty() && s.project.map.nodes.len() == 1
-        map_accept(mut s,"深掘り","idea","run-1",candidates)?
+        let run = Run {record:studio.Generation {id:"run-1",project_id:s.project.id.clone(),operation:"深掘り",status:"生成完了"},
+            mapping:true,entity_id:"idea",map_nodes:candidates}
+        map_accept(mut s,run)?
         assert s.project.map.nodes.len() == 2 && s.project.map.edges.len() == 1
         assert s.project.map.nodes[1].origin.contains("run-1")
         map_bible(mut s)?
@@ -84,7 +127,7 @@ test "map candidates register only on acceptance and the graph persists with sou
         map_bible(mut s)?
         assert s.project.entities.len() == 2
         assert s.project.entities[0].links[0].target == s.project.entities[1].id
-        assert studio.get(s.project.entities[1].fields,"関連根拠 港の旅人") == "創作案"
+        assert s.project.entities[1].links[0].evidence == "創作案"
         s.map.selected = [candidate_id]
         map_plot(mut s,"導入")
         assert studio.get(s.project.plot,"導入").contains("港の旅人")
@@ -101,18 +144,27 @@ test "four map export encodings preserve Japanese titles, relationships and orig
         let p = studio.Project { id:"sample",title:"港 & 島", map:studio.MindMap { nodes:[
             studio.MapNode { id:"a",title:"古い港",x:15,y:30,collapsed:true },
             studio.MapNode { id:"b",title:"船と <灯台>",x:300,y:250 }
-        ],edges:[studio.MapEdge { from_id:"a",to_id:"b",relation:"停泊",evidence:"潮待ち" }] } }
+        ],edges:[studio.MapEdge { from_id:"a",to_id:"b",relation:"停泊",evidence:"潮待ち" },
+            studio.MapEdge { from_id:"b",to_id:"a",relation:"帰港" }] } }
         let before = std.json.encode(p.map)
         let j = map_export(p,temp.path(),"json")?
         let json = std.sys.Fs.read_text(j)?
-        assert json.contains("古い港") && json.contains("停泊")
+        assert json.contains("古い港") && json.contains("停泊") && json.contains("帰港")
         assert std.json.encode(std.json.decode<studio.MindMap>(json)?) == before
         let md = map_export(p,temp.path(),"markdown")?
         let md_text = std.sys.Fs.read_text(md)?
-        assert md_text.contains("船と <灯台>") && md_text.contains("停泊")
+        assert md_text.contains("船と <灯台>") && md_text.contains("停泊") && md_text.contains("帰港")
         let svg = map_export(p,temp.path(),"svg")?
         let svg_text = std.sys.Fs.read_text(svg)?
-        assert svg_text.contains("船と &lt;灯台&gt;") && svg_text.contains("停泊")
+        assert svg_text.contains("船と &lt;灯台&gt;") && svg_text.contains("停泊") && svg_text.contains("帰港")
+        let layout = app.mapgfx.layout(p.map,app.mapgfx.Camera { x:5.0,y:-10.0 },600.0,400.0,false)
+        assert layout.edges.len() == 2
+        for e in layout.edges {
+            let x = (e.a.x+e.b.x)/2.0
+            let y = (e.a.y+e.b.y)/2.0-7.0
+            assert svg_text.contains("x1=\"${e.a.x}\" y1=\"${e.a.y}\" x2=\"${e.b.x}\" y2=\"${e.b.y}\"")
+            assert svg_text.contains("x=\"$x\" y=\"$y\" fill=\"#4d6960\" font-size=\"${11.0f64}\" text-anchor=\"middle\">${p.map.edges[e.index].relation}")
+        }
         assert svg_text.contains("translate(20") && !svg_text.contains("$$w")
         let png = map_export(p,temp.path(),"png")?
         let data = std.sys.Fs.read(png)?
@@ -159,5 +211,154 @@ test "GLES map geometry is rendered and read back when EGL is available" {
             assert image[offset+2] == ((colors.node>>16)&255).to_u8()
         }
         std.sys.Stdio.eprintln("1000 nodes and 999 edges in the framebuffer; all node centers rendered")
+    }
+}
+
+test "map registration keeps the original setting when its duplicate is edited and another node is registered" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-map-original")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        b.work.project = studio.Project { id:store.new_id()?,title:"創作試験",map:studio.MindMap { nodes:[
+            studio.MapNode { id:"a",title:"港",kind:"Location",description:"元の説明" },
+            studio.MapNode { id:"b",title:"船",kind:"Item" }
+        ],edges:[studio.MapEdge { from_id:"b",to_id:"a",relation:"現在位置",evidence:"停泊中" }] } }
+        b.work.nav.page = .Map
+        b.work.map.selected = ["a"]
+        assert map_action(mut b,Action { id:"map-bible" })?
+        let original = b.work.project.entities[0].id.clone()
+        b.work.nav.page = .Bible
+        b.work.nav.entity = 0
+        assert planning_action(mut b,Action { id:"planning-duplicate" })?
+        assert studio.get(b.work.project.entities[1].fields,"マインドマップID").is_empty()
+        assert planning_action(mut b,Action { id:"planning-entity-field",name:"説明",index:1 })?
+        b.field.body = "複製の説明"
+        assert planning_action(mut b,Action { id:"apply" })?
+        b.work.nav.page = .Map
+        b.work.map.selected = ["b"]
+        assert map_action(mut b,Action { id:"map-bible" })?
+        assert b.work.project.entities.len() == 3
+        b.work.nav.page = .Bible
+        b.work.nav.entity = 2
+        assert planning_action(mut b,Action {id:"planning-duplicate"})?
+        store.save(db,b.work.project)?
+        let reopened = store.load(db,b.work.project.id)?
+        assert reopened.entities[2].links[0].target == original
+        assert reopened.entities[2].links[0].evidence == "停泊中"
+        assert reopened.entities[3].links.len() == 1 && reopened.entities[3].links[0].target == original
+        assert reopened.entities[3].links[0].evidence == "停泊中"
+        assert reopened.entities[0].links.len() == 2 && reopened.entities[0].links[1].target == reopened.entities[3].id
+        assert reopened.entities[1].links.is_empty()
+        assert studio.get(reopened.entities[0].fields,"説明") == "元の説明"
+        assert studio.get(reopened.entities[1].fields,"説明") == "複製の説明"
+    }
+}
+
+test "map registration preserves link evidence for namesakes after rename and unlink" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-map-evidence")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        b.work.project = studio.Project { id:store.new_id()?,title:"創作試験",map:studio.MindMap { nodes:[
+            studio.MapNode { id:"harbor",title:"港",kind:"Location" },
+            studio.MapNode { id:"first",title:"葵",kind:"Character" },
+            studio.MapNode { id:"second",title:"葵",kind:"Character" }
+        ],edges:[studio.MapEdge { from_id:"harbor",to_id:"first",relation:"関連人物",evidence:"第一の根拠" },
+            studio.MapEdge { from_id:"harbor",to_id:"second",relation:"関連人物",evidence:"第二の根拠" }] } }
+        b.work.nav.page = .Map
+        b.work.map.selected = ["harbor","first","second"]
+        assert map_action(mut b,Action { id:"map-bible" })?
+        store.save(db,b.work.project)?
+        b.work.project = store.load(db,b.work.project.id)?
+        let first_id = b.work.project.entities[1].id.clone()
+        let second_id = b.work.project.entities[2].id.clone()
+        assert b.work.project.entities[0].links[0].target == first_id && b.work.project.entities[0].links[0].evidence == "第一の根拠"
+        assert b.work.project.entities[0].links[1].target == second_id && b.work.project.entities[0].links[1].evidence == "第二の根拠"
+        b.work.nav.page = .Bible
+        b.work.nav.entity = 0
+        let f = app.ui.Frame {}
+        app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:false})
+        let y = 0.0
+        let side = 0.0
+        planning_view(mut f,b.work,mut y,mut side)
+        assert (for item in f.items { if item.name.contains(first_id) && item.name.contains("第一の根拠") { break true } } else { false })
+        assert (for item in f.items { if item.name.contains(second_id) && item.name.contains("第二の根拠") { break true } } else { false })
+        assert planning_action(mut b,Action { id:"planning-entity-name",index:2 })?
+        b.field.body = "青葉"
+        assert planning_action(mut b,Action { id:"apply" })?
+        b.work.nav.entity = 0
+        assert planning_action(mut b,Action { id:"planning-unlink",index:0 })?
+        store.save(db,b.work.project)?
+        let reopened = store.load(db,b.work.project.id)?
+        assert reopened.entities[0].links.len() == 1 && reopened.entities[0].links[0].target == second_id
+        assert reopened.entities[0].links[0].evidence == "第二の根拠"
+        assert reopened.entities[1].links.is_empty() && reopened.entities[2].name == "青葉"
+    }
+}
+
+test "map registration tracks plot sources by node ID after rename and deletion without changing the plot body" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-map-plot")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+        let key = studio.ai.keys(.Plot)[0].clone()
+        b.work.project = studio.Project { id:store.new_id()?,title:"創作試験",map:studio.MindMap { nodes:[
+            studio.MapNode { id:"first",title:"出発",description:"船出",origin:"案A",evidence:"本文A" },
+            studio.MapNode { id:"second",title:"出発",description:"歩き出す",origin:"案B",evidence:"本文B" }
+        ],edges:[studio.MapEdge { from_id:"first",to_id:"second",relation:"対比",evidence:"違う経路" }] } }
+        studio.set(mut b.work.project.plot,key,"自由記述 （マインドマップ first） の続き")
+        b.work.nav.page = .Map
+        b.work.map.selected = ["first","second"]
+        assert map_action(mut b,Action { id:"map-plot" })?
+        assert map_action(mut b,Action { id:"map-set-plot",index:0 })?
+        let body = studio.get(b.work.project.plot,key)
+        assert body.contains("船出") && body.contains("歩き出す")
+        assert b.work.project.plot_map_sources.len() == 2
+        map_plot(mut b.work,key)
+        assert studio.get(b.work.project.plot,key) == body && b.work.project.plot_map_sources.len() == 2
+        let l = app.layout.Layout {}
+        b.work.nav.page = .Plot
+        assert outline_action(mut b,mut l,Action {id:"plot_edit",index:0})?
+        b.field.body = "自由記述 （マインドマップ first） の続き"
+        assert outline_action(mut b,mut l,Action {id:"apply"})?
+        assert !studio.get(b.work.project.plot,key).contains("船出")
+        b.work.nav.page = .Map
+        b.work.project.map.nodes[0].description = "港を離れる"
+        b.work.project.map.nodes[0].origin = "変更案"
+        b.work.project.map.nodes[0].evidence = "航海日誌"
+        b.work.project.map.edges[0].evidence = "二つの航路"
+        map_plot(mut b.work,key)
+        let restored = studio.get(b.work.project.plot,key)
+        assert restored.contains("港を離れる") && restored.contains("航海日誌") && !restored.contains("船出")
+        assert restored.contains("歩き出す") && b.work.project.plot_map_sources.len() == 2
+        assert map_action(mut b,Action { id:"map-title",index:1 })?
+        b.field.body = "新しい題名"
+        assert map_action(mut b,Action { id:"apply" })?
+        map_plot(mut b.work,key)
+        assert b.work.project.plot_map_sources[1].node.title == "出発"
+        store.save(db,b.work.project)?
+        b.work.project = store.load(db,b.work.project.id)?
+        b.work.nav.page = .Plot
+        let f = app.ui.Frame {}
+        app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:false})
+        let y = 0.0
+        let side = 0.0
+        outline_view(mut f,b.work,mut y,mut side)
+        assert (for item in f.items { if item.name.contains("ノードID: first") && item.name.contains("出発") { break true } } else { false })
+        assert (for item in f.items { if item.name.contains("ノードID: second") && item.name.contains("新しい題名") { break true } } else { false })
+        assert (for item in f.items { if item.name.contains("変更案") && item.name.contains("航海日誌") { break true } } else { false })
+        assert (for item in f.items { if item.name.contains("対比") && item.name.contains("二つの航路") { break true } } else { false })
+        b.work.nav.page = .Map
+        b.work.map.selected = ["first"]
+        assert map_action(mut b,Action { id:"map-delete" })?
+        assert map_action(mut b,Action { id:"confirm" })?
+        store.save(db,b.work.project)?
+        let reopened = store.load(db,b.work.project.id)?
+        assert studio.get(reopened.plot,key) == restored
+        assert reopened.plot_map_sources[0].node.id == "first" && reopened.plot_map_sources[0].relations[0].evidence == "二つの航路"
+        assert reopened.map.nodes.len() == 1 && reopened.map.nodes[0].id == "second"
     }
 }
