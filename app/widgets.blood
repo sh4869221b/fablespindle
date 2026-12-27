@@ -40,6 +40,7 @@ pub struct Pane {
 
 pub struct FocusKey {
     area: Region, action: str, index: u64, name: str, visible: bool
+    occurrence: u64 = 0
 }
 
 pub struct Frame {
@@ -86,15 +87,22 @@ pub fn inspector_only(f:Frame) -> bool {
     f.width < 900.0 && f.narrow_right
 }
 
-priv fn focus_name(item: Item) -> str {
-    if item.stable_action { "" } else { item.name.clone() }
+priv fn focus_matches(item:Item,key:FocusKey) -> bool {
+    item.area == key.area && item.action == key.action && item.index == key.index &&
+        (if item.stable_action { key.name.is_empty() } else { item.name == key.name })
 }
 
 pub fn begin(mut f: Frame, width: f64, height: f64, display: Display) {
     f.saved_focus = .None
     if f.modal == display.modal && selectable(f,f.focus) {
         let item = f.items[f.focus]
-        f.saved_focus = .Some(FocusKey {area:item.area,action:item.action.clone(),index:item.index,name:focus_name(item),visible:visible(f,f.focus)})
+        let key = FocusKey {area:item.area,action:item.action.clone(),index:item.index,
+            name:if item.stable_action { "" } else { item.name.clone() },visible:visible(f,f.focus)}
+        // Separate controls can dispatch the same command, e.g. the two import buttons.
+        for i in 0..f.focus {
+            if selectable(f,i) && focus_matches(f.items[i],key) { key.occurrence += 1 }
+        }
+        f.saved_focus = .Some(move key)
     }
     f.initial_focus = f.initial_focus || (!f.modal && display.modal)
     f.focus = std.u64.MAX
@@ -194,9 +202,11 @@ pub fn finish(mut f: Frame) {
     }
     for area in [Region.Left, Region.Center, Region.Right, Region.Overlay] { scroll(mut f,area,0.0) }
     if f.saved_focus is .Some(key) {
+        let skip = key.occurrence
         for n in 0..f.items.len() {
             let item = f.items[n]
-            if selectable(f,n) && item.area == key.area && item.action == key.action && item.index == key.index && focus_name(item) == key.name {
+            if selectable(f,n) && focus_matches(item,key) {
+                if skip > 0 { skip -= 1; continue }
                 f.focus = n
                 if key.visible && !visible(f,n) {
                     let shown = f.show_focus

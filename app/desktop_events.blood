@@ -325,6 +325,27 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
     false
 }
 
+test "tab passes both library import buttons across redraws in either direction" {
+    let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+    b.work.enabled = true
+    let l = app.layout.Layout {}
+    let w = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+        input:0,data:0,manager:0,viewport:0,fractional:0,width:1200,height:800}
+    go(mut b,.Library)
+    arrange(mut b,w)
+    for i in 0..b.work.frame.items.len() {
+        if b.work.frame.items[i].action == "import_text" { app.ui.focus(mut b.work.frame,i); break }
+    }
+    for reverse in [false,true] {
+        assert desktop_key(mut b,mut l,65289,0,false,reverse)
+        arrange(mut b,w)
+        assert b.work.frame.items[b.work.frame.focus].name.starts_with("Project Package")
+        assert desktop_key(mut b,mut l,65289,0,false,reverse)
+        arrange(mut b,w)
+        assert b.work.frame.items[b.work.frame.focus].action == (if reverse { "import_text" } else { "new" })
+    }
+}
+
 test "keyboard focus keeps its action through generation progress and candidate updates" {
     let b = Book {doc:app.editor.new("海と山。"),field:app.editor.new("")}
     b.work.enabled = true
