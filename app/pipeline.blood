@@ -160,6 +160,7 @@ priv fn checkpoint_work(mut s:AppState,disk:app.disk.Bus,w:Work,completed:Run) n
         return
     }
     run.record.status = if studio.pending_plan(j) { "手編集との比較待ち" }
+        else if j.partial.is_some() { "区間の候補を保存" }
         else if w.job.stage == "詳細レビュー" { "指摘候補を保存" }
         else if w.job.stage == "本文解析" || w.job.stage == "作品情報" { "解析候補を保存" } else { "下書きに保存" }
     s.committing.push(j.id.clone())
@@ -238,6 +239,7 @@ priv fn skip_written(mut w:Work) -> bool {
     if c.status != "Completed" && c.body.is_empty() { return false }
     w.job.status = "Pending"
     w.job.attempts = 0
+    w.job.source = ""
     next_chapter(mut w.job)
     true
 }
@@ -253,12 +255,9 @@ priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
             unlock(mut s,w.job)
             continue
         }
-        if skip_written(mut w) {
-            s.committing.push(w.job.id.clone())
-            send_disk(mut s,disk,.Checkpoint {project:w.project.clone(),job:w.job.clone(),runs:[]})
-            continue
-        }
-        if reset_changed_analysis(mut w) {
+        let revised = reset_changed_writing(mut w)
+        if revised { notice(mut s,"本文の変更を検出しました。変更した章の要約から作り直します",false) }
+        if revised || skip_written(mut w) || reset_changed_analysis(mut w) {
             s.committing.push(w.job.id.clone())
             send_disk(mut s,disk,.Checkpoint {project:w.project.clone(),job:w.job.clone(),runs:[]})
             continue

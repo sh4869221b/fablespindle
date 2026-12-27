@@ -1,0 +1,83 @@
+namespace app
+
+priv fn summary_hint(fields:[studio.Field],limit:u64) -> str {
+    let value = studio.get(fields,"要約")
+    if value.len() <= limit { return value }
+    if limit < 6 { return "" }
+    "${value[..value.floor_char_boundary(limit-3)]}…"
+}
+
+// A section may have no state change, but an entire chapter with no
+// meaningful value must still fail the normal candidate validation.
+priv fn state_change(j:studio.Job,run:Run) -> studio.ai.StateChange {
+    if run.kind != .Some(.State) { return .Required }
+    if run.end < run.source.len() { return .Optional }
+    if j.partial is .Some(previous) {
+        for field in previous.fields { if field.value != "なし" { return .Optional } }
+    }
+    .Required
+}
+
+// Only validated ranges enter the checkpoint. Summary events accumulate in
+// reading order. A state field changes at its last explicit mention.
+priv fn collect_section(mut j:studio.Job,run:Run,mut candidate:studio.ai.Candidate) -> bool {
+    if j.partial is .Some(prior) {
+        let merged = prior.clone()
+        for field in candidate.fields {
+            if field.value == "なし" { continue }
+            let previous = studio.get(merged.fields,field.key)
+            if run.kind == .Some(.State) || previous == "なし" {
+                studio.set(mut merged.fields,field.key,field.value)
+            } else {
+                studio.set(mut merged.fields,field.key,"$previous\n${field.value}")
+            }
+        }
+        for id in candidate.refs { if !merged.refs.contains(id) { merged.refs.push(id.clone()) } }
+        candidate = move merged
+    }
+    if run.end < run.source.len() {
+        j.offset = run.end
+        j.partial = .Some(candidate.clone())
+        return false
+    }
+    j.offset = 0
+    j.partial = .None
+    true
+}
+
+priv fn restart_sections(mut j:studio.Job,body:str) {
+    j.source = body.clone()
+    j.offset = 0
+    j.partial = .None
+    j.attempts = 0
+    j.generation_id = ""
+    studio.set(mut j.options,"JSON修復","")
+}
+
+// Through the next manuscript request the preceding chapter is still a
+// source. If it changed while paused, rebuild its drafts, never its body.
+priv fn reset_changed_writing(mut w:Work) -> bool {
+    let j = w.job
+    if j.kind != "Series" && j.kind != "Batch" { return false }
+    let prior = j.stage == "本文" && j.cursor > 0 && j.cursor <= j.chapters.len()
+    if !prior && j.stage != "章要約" && j.stage != "物語状態" { return false }
+    let id = if prior { j.chapters[j.cursor-1].clone() } else { j.chapter_id.clone() }
+    let n = outline_find(w.project,id)
+    if n >= w.project.chapters.len() { return false }
+    let body = w.project.chapters[n].body
+    if !j.source.is_empty() && j.source == body { return false }
+    if j.source.is_empty() && j.offset == 0 && (j.stage == "章要約" ||
+        (prior && studio.context.draft_fields(w.project,j.id,id,"Summary").is_empty() &&
+        studio.context.draft_fields(w.project,j.id,id,"State").is_empty())) { return false }
+    for fact in mut w.project.facts {
+        if fact.run_id == j.id && fact.chapter_id == id && (fact.category == "Summary" || fact.category == "State") {
+            fact.superseded = true
+        }
+    }
+    if prior { w.job.cursor -= 1 }
+    w.job.chapter_id = id
+    w.job.stage = "章要約"
+    w.job.status = "Pending"
+    restart_sections(mut w.job,body)
+    true
+}

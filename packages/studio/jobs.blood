@@ -27,6 +27,7 @@ pub struct Job {
     pub offset: u64 = 0
     pub target: str = ""
     pub source: str = ""
+    pub partial: Option<ai.Candidate> = .None
     pub generation_id: str = ""
     pub model: str = ""
     pub options: Vec<Field> = []

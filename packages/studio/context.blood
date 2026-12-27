@@ -23,8 +23,9 @@ fn line(mut text: str, limit: u64, label: str, value: str, value_limit: u64) {
     text.push("\n")
 }
 
-fn fields(mut text: str, limit: u64, values: [studio.Field], max_value: u64) {
+fn fields(mut text: str, limit: u64, values: [studio.Field], max_value: u64,omit_none:bool=false) {
     for field in values {
+        if omit_none && field.value == "なし" { continue }
         line(mut text,limit,"・${field.key}:",field.value,max_value)
     }
 }
@@ -39,29 +40,36 @@ fn ceil_boundary(value: str, from: u64) -> u64 {
     at
 }
 
-// Retain both ends for a chapter being analyzed; for continuity the previous
-// chapter's last paragraph is the useful part.
-fn excerpt(mut text: str, limit: u64, chapter: studio.Chapter, recent: bool) {
-    if chapter.body.is_empty() { return }
+// A previous chapter contributes its ending. A chapter being summarized
+// contributes the next contiguous range, preferably ending at a sentence.
+fn excerpt(mut text: str, limit: u64, chapter: studio.Chapter, recent: bool, start:u64) -> u64 {
+    let body = chapter.body
+    if start >= body.len() || !body.is_char_boundary(start) { return start }
     let label = label_chapter(chapter,if recent { "直近本文" } else { "対象本文" })
     let before = text.len()
     line(mut text,limit,label,if chapter.title.is_empty() { chapter.id.clone() } else { chapter.title.clone() },128)
-    if text.len() == before || text.len()+1 >= limit { return }
+    if text.len() == before || text.len()+1 >= limit { return start }
     let available = limit-text.len()-1
-    let body = chapter.body
-    if body.len() <= available { text.push(body) }
-    else if available >= 12 {
-        if recent {
+    let end = body.len()
+    if recent && body.len() > available {
+        if available >= 12 {
             text.push("…")
             text.push(body[ceil_boundary(body,body.len()-(available-3))..])
-        } else {
-            let half = (available-3)/2
-            text.push(body[..body.floor_char_boundary(half)])
-            text.push("…")
-            text.push(body[ceil_boundary(body,body.len()-half)..])
         }
+    } else {
+        if body.len()-start > available {
+            end = body.floor_char_boundary(start+available)
+            let at = end
+            while at > start+available*3/4 {
+                let prior = body.floor_char_boundary(at-1)
+                if body[prior..at] is "。" | "！" | "？" | "\n" { end = at; break }
+                at = prior
+            }
+        }
+        text.push(body[start..end])
     }
     text.push("\n")
+    end
 }
 
 fn mentions(text: str, entity: studio.Entity) -> bool {
@@ -231,10 +239,11 @@ fn state(mut text: str, limit: u64, p: studio.Project, chapter: u64) {
     while index > 0 {
         index -= 1
         let c = p.chapters[index]
-        if c.state.is_empty() { continue }
+        let values = studio.current_state(c)
+        if values.is_empty() { continue }
         let before = text.len()
         line(mut text,limit,label_chapter(c,"確定 Story State"),if c.title.is_empty() { c.id.clone() } else { c.title.clone() },100)
-        if text.len() != before { fields(mut text,limit,c.state,140) }
+        if text.len() != before { fields(mut text,limit,values,140,true) }
         break
     }
 }
@@ -243,7 +252,12 @@ fn add_summary(mut text: str, limit: u64, chapter: studio.Chapter) {
     let before = text.len()
     line(mut text,limit,label_chapter(chapter,"確定章要約"),
         if chapter.title.is_empty() { chapter.id.clone() } else { chapter.title.clone() },80)
-    if text.len() != before { fields(mut text,limit,chapter.summary,120) }
+    if text.len() != before { fields(mut text,limit,studio.current_summary(chapter),240,true) }
+}
+
+fn has_summary(c:studio.Chapter) -> bool {
+    for field in c.summary { if !c.stale_summary.contains(field.key) { return true } }
+    false
 }
 
 fn chapter_mentioned(chapter: studio.Chapter, value: str) -> bool {
@@ -256,9 +270,9 @@ fn summaries(mut text: str, limit: u64, p: studio.Project, chapter: u64, instruc
     let recent = end
     while recent > 0 {
         recent -= 1
-        if !p.chapters[recent].summary.is_empty() { break }
+        if has_summary(p.chapters[recent]) { break }
     }
-    if end == 0 || p.chapters[recent].summary.is_empty() { return }
+    if end == 0 || !has_summary(p.chapters[recent]) { return }
     // Keep the latest confirmed summary, then prioritize one older chapter
     // whose title, ID or entities occur in the current task.
     let candidate = end
@@ -266,7 +280,7 @@ fn summaries(mut text: str, limit: u64, p: studio.Project, chapter: u64, instruc
     let relevant = Vec.new<u64>()
     for j in 0..p.entities.len() { if scores[j] >= 35 { relevant.push(j) } }
     for i in 0..end {
-        if i == recent || p.chapters[i].summary.is_empty() { continue }
+        if i == recent || !has_summary(p.chapters[i]) { continue }
         let previous = p.chapters[i]
         let score = if chapter_mentioned(previous,instruction) { 100u32 } else { 0u32 }
         if chapter < p.chapters.len() {
@@ -274,8 +288,9 @@ fn summaries(mut text: str, limit: u64, p: studio.Project, chapter: u64, instruc
                 if chapter_mentioned(previous,field.value) { score += 60; break }
             }
         }
+        let current = studio.current_summary(previous)
         for j in relevant {
-            if field_mentions(previous.summary,p.entities[j]) {
+            if field_mentions(current,p.entities[j]) {
                 score += 25
                 break
             }
@@ -293,7 +308,7 @@ fn summaries(mut text: str, limit: u64, p: studio.Project, chapter: u64, instruc
     while index > 0 && count < 2 && text.len()+25 < limit {
         index -= 1
         let c = p.chapters[index]
-        if c.summary.is_empty() { continue }
+        if !has_summary(c) { continue }
         count += 1
         let cap = std.num.min(limit,text.len()+std.num.max(120,(limit-text.len())/2))
         add_summary(mut text,cap,c)
@@ -317,6 +332,12 @@ pub fn draft_fields(p:studio.Project,run:str,chapter:str,category:str) -> Vec<st
 
 pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, context: u32, max_tokens: u32,
     draft_run:str = "") -> str fails { TooLong } {
+    let (text,_) = build_range(p,chapter,operation,instruction,context,max_tokens,draft_run,0)?
+    text
+}
+
+pub fn build_range(p: studio.Project, chapter: u64, operation: str, instruction: str, context: u32, max_tokens: u32,
+    draft_run:str,start:u64) -> (str,u64) fails { TooLong } {
     // Gemma 4 turn markers, caller-supplied separators and BOS/EOG are reserved
     // even when their exact token count is smaller.
     let required = max_tokens.to_u64()+instruction.len()+operation.len()+128
@@ -331,6 +352,7 @@ pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, 
     let idea = operation == "アイデアを展開"
     let plot = operation == "プロットを生成"
     let text = ""
+    let end = start
     if !p.initial_state.is_empty() {
         let initial = section_end(text,budget,15)
         line(mut text,initial,"[前作の最終状態]",p.relation,48)
@@ -338,7 +360,8 @@ pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, 
     }
     let scores = entity_scores(p,chapter,instruction,analysis,operation)
     if analysis && chapter < p.chapters.len() {
-        excerpt(mut text,section_end(text,budget,45),p.chapters[chapter],false)
+        end = excerpt(mut text,section_end(text,budget,45),p.chapters[chapter],false,start)
+        if end == start { fail TooLong {message:"要約・状態更新の対象本文と文脈量を確認してください"} }
     }
     if entity_edit { entities(mut text,section_end(text,budget,36),p,scores) }
     metadata(mut text,section_end(text,budget,if idea { 25 } else if writing || analysis { 10 } else { 12 }),p)
@@ -361,9 +384,9 @@ pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, 
             let prior = p.chapters[index-1]
             let draft = draft_fields(p,draft_run,prior.id,category)
             let limit = section_end(text,budget,6)
-            let start = text.len()
+            let before = text.len()
             line(mut text,limit,label_chapter(prior,heading),"未承認",24)
-            if text.len() > start { fields(mut text,limit,draft,140) }
+            if text.len() > before { fields(mut text,limit,draft,240) }
         }
     }
     state(mut text,section_end(text,budget,if writing { 15 } else if analysis { 8 } else { 6 }),p,chapter)
@@ -372,7 +395,7 @@ pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, 
     }
     if writing {
         if recent_index(p,chapter) is .Some(index) {
-            excerpt(mut text,section_end(text,budget,24),p.chapters[index],true)
+            let _ = excerpt(mut text,section_end(text,budget,24),p.chapters[index],true,0)
         }
     }
     let plot_limit = section_end(text,budget,if plot { 25 } else if writing || analysis { 8 } else { 12 })
@@ -381,7 +404,7 @@ pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, 
         fields(mut text,plot_limit,p.plot,140)
     }
     summaries(mut text,section_end(text,budget,if analysis || writing { 8 } else { 10 }),p,chapter,instruction,scores)
-    text
+    (text,end)
 }
 
 // Blend vector similarity with the same reference/name/link ranking used

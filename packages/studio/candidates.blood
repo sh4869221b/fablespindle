@@ -3,6 +3,9 @@ namespace studio.ai
 @derive(Copy, Eq)
 pub enum Kind { Idea, Character, Setting, Relationship, Plot, Outline, Summary, State }
 
+@derive(Copy, Eq)
+pub enum StateChange { Required, Optional }
+
 pub fn relations() -> Vec<str> {
     ["家族","友人","恋愛","敵対","ライバル","上司","部下","師弟","同僚","警戒","信頼","疑念","疎遠","和解","対立","その他"]
 }
@@ -72,6 +75,7 @@ pub enum InvalidKind { Empty, Syntax, Schema, Required, Reference, Repetition, T
 @derive(Show)
 pub struct Invalid { pub kind: InvalidKind, pub message: str }
 
+@derive(std.Json)
 pub struct Candidate {
     pub fields: Vec<studio.Field>
     pub refs: Vec<str>
@@ -120,7 +124,7 @@ fn known(project: studio.Project, id: str) -> bool {
     false
 }
 
-fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project) -> Candidate fails { Invalid } {
+fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, section:bool=false) -> Candidate fails { Invalid } {
     if !node.is_object() { fail Invalid { kind: .Schema, message: "候補はJSONオブジェクトである必要があります" } }
     let expected = keys(kind)
     let fields: Vec<studio.Field> = []
@@ -176,7 +180,8 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project) 
         let value = studio.get(fields, required)
         if value == "なし" { fail Invalid { kind: .Required, message: "「$required」を記述してください" } }
     }
-    if total < 4 { fail Invalid { kind: .TooShort, message: "候補の内容が短すぎます" } }
+    // An individual passage may contain no change to any state field.
+    if total < 4 && !(section && kind == .State) { fail Invalid { kind: .TooShort, message: "候補の内容が短すぎます" } }
     if meaningful >= 3 {
         let first = ""
         let same = for field in fields {
@@ -189,13 +194,13 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project) 
     Candidate { fields: move fields, refs: move refs }
 }
 
-pub fn validate(kind: Kind, multiple: bool, raw: str, project: studio.Project) -> Vec<Candidate> fails { Invalid } {
+pub fn validate(kind: Kind, multiple: bool, raw: str, project: studio.Project, change:StateChange=.Required) -> Vec<Candidate> fails { Invalid } {
     if raw.trim().is_empty() { fail Invalid { kind: .Empty, message: "出力が空です" } }
     let doc = try { std.json.Doc.parse_with(raw, std.json.ParseOptions { surrogates: .Reject })? } catch {
         std.json.Bad { .. } => fail Invalid { kind: .Syntax, message: "JSONの構文が不正です" }
     }
     let root = doc.root()
-    if !multiple { return [parse_candidate(kind, root, project)?] }
+    if !multiple { return [parse_candidate(kind, root, project,change == .Optional)?] }
     if !root.is_array() || root.len() != 2 { fail Invalid { kind: .Schema, message: "異なる候補2件の配列が必要です" } }
     let candidates: Vec<Candidate> = []
     for i in 0..2 {

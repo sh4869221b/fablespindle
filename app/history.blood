@@ -50,12 +50,13 @@ priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     paragraph(mut f,.Right,mut side,"${current.duration_us/1000} ms   ·   ${current.tokens_sec.to_u64()} tok/s   ·   seed ${current.seed}")
     caption(mut f,.Right,mut side,"出力")
     paragraph(mut f,.Right,mut side,current.output)
+    let chapter_info = current.operation == "章要約" || current.operation == "物語状態の更新"
     if !current.before.is_empty() {
-        caption(mut f,.Right,mut side,"改稿前")
+        caption(mut f,.Right,mut side,if chapter_info { "生成元の本文" } else { "改稿前" })
         paragraph(mut f,.Right,mut side,current.before)
     }
     if !current.applied.is_empty() {
-        caption(mut f,.Right,mut side,"採用した本文")
+        caption(mut f,.Right,mut side,if chapter_info { "全区間から採用した内容" } else { "採用した本文" })
         paragraph(mut f,.Right,mut side,current.applied)
     }
     caption(mut f,.Right,mut side,"指示")

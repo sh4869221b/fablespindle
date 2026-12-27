@@ -320,10 +320,19 @@ priv fn dispatch_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,job:s
     if s.generation.review.is_some() { fail store.Error { message:"前の候補を確認してください" } }
     if job.project_id != s.project.id { fail store.Error { message:"対象の作品を開いてください" } }
     let j = job.clone()
+    let revised = false
     if !j.chapter_id.is_empty() {
         let index = outline_find(s.project,j.chapter_id)
         if index >= s.project.chapters.len() { fail store.Error { message:"対象の章が削除されています" } }
         if index != s.nav.chapter { fail store.Error { message:"対象の章に移動して再開してください" } }
+        if j.stage == "章要約" || j.stage == "物語状態" {
+            let body = s.project.chapters[index].body
+            if j.source != body {
+                revised = !j.source.is_empty() || j.offset != 0 || !j.generation_id.is_empty()
+                if revised { restart_sections(mut j,body) }
+                else { j.source = body.clone() }
+            }
+        }
     }
     if studio.job_index(s.jobs,j.id) == s.jobs.len() {
         j.model = job_model(s,j)
@@ -359,5 +368,6 @@ priv fn dispatch_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,job:s
     remember_job(mut s,disk,j)
     record_run(mut s,disk,run.record)
     s.generation.current = .Some(move run)
-    notice(mut s,"${j.operation}  ·  生成中    Esc で停止",false)
+    let change = if revised { "本文の変更を検出し、先頭から再開しました。 " } else { "" }
+    notice(mut s,"$change${j.operation}  ·  生成中    Esc で停止",false)
 }

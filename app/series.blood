@@ -41,6 +41,7 @@ priv fn final_stage(j:studio.Job) -> str {
 }
 
 priv fn finish_writing(mut j:studio.Job) {
+    j.source = ""
     if j.kind == "Batch" && studio.batch.analysis_needed(j.options) {
         j.stage = "本文解析"
         j.target = if studio.batch.enabled(j.options,"最終設定再構築") { "Reconstruct Project" } else { "Review Novel" }
@@ -148,7 +149,7 @@ priv fn write_result(mut p:studio.Project,mut j:studio.Job,run:Run,decision:str)
     let n = outline_find(p,j.chapter_id)
     let now = std.sys.Clock.wall().ns
     if run.kind is .Some(k) {
-        let choices = try { studio.ai.validate(k,false,run.record.output,p)? }
+        let choices = try { studio.ai.validate(k,false,run.record.output,p,state_change(j,run))? }
             catch { studio.ai.Invalid {message,..} => fail store.Error {message} }
         let choice = choices[0].clone()
         if j.kind == "Batch" && (k == .Idea || k == .Plot) {
@@ -163,6 +164,11 @@ priv fn write_result(mut p:studio.Project,mut j:studio.Job,run:Run,decision:str)
         }
         if k is .Summary | .State {
             if n >= p.chapters.len() { fail store.Error {message:"保存対象の章が見つかりません"} }
+            if run.source != p.chapters[n].body || run.record.chapter_id != j.chapter_id {
+                fail store.Error {message:"生成元の本文が変わりました。現在の原稿から再開してください"}
+            }
+            j.source = run.source.clone()
+            if !collect_section(mut j,run,mut choice) { return }
             draft_facts(mut p,j,run,choice,if k == .Summary { "Summary" } else { "State" })
             if k == .Summary { j.stage = "物語状態" } else { next_chapter(mut j) }
         } else if k is .Plot | .Outline {
@@ -197,8 +203,9 @@ priv fn write_result(mut p:studio.Project,mut j:studio.Job,run:Run,decision:str)
         if n > 0 && repeats_previous(p.chapters[n-1].body,run.record.output) {
             fail store.Error { message:"前章とほぼ同じ本文が出力されました。指示を調整して再試行できます" }
         }
+        studio.revised_chapter(mut p,n)
         p.chapters[n].body = run.record.output.clone()
-        p.chapters[n].analyzed = false
+        j.source = run.record.output.clone()
         p.chapters[n].updated = now
         p.chapters[n].status = "Draft"
         p.status = "Writing"

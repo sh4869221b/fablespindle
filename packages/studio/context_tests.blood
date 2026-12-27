@@ -73,13 +73,21 @@ test "analysis reads the current chapter rather than previous or future manuscri
             outline:[sample_field("目的","新しい事件")],state:[sample_field("現在地","今回章の既存状態")] },
         studio.Chapter { id:"future",title:"未来章",body:"未来の本文だけの目印" }
     ] }
+    assert p.chapters[1].body.len() > 4096
     for operation in ["章要約","物語状態の更新"] {
-        let text = build(p,1,operation,"この章を分析する",4096,768)?
-        assert text.contains("今回本文の冒頭の目印") && text.contains("今回本文末尾の目印")
-        assert text.contains("旧灯台") && text.contains("既存の要約") && text.contains("ID=current")
-        assert !text.contains("以前の本文だけの目印") && !text.contains("未来の本文だけの目印")
-        assert !text.contains("今回章の既存状態")
-        assert text.len()+"この章を分析する".len()+operation.len()+128+768 <= 4096
+        let body = p.chapters[1].body
+        let start = 0u64
+        while start < body.len() {
+            let (text,end) = build_range(p,1,operation,"この章を分析する",4096,768,"",start)?
+            assert end > start && text.contains(body[start..end])
+            if start == 0 { assert text.contains("今回本文の冒頭の目印") && end < body.len() }
+            if end == body.len() { assert text.contains("今回本文末尾の目印") }
+            assert text.contains("旧灯台") && text.contains("既存の要約") && text.contains("ID=current")
+            assert !text.contains("以前の本文だけの目印") && !text.contains("未来の本文だけの目印")
+            assert !text.contains("今回章の既存状態")
+            assert text.len()+"この章を分析する".len()+operation.len()+128+768 <= 4096
+            start = end
+        }
     }
 }
 
