@@ -34,13 +34,17 @@ priv fn chronology_event_detail(p:studio.Project,e:studio.Entity) -> str {
     let story = studio.get(e.fields,"順序")
     let (chapter,_) = studio.chronology.text_position(p,e)
     let described = if chapter < p.chapters.len() { "本文 第${chapter+1}章" } else { "本文位置未登録" }
-    let date = studio.get(e.fields,"日時")
+    let date = studio.chronology.event_date(e)
     let scene = studio.get(e.fields,"場面の種類")
     let group = studio.get(e.fields,"並行グループ")
-    let detail = "${if story.is_empty() { "物語順 未設定" } else { "物語順 $story" }} / $described"
+    let detail = "${if story.is_empty() { "順序番号 未設定" } else { "物語順 $story" }} / $described"
     if !date.is_empty() { detail.push(" / $date") }
     if !scene.is_empty() { detail.push(" / $scene") }
     if !group.is_empty() { detail.push(" / 並行 $group") }
+    for key in ["先行イベント","後続イベント"] {
+        let references = studio.get(e.fields,key)
+        if !references.is_empty() { detail.push(" / $key $references") }
+    }
     detail
 }
 
@@ -57,7 +61,15 @@ priv fn chronology_checks(mut f:app.ui.Frame,s:AppState,mut y:f64) {
             else if chapter < s.project.chapters.len() { "planning-chapter-open" } else { "" }
         let index = if action == "planning-evidence" { check.fact_index }
             else if action == "planning-select" { event } else { chapter }
-        row(mut f,.Center,mut y,64.0,card_item(.Item,description,check.suggested_fix,action,index))
+        paragraph(mut f,.Center,mut y,description)
+        let label = if action == "planning-evidence" { "${s.project.facts[index].key}の原文へ" }
+            else if action == "planning-select" { "イベントの設定を確認" } else { "関連する章を開く" }
+        let detail = if action == "planning-evidence" { check.evidence.clone() } else { check.suggested_fix.clone() }
+        row(mut f,.Center,mut y,64.0,card_item(.Item,label,detail,action,index))
+        if action == "planning-evidence" { caption(mut f,.Center,mut y,check.suggested_fix) }
+        if action == "planning-select" && chapter < s.project.chapters.len() {
+            row(mut f,.Center,mut y,36.0,card_item(.Button,"関連する第${chapter+1}章を開く","","planning-chapter-open",chapter))
+        }
     }
     heading(mut f,.Center,mut y,"章間の設定差分")
     let candidates = studio.chronology.setting_candidates(s.project)

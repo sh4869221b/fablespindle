@@ -115,7 +115,7 @@ pub fn text_position(p:studio.Project,e:studio.Entity) -> (u64,u64) {
         if at < chapter { chapter = at }
     }
     for f in p.facts {
-        if f.category != "Event" || f.entity_id != e.id || f.decision != "採用" || !f.detached_from.is_empty() { continue }
+        if f.category != "Event" || f.entity_id != e.id || f.decision != "採用" || f.superseded || !f.detached_from.is_empty() { continue }
         let at = chapter_index(p,f.chapter_id)
         let position = if f.start < f.end { f.start } else { std.u64.MAX }
         if at < chapter { chapter = at; offset = position }
@@ -128,10 +128,16 @@ pub fn text_position(p:studio.Project,e:studio.Entity) -> (u64,u64) {
 priv struct Time {
     family:u64 = 0,
     value:u64 = 0
+    timed:bool = false
+}
+
+// A day without a clock spans the entire day. Only disjoint intervals
+// establish an inversion; the maximum tracked so far is the lower bound.
+priv fn last_possible(stamp:Time) -> u64 {
+    if stamp.timed { stamp.value } else { stamp.value+86399 }
 }
 
 priv fn seconds_of_day(value:str) -> Option<u64> {
-    if value.is_empty() { return .Some(0u64) }
     let parts:Vec<str> = [part.clone() for part in value.split(":")]
     if parts.len() != 2 && parts.len() != 3 { return .None }
     let hour = std.num.parse_u64(parts[0]) ?? return .None
@@ -156,14 +162,13 @@ priv fn time(value:str) -> Time {
         let day = std.num.parse_u64(digits) ?? return Time {}
         if day > 1000000 { return Time {} }
         let relative_clock = if original.len() == 2 { seconds_of_day(original[1]) ?? return Time {} } else { 0u64 }
-        return Time {family:2,value:day*86400+relative_clock}
+        return Time {family:2,value:day*86400+relative_clock,timed:original.len() == 2}
     }
     let cleaned = value.trim().replace("年","-").replace("月","-").replace("日"," ").replace("T"," ").trim()
     let fragments:Vec<str> = [part.clone() for part in cleaned.split(" ") if !part.is_empty()]
     if fragments.is_empty() || fragments.len() > 2 { return Time {} }
     let d = fragments[0]
-    let sub = if fragments.len() == 2 { fragments[1].clone() } else { "" }
-    let clock = seconds_of_day(sub) ?? return Time {}
+    let clock = if fragments.len() == 2 { seconds_of_day(fragments[1]) ?? return Time {} } else { 0u64 }
     let parts:Vec<str> = [part.clone() for part in d.split("-")]
     if parts.len() == 3 {
         let year = std.num.parse_u64(parts[0]) ?? return Time {}
@@ -173,16 +178,31 @@ priv fn time(value:str) -> Time {
         let days = [31u64,if year%4 == 0 && (year%100 != 0 || year%400 == 0) { 29u64 } else { 28u64 },31u64,
             30u64,31u64,30u64,31u64,31u64,30u64,31u64,30u64,31u64]
         if day > days[month-1] { return Time {} }
-        return Time {family:1,value:(year*372+month*31+day)*86400+clock}
+        return Time {family:1,value:(year*372+month*31+day)*86400+clock,timed:fragments.len() == 2}
     }
     Time {}
 }
 
-priv fn event_time(e:studio.Entity) -> Time {
+pub fn event_date(e:studio.Entity) -> str {
     let date = studio.get(e.fields,"日時")
     let clock = studio.get(e.fields,"時間")
-    if clock.is_empty() || date.contains(":") { return time(date) }
-    time("$date $clock")
+    if clock.is_empty() || date.contains(":") { return move date }
+    "$date $clock".trim()
+}
+
+priv fn event_time(e:studio.Entity) -> Time {
+    time(event_date(e))
+}
+
+priv fn time_key(e:studio.Entity,stamp:Time,prior:u64) -> str {
+    if stamp.timed && stamp.value/86400 == prior/86400 && !studio.get(e.fields,"日時").contains(":") {
+        return "時間"
+    }
+    "日時"
+}
+
+priv fn event_rank(e:studio.Entity) -> u64 {
+    std.num.parse_u64(studio.get(e.fields,"順序")) ?? std.u64.MAX
 }
 
 priv fn compare_text(p:studio.Project,a:u64,b:u64) -> std.Ordering {
@@ -193,12 +213,43 @@ priv fn compare_text(p:studio.Project,a:u64,b:u64) -> std.Ordering {
     a.cmp(b)
 }
 
+priv fn base_order(p:studio.Project,mode:str) -> Vec<u64> {
+    let indices:Vec<u64> = [i for i in 0..p.entities.len() if p.entities[i].kind == "Event"]
+    indices.sort_by(|a:u64,b:u64| -> std.Ordering {
+        if mode == "Text" { return compare_text(p,a,b) }
+        let first = p.entities[a]
+        let second = p.entities[b]
+        if mode == "Story" {
+            let ao = event_rank(first)
+            let bo = event_rank(second)
+            if ao != bo { return ao.cmp(bo) }
+        }
+        let ad = event_time(first)
+        let bd = event_time(second)
+        let at = if ad.family == 0 { std.u64.MAX } else { ad.family }
+        let bt = if bd.family == 0 { std.u64.MAX } else { bd.family }
+        if at != bt { return at.cmp(bt) }
+        if ad.value/86400 == bd.value/86400 && ad.timed != bd.timed {
+            return if ad.timed { .Less } else { .Greater }
+        }
+        if ad.value != bd.value { return ad.value.cmp(bd.value) }
+        compare_text(p,a,b)
+    })
+    indices
+}
+
 pub fn events(p:studio.Project,mode:str,query:str,scene:str) -> Vec<u64> {
-    let indices = Vec.new<u64>()
+    let indices = base_order(p,mode)
+    if mode == "Story" {
+        let issues = Vec.new<Issue>()
+        order_references(p,mut indices,mut issues,false)
+    }
+    // Hidden events can connect two visible ones through a chain of references.
+    if query.is_empty() && scene.is_empty() { return move indices }
     let terms = std.text.lower(query)
-    for i in 0..p.entities.len() {
+    let visible = Vec.new<u64>()
+    for i in indices {
         let e = p.entities[i]
-        if e.kind != "Event" { continue }
         let actual_scene = studio.get(e.fields,"場面の種類")
         if !scene.is_empty() && actual_scene != scene && !(scene == "不明" && actual_scene.is_empty()) { continue }
         if !terms.is_empty() && !std.text.lower(e.name).contains(terms) {
@@ -207,43 +258,44 @@ pub fn events(p:studio.Project,mode:str,query:str,scene:str) -> Vec<u64> {
             } else { false }
             if !found { continue }
         }
-        indices.push(i)
+        visible.push(i)
     }
-    indices.sort_by(|a:u64,b:u64| -> std.Ordering {
-        if mode == "Text" { return compare_text(p,a,b) }
-        let first = p.entities[a]
-        let second = p.entities[b]
-        if mode == "Story" {
-            let ao = std.num.parse_u64(studio.get(first.fields,"順序")) ?? std.u64.MAX
-            let bo = std.num.parse_u64(studio.get(second.fields,"順序")) ?? std.u64.MAX
-            if ao != bo { return ao.cmp(bo) }
-        }
-        let ad = event_time(first)
-        let bd = event_time(second)
-        let at = if ad.family == 0 { std.u64.MAX } else { ad.family }
-        let bt = if bd.family == 0 { std.u64.MAX } else { bd.family }
-        if at != bt { return at.cmp(bt) }
-        if ad.value != bd.value { return ad.value.cmp(bd.value) }
-        compare_text(p,a,b)
-    })
-    indices
+    visible
 }
 
 pub fn move_event(mut p:studio.Project,index:u64,earlier:bool,now:i64) -> bool {
-    let sorted = events(p,"Story","","")
-    let position = sorted.len()
-    for i in 0..sorted.len() { if sorted[i] == index { position = i; break } }
-    if position >= sorted.len() || (earlier && position == 0) || (!earlier && position+1 >= sorted.len()) {
+    // A parallel group may span several ranks. Only events sharing a rank move together.
+    let groups = Map.new<str,u64>()
+    let slots = Vec.new<Vec<u64>>()
+    let ranks = Vec.new<u64>()
+    let position = std.u64.MAX
+    for i in events(p,"Story","","") {
+        let e = p.entities[i]
+        let group = studio.get(e.fields,"並行グループ")
+        let rank = event_rank(e)
+        let slot = slots.len()
+        if !group.is_empty() && rank != std.u64.MAX {
+            let key = "$rank/$group"
+            slot = groups.lookup(key) ?? slots.len()
+            if slot == slots.len() { groups.insert(move key,slot) }
+        }
+        if slot == slots.len() { slots.push([]); ranks.push(rank) }
+        slots[slot].push(i)
+        if i == index { position = slot }
+    }
+    if position >= slots.len() || (earlier && position == 0) || (!earlier && position+1 >= slots.len()) {
         return false
     }
     let other = if earlier { position-1 } else { position+1 }
-    let temp = sorted[other]
-    sorted[other] = sorted[position]
-    sorted[position] = temp
-    for i in 0..sorted.len() {
-        let n = sorted[i]
-        studio.set(mut p.entities[n].fields,"順序","${i+1}")
-        p.entities[n].updated = now
+    let renumber = ranks[position] == std.u64.MAX || ranks[other] == std.u64.MAX || ranks[position] == ranks[other]
+    for i in 0..slots.len() {
+        let destination = if i == position { other } else if i == other { position } else { i }
+        let rank = if renumber { destination+1 } else { ranks[destination] }
+        if rank == ranks[i] { continue }
+        for n in slots[i] {
+            studio.set(mut p.entities[n].fields,"順序","$rank")
+            p.entities[n].updated = now
+        }
     }
     true
 }
@@ -261,15 +313,21 @@ priv fn event_reference(p:studio.Project,name:str) -> u64 {
     match_at
 }
 
-priv fn timeline_issue(p:studio.Project,e:studio.Entity,severity:str,description:str,fix:str) -> Issue {
+priv fn timeline_issue(p:studio.Project,e:studio.Entity,key:str,severity:str,message:(str,str)) -> Issue {
+    let (description,fix) = message
     let (chapter,_) = text_position(p,e)
     let result = Issue {severity:severity.clone(),type:"Timeline",description:description.clone(),
         suggested_fix:fix.clone(),entity_id:e.id.clone(),
         chapter_id:if chapter < p.chapters.len() { p.chapters[chapter].id.clone() } else { "" }}
+    let value = studio.get(e.fields,key)
     for i in 0..p.facts.len() {
         let f = p.facts[i]
-        if f.category != "Event" || f.entity_id != e.id || f.decision != "採用" || f.chapter_id != result.chapter_id || !f.detached_from.is_empty() { continue }
-        if f.evidence.is_empty() { continue }
+        if f.category != "Event" || f.entity_id != e.id || f.key != key || f.value != value ||
+            f.decision != "採用" || f.superseded || !f.detached_from.is_empty() { continue }
+        let n = chapter_index(p,f.chapter_id)
+        if n >= p.chapters.len() { continue }
+        result.chapter_id = f.chapter_id.clone()
+        if !studio.analysis.cited_text_matches(p.chapters[n].body,f) { continue }
         result.start = f.start
         result.end = f.end
         result.evidence = f.evidence.clone()
@@ -277,32 +335,31 @@ priv fn timeline_issue(p:studio.Project,e:studio.Entity,severity:str,description
         result.source_run = f.run_id.clone()
         result.model = f.model.clone()
         result.confidence = f.confidence
-        break
+        return move result
     }
+    result.suggested_fix = "「$key」に該当する現行の引用がありません。$fix"
     result
 }
 
 pub fn timeline_issues(p:studio.Project) -> Vec<Issue> {
     let results = Vec.new<Issue>()
-    let ordered = events(p,"Story","","")
+    let ordered = base_order(p,"Story")
     let previous = std.u64.MAX
     let latest = Time {}
     let latest_day = Time {}
     let latest_event = std.u64.MAX
     let latest_relative = std.u64.MAX
     let parallel = Map.new<str,u64>()
-    let follows = Vec.filled<Vec<u64>>(p.entities.len(),[])
-    let indegree = Vec.filled<u64>(p.entities.len(),0u64)
     for index in ordered {
         let e = p.entities[index]
-        let ordinal = std.num.parse_u64(studio.get(e.fields,"順序")) ?? std.u64.MAX
+        let ordinal = event_rank(e)
         let stamp = event_time(e)
         let prev = if stamp.family == 1 { latest } else { latest_day }
         let prev_event = if stamp.family == 1 { latest_event } else { latest_relative }
-        if stamp.family != 0 && ordinal != std.u64.MAX && prev.family != 0 && prev.value > stamp.value && prev_event < p.entities.len() {
+        if stamp.family != 0 && ordinal != std.u64.MAX && prev.family != 0 && prev.value > last_possible(stamp) && prev_event < p.entities.len() {
             let first = p.entities[prev_event]
-            results.push(timeline_issue(p,e,"Error","「${e.name}」の日時が物語順で先行する「${first.name}」より前です。",
-                "日時または物語順を確認してください。"))
+            results.push(timeline_issue(p,e,time_key(e,stamp,prev.value),"Error",("「${e.name}」の日時が物語順で先行する「${first.name}」より前です。",
+                "日時または物語順を確認してください。")))
         }
         if ordinal != std.u64.MAX && stamp.family == 1 && stamp.value >= latest.value { latest = stamp; latest_event = index }
         if ordinal != std.u64.MAX && stamp.family == 2 && stamp.value >= latest_day.value { latest_day = stamp; latest_relative = index }
@@ -314,63 +371,114 @@ pub fn timeline_issues(p:studio.Project) -> Vec<Issue> {
                 let previous_event = p.entities[first]
                 let at = event_time(previous_event)
                 if stamp.family != 0 && at.family == stamp.family && at.value/86400 != stamp.value/86400 {
-                    results.push(timeline_issue(p,e,"Warning","並行グループ「$group」のイベントが異なる日に設定されています。",
-                        "並行する期間またはグループを確認してください。"))
+                    results.push(timeline_issue(p,e,"日時","Warning",("並行グループ「$group」のイベントが異なる日に設定されています。",
+                        "並行する期間またはグループを確認してください。")))
                 }
             }
         }
         if (previous < p.entities.len()) && ordinal != std.u64.MAX {
             let first = p.entities[previous]
-            let first_order = std.num.parse_u64(studio.get(first.fields,"順序")) ?? std.u64.MAX
+            let first_order = event_rank(first)
             if first_order == ordinal && (group.is_empty() || studio.get(first.fields,"並行グループ") != group) {
-                results.push(timeline_issue(p,e,"Info","「${e.name}」と「${first.name}」は同じ物語順です。",
-                    "同時に起こる場合は並行グループを登録してください。"))
+                results.push(timeline_issue(p,e,"順序","Info",("「${e.name}」と「${first.name}」は同じ物語順です。",
+                    "同時に起こる場合は並行グループを登録してください。")))
             }
         }
         previous = index
+    }
+    order_references(p,mut ordered,mut results,true)
+    check_text_order(p,mut results)
+    results
+}
+
+priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<Issue>,inspect:bool) {
+    let follows = Vec.filled<Vec<u64>>(p.entities.len(),[])
+    let indegree = Vec.filled<u64>(p.entities.len(),0u64)
+    let priority = Vec.filled<u64>(p.entities.len(),0u64)
+    for i in 0..ordered.len() {
+        let index = ordered[i]
+        priority[index] = i
+        let e = p.entities[index]
         for key in ["先行イベント","後続イベント"] {
             for name in studio.get(e.fields,key).split("、") {
                 if name.trim().is_empty() { continue }
                 let other = event_reference(p,name.trim())
                 if other >= p.entities.len() {
-                    results.push(timeline_issue(p,e,"Warning","「${e.name}」の$key「$name」が特定できません。",
-                        "イベントのIDまたは一意の名前を指定してください。"))
+                    if !inspect { continue }
+                    results.push(timeline_issue(p,e,key,"Warning",("「${e.name}」の$key「$name」が特定できません。",
+                        "イベントのIDまたは一意の名前を指定してください。")))
                     continue
                 }
-                let other_order = std.num.parse_u64(studio.get(p.entities[other].fields,"順序")) ?? std.u64.MAX
-                if other == index || (ordinal != std.u64.MAX && other_order != std.u64.MAX &&
-                    ((key == "先行イベント" && other_order > ordinal) || (key == "後続イベント" && other_order < ordinal))) {
-                    results.push(timeline_issue(p,e,"Error","「${e.name}」と「${p.entities[other].name}」の$keyと物語順が矛盾します。",
-                        "因果関係か物語順を見直してください。"))
+                let from = if key == "先行イベント" { other } else { index }
+                let to = if key == "先行イベント" { index } else { other }
+                if follows[from].contains(to) { continue }
+                follows[from].push(to)
+                indegree[to] += 1
+                if !inspect { continue }
+                let before = p.entities[from]
+                let after = p.entities[to]
+                let first = event_rank(before)
+                let second = event_rank(after)
+                if first != std.u64.MAX && first > second {
+                    results.push(timeline_issue(p,e,key,"Error",("${key}と物語順が矛盾します。「${before.name}」($first) → 「${after.name}」($second)",
+                        "因果関係か物語順を見直してください。")))
                 }
-                if other != index {
-                    let from = if key == "先行イベント" { other } else { index }
-                    let to = if key == "先行イベント" { index } else { other }
-                    if !follows[from].contains(to) { follows[from].push(to); indegree[to] += 1 }
+                let a = event_time(before)
+                let b = event_time(after)
+                if a.family != 0 && a.family == b.family && a.value > last_possible(b) {
+                    results.push(timeline_issue(p,e,key,"Error",("${key}と日時が矛盾します。「${before.name}」(${event_date(before)}) → 「${after.name}」(${event_date(after)})",
+                        "前後関係か日時を見直してください。")))
                 }
             }
         }
     }
-    let ready = Vec.new<u64>()
-    for index in ordered { if indegree[index] == 0 { ready.push(index) } }
-    let head = 0u64
-    while head < ready.len() {
-        let index = ready[head]
-        head += 1
+    // Among ready events keep the numeric, date and text tie-breakers.
+    let sorted = Vec.new<u64>()
+    let next = 0u64
+    while next < ordered.len() {
+        let index = ordered[next]
+        next += 1
+        if indegree[index] != 0 { continue }
+        indegree[index] = std.u64.MAX
+        sorted.push(index)
         for to in follows[index] {
             indegree[to] -= 1
-            if indegree[to] == 0 { ready.push(to) }
+            if indegree[to] == 0 { next = std.num.min(next,priority[to]) }
         }
     }
-    if head < ordered.len() {
-        for index in ordered {
-            if indegree[index] == 0 { continue }
-            let e = p.entities[index]
-            results.push(timeline_issue(p,e,"Error","先行・後続イベントの関係に循環があり整列できません。",
-                "前後関係を確認してください。関連イベント: ${e.name}"))
-            break
+    if inspect {
+        if sorted.len() == ordered.len() { return }
+        // Blocked events can be downstream of a cycle. Follow incoming
+        // edges back into it before citing a specific reference.
+        let prior = Vec.filled<u64>(p.entities.len(),0u64)
+        let node = 0u64
+        for from in ordered {
+            if indegree[from] == std.u64.MAX { continue }
+            for to in follows[from] { prior[to] = from; node = to }
+        }
+        for _ in 0..ordered.len() { node = prior[node] }
+        let from = prior[node]
+        let incoming = for name in studio.get(p.entities[node].fields,"先行イベント").split("、") {
+            if !name.trim().is_empty() && event_reference(p,name.trim()) == from { break true }
+        } else { false }
+        let key = if incoming { "先行イベント" } else { "後続イベント" }
+        let e = p.entities[if incoming { node } else { from }]
+        results.push(timeline_issue(p,e,key,"Error",("先行・後続イベントの関係に循環があり整列できません。",
+            "前後関係を確認してください。関連イベント: ${e.name}")))
+        return
+    }
+    // Leave unresolved events in their original slots when a cycle exists.
+    let at = 0u64
+    for i in 0..ordered.len() {
+        let index = ordered[i]
+        if indegree[index] == std.u64.MAX {
+            ordered[i] = sorted[at]
+            at += 1
         }
     }
+}
+
+priv fn check_text_order(p:studio.Project,mut results:Vec<Issue>) {
     let by_text = events(p,"Text","","")
     let farthest = Vec.filled<u64>(3,0u64)
     let earlier_chapter = Vec.filled<u64>(3,p.chapters.len())
@@ -379,7 +487,7 @@ pub fn timeline_issues(p:studio.Project) -> Vec<Issue> {
         let e = p.entities[index]
         let (chapter,offset) = text_position(p,e)
         if chapter >= p.chapters.len() { continue }
-        let ordinal = std.num.parse_u64(studio.get(e.fields,"順序")) ?? std.u64.MAX
+        let ordinal = event_rank(e)
         let timestamp = event_time(e)
         if ordinal == std.u64.MAX && timestamp.family == 0 { continue }
         let basis = if ordinal != std.u64.MAX { 0u64 } else { timestamp.family }
@@ -387,9 +495,11 @@ pub fn timeline_issues(p:studio.Project) -> Vec<Issue> {
         let scene = studio.get(e.fields,"場面の種類")
         let later_in_text = earlier_chapter[basis] < chapter ||
             (earlier_chapter[basis] == chapter && earlier_offset[basis] < offset && offset != std.u64.MAX)
-        if later_in_text && rank < farthest[basis] && scene != "回想" && scene != "未来" && scene != "並行" {
-            results.push(timeline_issue(p,e,"Info","「${e.name}」は本文登場順より前の時点で発生します。",
-                "回想・未来・並行場面であれば、場面の種類を指定してください。"))
+        let latest = if ordinal != std.u64.MAX { ordinal } else { last_possible(timestamp) }
+        if later_in_text && latest < farthest[basis] && scene != "回想" && scene != "未来" && scene != "並行" {
+            let key = if ordinal != std.u64.MAX { "順序" } else { time_key(e,timestamp,farthest[basis]) }
+            results.push(timeline_issue(p,e,key,"Info",("「${e.name}」は本文登場順より前の時点で発生します。",
+                "回想・未来・並行場面であれば、場面の種類を指定してください。")))
         }
         if earlier_chapter[basis] >= p.chapters.len() || rank >= farthest[basis] {
             farthest[basis] = rank
@@ -397,7 +507,6 @@ pub fn timeline_issues(p:studio.Project) -> Vec<Issue> {
             earlier_offset[basis] = offset
         }
     }
-    results
 }
 
 pub fn issues(p:studio.Project) -> Vec<Issue> {
