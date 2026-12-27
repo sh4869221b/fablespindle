@@ -130,7 +130,7 @@ fn stored_value(p:studio.Project,f:studio.Fact) -> (str,str) {
         if f.category == "Summary" {return ("Summary",studio.get(c.summary,f.key))}
     }
     if !stable_key(f.key) { return ("","") }
-    let kind = studio.analysis.entity_kind(f.category)
+    let kind = studio.analysis.entity_kind(f.category,f.key)
     if kind.is_empty() {return ("","")}
     let index = studio.chronology.entity_index(p,f.entity_id)
     if index >= p.entities.len() {

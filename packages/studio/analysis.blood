@@ -200,9 +200,17 @@ pub fn validate(mode:str,raw:str,source:str,base:u64,chapter_id:str,run_id:str,m
         if !evidence.trim().is_empty() {
             let position = source.find(evidence) ?? source.len()
             if position < source.len() {
-                start = base+position
-                end = start+evidence.len()
                 if keep_evidence { verified = evidence.clone() }
+                let next = position+1
+                while next < source.len() && !source.is_char_boundary(next) { next += 1 }
+                if source[next..].contains(evidence) {
+                    // A quote without a unique location cannot identify the subject.
+                    certainty = "Unknown"
+                    level = 0
+                } else {
+                    start = base+position
+                    end = start+evidence.len()
+                }
             } else {
                 // A fabricated quotation cannot prove an assertion. Retain the
                 // proposed value for review, but remove its claimed certainty.

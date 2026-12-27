@@ -8,11 +8,13 @@ pub struct Difference {
     pub previous:str = ""
 }
 
-pub fn entity_kind(category:str) -> str {
+pub fn entity_kind(category:str,key:str="") -> str {
     match category {
         "Character" | "Relationship" => "Character", "Location" => "Location",
         "Organization" => "Organization", "Item" => "Item", "Rule" => "Rule",
-        "Event" => "Event", "World" => "Concept",
+        "Event" => "Event", "World" => match key {
+            "技術" => "Technology", "種族" => "Species", "用語" => "Terminology", _ => "Concept"
+        },
         _ => ""
     }
 }
@@ -85,7 +87,7 @@ pub fn related_entities(p:studio.Project,f:studio.Fact,threshold:u32) -> Vec<u64
 }
 
 priv fn related_with_name(p:studio.Project,f:studio.Fact,name:str) -> Vec<u64> {
-    let kind = entity_kind(f.category)
+    let kind = entity_kind(f.category,f.key)
     let candidates = entities_named(p,kind,name)
     if normalized(name) != normalized(f.name) {
         for i in entities_named(p,kind,f.name) { if !candidates.contains(i) { candidates.push(i) } }
@@ -109,13 +111,19 @@ pub fn target_category(f:studio.Fact) -> str {
     if f.key == "未回収伏線" { "State" } else { "Summary" }
 }
 
+pub fn idea_destination(key:str) -> str {
+    match key { "主題" => "テーマ", "副次テーマ" | "キーワード" => key.clone(), _ => "" }
+}
+
 priv fn metadata_value(p:studio.Project,key:str) -> str {
     if key == "タイトル" { return p.title.clone() }
-    if key == "主題" {
-        let theme = studio.get(p.idea,"テーマ")
-        if !theme.is_empty() { return theme }
-    }
-    studio.get(p.meta,key)
+    let meta = studio.get(p.meta,key)
+    let target = idea_destination(key)
+    if target.is_empty() { return meta }
+    let idea = studio.get(p.idea,target)
+    if meta.is_empty() { return idea }
+    if idea.is_empty() || meta == idea { return meta }
+    "作品情報「$meta」 / 企画「$idea」"
 }
 
 priv fn current_value(p:studio.Project,f:studio.Fact) -> str {
