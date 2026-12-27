@@ -7,6 +7,7 @@ pub struct MapState {
     pub renderer: app.mapgfx.Renderer = app.mapgfx.empty()
     pub camera: app.mapgfx.Camera = app.mapgfx.Camera {}
     pub positioned: bool = false
+    pub center_selected: bool = false
     pub selected: Vec<str> = []
     pub clipboard: studio.MindMap = studio.MindMap {}
     pub undo: Vec<studio.MindMap> = []
@@ -34,15 +35,26 @@ priv fn map_canvas(f:app.ui.Frame) -> app.ui.Rect {
 }
 
 pub fn map_camera(s:AppState,r:app.ui.Rect) -> app.mapgfx.Camera {
-    if s.map.positioned { return s.map.camera }
+    if s.map.positioned || r.w <= 0.0 || r.h <= 24.0 { return s.map.camera }
     app.mapgfx.fit(s.project.map,r.w,std.num.max(1.0,r.h-24.0))
 }
 
 priv fn position_camera(mut s:AppState,r:app.ui.Rect) {
-    if !s.map.positioned {
+    if !s.map.positioned && r.w > 0.0 && r.h > 24.0 {
         s.map.camera = map_camera(s,r)
         s.map.positioned = true
     }
+}
+
+priv fn center_map_selection(mut s:AppState,r:app.ui.Rect) {
+    if r.w <= 0.0 || r.h <= 24.0 { return }
+    s.map.center_selected = false
+    let index = map_selected(s)
+    if index >= s.project.map.nodes.len() { return }
+    position_camera(mut s,r)
+    let node = s.project.map.nodes[index]
+    s.map.camera.x = r.w/2.0-(node.x.to_f64()+app.mapgfx.NODE_WIDTH/2.0)*s.map.camera.zoom
+    s.map.camera.y = (r.h-24.0)/2.0-(node.y.to_f64()+app.mapgfx.NODE_HEIGHT/2.0)*s.map.camera.zoom
 }
 
 pub fn map_selection_rect(s:AppState,r:app.ui.Rect) -> Option<app.ui.Rect> {
@@ -137,6 +149,7 @@ pub fn map_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     } else {
         paragraph(mut f,.Right,mut side,"クリックで選択、Shift+クリックで追加選択。ノードをドラッグして移動、空白をドラッグして範囲選択します。中央ボタンまたはCtrl+空白ドラッグでパンできます。")
     }
+    paragraph(mut f,.Right,mut side,"Page Up / Down でノードを選択、矢印で移動、F2 で改題、F で全体表示")
     row(mut f,.Right,mut side,36.0,card_item(.Primary,"アイデアから生成","","map-suggest",std.u64.MAX))
     heading(mut f,.Right,mut side,"マップ書き出し")
     let formats = ["JSON","Markdown","SVG","PNG"]
@@ -146,13 +159,14 @@ pub fn map_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
 pub fn map_overlay(mut f:app.ui.Frame,s:AppState,mut y:f64) -> bool {
     if s.nav.dialog == "map-context" {
         map_button(mut f,false,mut y,"ノードを追加","map-add",0)
-        if !s.map.selected.is_empty() {
-            let selected = map_selected(s)
+        if !s.map.selected.is_empty() && s.nav.index < s.project.map.nodes.len() {
+            let selected = s.nav.index
+            paragraph(mut f,.Overlay,mut y,"対象 · ${s.project.map.nodes[selected].title}　　選択中 ${s.map.selected.len()} 件")
             map_button(mut f,false,mut y,"タイトルを編集","map-title",selected)
-            map_button(mut f,false,mut y,"コピー","map-copy",0)
-            map_button(mut f,false,mut y,"複製","map-duplicate",0)
-            map_button(mut f,false,mut y,"リンクを追加","map-link",0)
-            map_button(mut f,false,mut y,"折り畳む / 展開","map-fold",0)
+            map_button(mut f,false,mut y,"折り畳む / 展開","map-fold",selected)
+            map_button(mut f,false,mut y,"選択ノードをコピー","map-copy",0)
+            map_button(mut f,false,mut y,"選択ノードを複製","map-duplicate",0)
+            if s.map.selected.len() == 2 { map_button(mut f,false,mut y,"リンクを追加","map-link",0) }
             map_button(mut f,false,mut y,"選択ノードの削除…","map-delete",0)
         }
         if !s.map.clipboard.nodes.is_empty() { map_button(mut f,false,mut y,"ペースト","map-paste",0) }
@@ -228,16 +242,39 @@ priv fn paste_map(mut s:AppState,clip:studio.MindMap,use_cursor:bool) needs { st
     for _ in clip.nodes { ids.push(store.new_id()?) }
     let dx = 30i64
     let dy = 32i64
+    let bounds = app.mapgfx.bounds(clip)
     if use_cursor {
         let p = map_position(s)
-        let bounds = app.mapgfx.bounds(clip)
         dx = (p.x-bounds.x).to_i64()
         dy = (p.y-bounds.y).to_i64()
+    }
+    // Translate the whole group so its internal positions and links survive.
+    for _ in 0..s.project.map.nodes.len() {
+        let area = app.ui.rect(bounds.x+dx.to_f64(),bounds.y+dy.to_f64(),bounds.w,bounds.h)
+        let next = dy
+        for node in s.project.map.nodes {
+            let rect = app.mapgfx.node_rect(node,app.mapgfx.Camera {})
+            if app.mapgfx.intersects(area,rect) {
+                next = std.num.max(next,(rect.y+rect.h+16.0-bounds.y).to_i64())
+            }
+        }
+        if next == dy { break }
+        dy = next
     }
     let before = s.project.map.clone()
     if studio.map_paste(mut s.project.map,clip,ids,dx,dy) {
         map_save_undo(mut s,move before)
         s.map.selected = move ids
+        let r = map_canvas(s.frame)
+        if s.map.positioned && r.w > 0.0 && r.h > 24.0 {
+            let c = s.map.camera
+            let center = app.layout.Point {x:(bounds.x+dx.to_f64()+bounds.w/2.0)*c.zoom+c.x,
+                y:(bounds.y+dy.to_f64()+bounds.h/2.0)*c.zoom+c.y}
+            if !app.ui.contains(app.ui.rect(0.0,0.0,r.w,r.h-24.0),center) {
+                s.map.camera.x += r.w/2.0-center.x
+                s.map.camera.y += (r.h-24.0)/2.0-center.y
+            }
+        }
     }
     s.map.insertion = .None
 }
@@ -340,7 +377,7 @@ pub fn map_action(mut b:Book,cmd:Action) -> bool needs { std.sys.Clock,std.sys.R
     let nodes = b.work.project.map.nodes.len()
     let edges = b.work.project.map.edges.len()
     if id == "map-context" {
-        dialog(mut b,"map-context","マインドマップ","",0)
+        dialog(mut b,"map-context","マインドマップ","",cmd.index)
         return true
     }
     if id == "map-canvas" { return true }
@@ -387,16 +424,13 @@ pub fn map_action(mut b:Book,cmd:Action) -> bool needs { std.sys.Clock,std.sys.R
     }
     if id == "map-follow" {
         if cmd.index < nodes {
-            let n = b.work.project.map.nodes[cmd.index]
-            let next = n.id.clone()
-            let x = n.x
-            let y = n.y
+            let next = b.work.project.map.nodes[cmd.index].id.clone()
             if reveal_node(mut b.work,next) { modified(mut b.work) }
             select_map(mut b.work,next,false)
+            b.work.frame.narrow_right = false
+            b.work.map.center_selected = true
             let r = map_canvas(b.work.frame)
-            position_camera(mut b.work,r)
-            b.work.map.camera.x = r.w/2.0-(x.to_f64()+app.mapgfx.NODE_WIDTH/2.0)*b.work.map.camera.zoom
-            b.work.map.camera.y = r.h/2.0-(y.to_f64()+app.mapgfx.NODE_HEIGHT/2.0)*b.work.map.camera.zoom
+            center_map_selection(mut b.work,r)
         }
         return true
     }
@@ -422,7 +456,11 @@ pub fn map_action(mut b:Book,cmd:Action) -> bool needs { std.sys.Clock,std.sys.R
     }
     if id == "map-link" {
         if b.work.map.selected.len() != 2 { fail store.Error { message:"リンクする2ノードを選択してください" } }
-        input(mut b,"最初の選択ノードから2番目への関係","map-link",0,"関連")
+        let first = studio.map_index(b.work.project.map,b.work.map.selected[0])
+        let last = studio.map_index(b.work.project.map,b.work.map.selected[1])
+        if first >= nodes || last >= nodes { fail store.Error { message:"リンクの対象が見つかりません" } }
+        let label = "関係 · ${b.work.project.map.nodes[first].title} → ${b.work.project.map.nodes[last].title}"
+        input(mut b,label,"map-link",0,"関連")
         return true
     }
     if id == "map-plot" {
@@ -457,9 +495,10 @@ pub fn map_action(mut b:Book,cmd:Action) -> bool needs { std.sys.Clock,std.sys.R
         paste_map(mut b.work,clip,id == "map-paste")?
         if b.work.nav.dialog == "map-context" { dismiss(mut b) }
     } else if id == "map-fold" {
-        if selected >= nodes { return true }
+        let target = if b.work.nav.dialog == "map-context" { b.work.nav.index } else { selected }
+        if target >= nodes { return true }
         map_checkpoint(mut b.work)
-        b.work.project.map.nodes[selected].collapsed = !b.work.project.map.nodes[selected].collapsed
+        b.work.project.map.nodes[target].collapsed = !b.work.project.map.nodes[target].collapsed
         restore_map_selection(mut b.work)
         if b.work.nav.dialog == "map-context" { dismiss(mut b) }
     } else if id == "map-bible" {

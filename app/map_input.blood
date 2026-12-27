@@ -12,6 +12,18 @@ priv fn finish_drag(mut s:AppState) {
     s.map.gesture = .Idle
     s.map.before_drag = .None
     s.map.changed = false
+    s.map.gesture_selection.clear()
+}
+
+// A modal or a page change can consume the button release. Discard only
+// the pending move, leaving the undo history of completed gestures intact.
+priv fn interrupt_map_gesture(mut s:AppState) {
+    if s.map.gesture == .Idle { return }
+    if s.map.gesture == .Moving && s.map.changed {
+        if s.map.before_drag is .Some(before) { s.project.map = before.clone() }
+    }
+    s.map.changed = false
+    finish_drag(mut s)
 }
 
 priv fn map_pointer(mut b:Book,point:app.layout.Point,opcode:u32,button:u32,pressed:bool,delta:f64,ctrl:bool,shift:bool) -> bool {
@@ -81,7 +93,7 @@ priv fn map_pointer(mut b:Book,point:app.layout.Point,opcode:u32,button:u32,pres
         if !node.is_empty() && !b.work.map.selected.contains(node) { select_map(mut b.work,node,false) }
         if node.is_empty() { b.work.map.selected.clear() }
         b.work.map.insertion = .Some(point)
-        queue(mut b.work,"map-context",0)
+        queue(mut b.work,"map-context",hit)
         return true
     }
     if button != 272 && button != 274 { return false }
@@ -108,6 +120,7 @@ priv fn map_pointer(mut b:Book,point:app.layout.Point,opcode:u32,button:u32,pres
 priv fn map_key(mut b:Book,key:u32,ctrl:bool,shift:bool) -> bool {
     if b.work.nav.page != .Map || !b.work.nav.dialog.is_empty() || b.work.opening || b.work.quitting { return false }
     if ctrl {
+        if shift && (key == 97 || key == 102) { return false }
         let action = match key {
             97 => "map-select-all", 99 => "map-copy", 118 => "map-paste", 100 => "map-duplicate",
             122 => if shift { "map-redo" } else { "map-undo" }, 121 => "map-redo",
@@ -118,9 +131,30 @@ priv fn map_key(mut b:Book,key:u32,ctrl:bool,shift:bool) -> bool {
             queue(mut b.work,action,0)
             return true
         }
+        return false
     }
     let f = b.work.frame
     if f.focus < f.items.len() && f.items[f.focus].role != .MapCanvas { return false }
+    if key == 65365 || key == 65366 {
+        let count = b.work.project.map.nodes.len()
+        let visible = studio.map_visible(b.work.project.map)
+        let current = map_selected(b.work)
+        let forward = key == 65366
+        let i = if current < count { current } else if forward && count > 0 { count-1 } else { 0u64 }
+        for _ in 0..count {
+            i = if forward { (i+1)%count } else { (i+count-1)%count }
+            if visible[i] {
+                queue(mut b.work,"map-follow",i)
+                break
+            }
+        }
+        return true
+    }
+    if key == 65471 {
+        let i = map_selected(b.work)
+        if i < b.work.project.map.nodes.len() { queue(mut b.work,"map-title",i) }
+        return true
+    }
     if key == 65307 {
         finish_drag(mut b.work)
         b.work.map.selected.clear()

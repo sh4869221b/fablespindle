@@ -140,6 +140,7 @@ pub fn queue(mut s: AppState, id: str, index: u64) {
 }
 
 pub fn go(mut b: Book, page: Page) {
+    interrupt_map_gesture(mut b.work)
     app.editor.cancel(mut b.doc)
     app.editor.cancel(mut b.field)
     b.focus_changed = true
@@ -162,6 +163,7 @@ pub fn dismiss(mut b: Book) {
 }
 
 pub fn dialog(mut b: Book, kind: str, title: str, key: str, index: u64) {
+    interrupt_map_gesture(mut b.work)
     app.editor.cancel(mut b.doc)
     b.focus_changed = true
     b.mode = .Body

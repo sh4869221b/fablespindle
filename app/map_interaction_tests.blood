@@ -1,0 +1,164 @@
+namespace app
+
+priv fn map_window(width:u32) -> app.wire.Window {
+    app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+        input:0,data:0,manager:0,viewport:0,fractional:0,width,height:800}
+}
+
+priv fn map_book() -> Book {
+    let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+    b.work.enabled = true
+    b.work.project = studio.Project {id:"p",title:"港",map:studio.MindMap {nodes:[
+        studio.MapNode {id:"a",title:"出発"},studio.MapNode {id:"b",title:"到着",x:300}]}}
+    go(mut b,.Map)
+    arrange(mut b,map_window(1280))
+    b.work.map.positioned = true
+    b
+}
+
+test "map drag interrupted by a command or page change cannot follow a released pointer" {
+    provide {std.sys.Host} {
+        let b = map_book()
+        let l = app.layout.Layout {}
+        let r = map_canvas(b.work.frame)
+        let a = app.layout.Point {x:r.x+30.0,y:r.y+30.0}
+        let moved = app.layout.Point {x:a.x+90.0,y:a.y+10.0}
+        for button in [272u32,274u32] {
+            assert map_pointer(mut b,a,3,button,true,0.0,false,false)
+            assert map_pointer(mut b,moved,2,0,false,0.0,false,false)
+            assert desktop_key(mut b,mut l,107,0,true,false)
+            assert b.work.action.id == "commands"
+            dialog(mut b,"commands","コマンド","",0)
+            let _ = map_pointer(mut b,moved,3,button,false,0.0,false,false)
+            assert desktop_key(mut b,mut l,65307,0,false,false)
+            let pan = b.work.map.camera.x
+            let _ = map_pointer(mut b,a,2,0,false,0.0,false,false)
+            assert b.work.map.gesture == .Idle && b.work.map.camera.x == pan
+            assert b.work.project.map.nodes[0].x == 0 && b.work.map.undo.is_empty()
+        }
+        b.work.map.camera = app.mapgfx.Camera {}
+        assert map_pointer(mut b,a,3,272,true,0.0,false,false)
+        assert map_pointer(mut b,moved,2,0,false,0.0,false,false)
+        assert map_pointer(mut b,moved,3,272,false,0.0,false,false)
+        assert map_action(mut b,Action {id:"map-drag-done"})?
+        let tmp = std.test.TempDir.with_prefix("spindle-map-drag")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        b.work.project.id = store.new_id()?
+        store.save(db,b.work.project)?
+        assert store.load(db,b.work.project.id)?.map.nodes[0].x == 90
+        assert map_action(mut b,Action {id:"map-undo"})?
+        assert b.work.project.map.nodes[0].x == 0 && b.work.map.undo.is_empty()
+        let blank = app.layout.Point {x:a.x,y:a.y+120.0}
+        assert map_pointer(mut b,blank,3,272,true,0.0,false,false)
+        assert b.work.map.gesture == .Selecting
+        go(mut b,.Project)
+        assert b.work.map.gesture == .Idle
+    }
+}
+
+test "map repeated paste keeps every card individually reachable and moves groups together" {
+    provide {std.sys.Host} {
+        let b = map_book()
+        b.work.map.selected = ["a"]
+        assert map_action(mut b,Action {id:"map-copy"})?
+        let r = map_canvas(b.work.frame)
+        for _ in 0..2 {
+            b.work.map.insertion = .Some(app.layout.Point {x:r.x,y:r.y})
+            dialog(mut b,"map-context","マップ","",0)
+            assert map_action(mut b,Action {id:"map-paste"})?
+        }
+        assert b.work.project.map.nodes.len() == 4
+        assert map_action(mut b,Action {id:"map-fit"})?
+        for i in 0..4 {
+            let rect = app.mapgfx.node_rect(b.work.project.map.nodes[i],b.work.map.camera)
+            let p = app.layout.Point {x:rect.x+rect.w/2.0,y:rect.y+rect.h/2.0}
+            assert app.mapgfx.hit(b.work.project.map,b.work.map.camera,r.w,r.h-24.0,p) == i
+        }
+        b.work.project.map.edges.push(studio.MapEdge {from_id:"a",to_id:"b",relation:"移動"})
+        b.work.map.selected = ["a","b"]
+        assert map_action(mut b,Action {id:"map-copy"})?
+        assert map_action(mut b,Action {id:"map-paste"})?
+        assert map_action(mut b,Action {id:"map-undo"})?
+        assert b.work.project.map.nodes.len() == 4 && b.work.project.map.edges.len() == 1
+        assert map_action(mut b,Action {id:"map-redo"})?
+        let map = b.work.project.map
+        assert map.nodes[5].x-map.nodes[4].x == 300 && map.nodes[5].y == map.nodes[4].y
+        assert map.edges[1].from_id == map.nodes[4].id && map.edges[1].to_id == map.nodes[5].id
+    }
+}
+
+test "map keyboard chooses a visible node and leaves global shortcuts available" {
+    provide {std.sys.Host} {
+        let b = map_book()
+        let l = app.layout.Layout {}
+        let f = b.work.frame
+        for i in 0..f.items.len() {
+            if f.items[i].role == .MapCanvas { app.ui.focus(mut b.work.frame,i); break }
+        }
+        for key in [65366u32,65366u32,65363u32,65471u32] {
+            assert desktop_key(mut b,mut l,key,0,false,false)
+            let cmd = std.mem.replace(mut b.work.action,Action {})
+            assert map_action(mut b,cmd)?
+        }
+        assert b.field.body == "到着" && b.work.project.map.nodes[0].x == 0 && b.work.project.map.nodes[1].x == 312
+        b.field = app.editor.new("寄港")
+        assert map_action(mut b,Action {id:"apply"})?
+        assert b.work.project.map.nodes[0].title == "出発" && b.work.project.map.nodes[1].title == "寄港"
+        assert desktop_key(mut b,mut l,102,0,true,true) && b.work.action.id == "global_search"
+        assert desktop_key(mut b,mut l,102,0,false,false) && b.work.action.id == "map-fit"
+        assert desktop_key(mut b,mut l,97,0,true,true) && b.work.action.id == "analyze-full"
+    }
+}
+
+test "map follow waits for the visible canvas before centering a folded destination" {
+    provide {std.sys.Host} {
+        let w = map_window(800)
+        for positioned in [false,true] {
+            let b = map_book()
+            b.work.project.map.edges.push(studio.MapEdge {from_id:"a",to_id:"b"})
+            b.work.project.map.nodes[0].collapsed = true
+            b.work.map.selected = ["a"]
+            b.work.map.positioned = positioned
+            b.work.map.camera = app.mapgfx.Camera {x:80.0,y:15.0,zoom:1.25}
+            b.work.frame.narrow_right = true
+            arrange(mut b,w)
+            assert map_canvas(b.work.frame).w == 0.0
+            assert map_action(mut b,Action {id:"map-follow",index:1})?
+            assert !b.work.frame.narrow_right && !b.work.project.map.nodes[0].collapsed
+            arrange(mut b,w)
+            let r = map_canvas(b.work.frame)
+            let camera = b.work.map.camera
+            let center = app.layout.Point {x:r.w/2.0,y:(r.h-24.0)/2.0}
+            assert camera.zoom > 0.9 && (!positioned || camera.zoom == 1.25)
+            assert app.mapgfx.hit(b.work.project.map,camera,r.w,r.h-24.0,center) == 1
+        }
+    }
+}
+
+test "map context actions keep the clicked node separate from the ordered selection" {
+    provide {std.sys.Host} {
+        let b = map_book()
+        b.work.map.selected = ["a","b"]
+        let r = map_canvas(b.work.frame)
+        let a = app.layout.Point {x:r.x+30.0,y:r.y+30.0}
+        for command in ["map-title","map-fold","map-copy","map-link","map-delete"] {
+            assert map_pointer(mut b,a,3,273,true,0.0,false,false)
+            let open = std.mem.replace(mut b.work.action,Action {})
+            assert map_action(mut b,open)?
+            arrange(mut b,map_window(1280))
+            let index = for item in b.work.frame.items {
+                if item.area == .Overlay && item.action == command { break item.index }
+            } else { std.u64.MAX }
+            assert index != std.u64.MAX
+            assert map_action(mut b,Action {id:command.clone(),index})?
+            if command == "map-title" { assert b.field.body == "出発" }
+            if command == "map-fold" { assert b.work.project.map.nodes[0].collapsed && !b.work.project.map.nodes[1].collapsed }
+            if command == "map-copy" { assert b.work.map.clipboard.nodes.len() == 2 }
+            if command == "map-link" { assert b.work.nav.title.contains("出発 → 到着") }
+            if command == "map-delete" { assert b.work.confirm_text.contains("出発") && b.work.confirm_text.contains("到着") }
+            dismiss(mut b)
+            arrange(mut b,map_window(1280))
+        }
+    }
+}
