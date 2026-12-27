@@ -33,25 +33,7 @@ priv fn writing_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,infere
     }
     let context = AppState { project:p.clone(),settings:s.settings.clone(),loaded_path:s.loaded_path.clone(),
         nav:NavigationState {chapter:n},model:app.model.Manager {loaded:s.model.loaded.clone()} }
-    // Draft facts are only a working context for this same run. Accepted
-    // project fields are not edited as a side effect of background generation.
-    for f in p.facts {
-        if f.run_id != j.id || f.decision != "未確認" { continue }
-        let i = outline_find(p,f.chapter_id)
-        if i >= p.chapters.len() || i > n { continue }
-        if f.category == "Summary" { studio.set(mut context.project.chapters[i].summary,f.key,f.value) }
-        else if f.category == "State" { studio.set(mut context.project.chapters[i].state,f.key,f.value) }
-    }
-    let (run,opts) = prepare_run(context,stage_kind(j.stage),writing_operation(j),j)?
-    if j.cursor > 0 || j.stage == "物語状態" {
-        for id in j.chapters {
-            if !run.record.context.contains("ID=$id]") { continue }
-            for kind in ["章要約"," Story State"] {
-                run.record.context = run.record.context.replace("[確定$kind / ID=$id]","[下書き$kind / ID=$id]")
-            }
-        }
-    }
-    (move run,move opts)
+    prepare_run(context,stage_kind(j.stage),writing_operation(j),j)?
 }
 
 priv fn final_stage(j:studio.Job) -> str {
@@ -244,8 +226,8 @@ priv fn launch_production(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool
     if series {
         let selected = studio.profiles.assigned(b.work.settings,"執筆")
         if !selected.is_empty() { j.model = selected }
-    }
-    if j.model.is_empty() { j.model = b.work.settings.default_model.clone() }
+        if j.model.is_empty() { j.model = b.work.settings.default_model.clone() }
+    } else { j.model = job_model(b.work,j) }
     if b.work.model.loaded.is_none() && j.model.is_empty() { fail store.Error { message:"先にモデルを選んでください" } }
     if !b.work.nav.dialog.is_empty() { dismiss(mut b) }
     if b.work.dirty { save(mut b.work,disk) }

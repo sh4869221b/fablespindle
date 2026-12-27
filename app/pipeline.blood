@@ -113,7 +113,12 @@ priv fn advance_work(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:studio.
         analysis_result(mut p,mut j,run,prefs)?
         if j.status == "Completed" && j.kind == "Batch" {
             j.status = "Pending"
-            j.stage = if studio.batch.metadata_needed(j.options) { "作品情報" } else { final_stage(j) }
+            if j.target == "Reconstruct Project" && studio.batch.enabled(j.options,"基本レビュー") {
+                j.stage = "本文解析"
+                j.target = "Review Novel"
+                j.cursor = 0
+                j.chapter_id = j.chapters[0].clone()
+            } else { j.stage = if studio.batch.metadata_needed(j.options) { "作品情報" } else { final_stage(j) } }
         }
     } else { write_result(mut p,mut j,run,"")? }
     if j.stage == "一括出力" { p.status = "Review" }

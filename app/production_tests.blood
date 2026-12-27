@@ -1,5 +1,87 @@
 namespace app
 
+test "series prompts use manuscript positions for gaps, restarts and added chapters" {
+    provide {std.sys.Host} {
+        let s = AppState {}
+        s.project = studio.Project {id:"p",title:"港",chapters:[
+            studio.Chapter {id:"a",title:"朝",body:"最初の朝。"},
+            studio.Chapter {id:"b",title:"昼"},
+            studio.Chapter {id:"c",title:"夜",body:"最後の夜。"}]}
+        s.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:8192,quantization:""})
+        s.nav.chapter = 1
+        for full in [true,false] {
+            let j = series_job(s,full)?
+            assert j.total == 1 && j.cursor == 0 && j.chapter_id == "b"
+            let (run,_) = writing_request(s,s.project,j)?
+            assert run.record.prompt.contains("全3章のうち第2章。今回の焦点は転換点")
+            assert !run.record.prompt.contains("解決して完結") && run.record.prompt.contains("前章「朝」")
+            run.record.output = "真昼に船が着いた。"
+            let work = s.project.clone()
+            write_result(mut work,mut j,run,"")?
+            assert work.chapters[0].body == "最初の朝。" && work.chapters[2].body == "最後の夜。"
+            assert work.chapters[1].body == run.record.output && j.stage == "章要約"
+        }
+        studio.set(mut s.project.meta,"目標章数","4")
+        let plan = series_job(s,true)?
+        let (outline,_) = writing_request(s,s.project,plan)?
+        assert plan.total == 2 && outline.record.prompt.contains("全4章のうち第4章")
+        assert outline.record.prompt.contains("前章「夜」") && outline.record.prompt.contains("解決して完結")
+        s.project.chapters.push(studio.Chapter {id:"d",title:"帰港"})
+        plan.chapters.push("d")
+        plan.stage = "本文"
+        next_chapter(mut plan)
+        let restored = std.json.decode<studio.Job>(std.json.encode(plan))?
+        let (last,_) = writing_request(s,s.project,restored)?
+        assert restored.cursor == 1 && restored.total == 2 && last.record.prompt.contains("全4章のうち第4章")
+        assert last.record.prompt.contains("解決して完結")
+    }
+}
+
+test "serial and batch prompts distinguish draft summaries from accepted summaries" {
+    provide {std.sys.Host} {
+        let s = AppState {}
+        s.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:8192,quantization:""})
+        for kind in ["Series","Batch"] {
+            let p = studio.Project {id:"p",title:"旅",chapters:[
+                studio.Chapter {id:"a",title:"朝",body:"白い帆が見えた。"},
+                studio.Chapter {id:"b",title:"夜"}]}
+            let j = studio.Job {id:"run",kind:kind.clone(),operation:"全編生成",project_id:"p",stage:"物語状態",
+                chapter_id:"a",chapters:["a","b"],total:2}
+            let fact = studio.Fact {category:"Summary",key:"要約",name:"章",run_id:"run",chapter_id:"a",
+                value:"帆船が来た。",model:"fake",created:1}
+            p.facts.push(fact.clone())
+            fact.run_id = "elsewhere"
+            fact.value = "別の候補"
+            p.facts.push(fact)
+            let (first,_) = writing_request(s,p,j)?
+            assert first.record.prompt.contains("下書き章要約（未承認）  帆船が来た。")
+            assert !first.record.prompt.contains("承認済みの章要約") && !first.record.prompt.contains("別の候補")
+            studio.set(mut p.chapters[0].summary,"要約","港は静かだ。")
+            let (second,_) = writing_request(s,p,j)?
+            assert second.record.prompt.contains("承認済みの章要約  港は静かだ。")
+            assert second.record.prompt.contains("下書き章要約（未承認）  帆船が来た。")
+            next_chapter(mut j)
+            let (following,_) = writing_request(s,p,j)?
+            assert following.record.context.contains("[確定章要約 / ID=a]") && following.record.context.contains("港は静かだ。")
+            assert following.record.context.contains("[下書き章要約 / ID=a]") && following.record.context.contains("帆船が来た。")
+            assert !following.record.context.contains("別の候補")
+            p.chapters = [p.chapters[0].clone(),studio.Chapter {id:"gap",title:"昼",body:"既存の本文。"},p.chapters[1].clone()]
+            p.facts.push(studio.Fact {category:"State",key:"現在地",name:"章",run_id:"run",chapter_id:"a",
+                value:"白い桟橋",model:"fake",created:1})
+            let (skipped,_) = writing_request(s,p,j)?
+            assert skipped.record.context.contains("[下書き Story State / ID=a]") && skipped.record.context.contains("白い桟橋")
+            assert skipped.record.context.contains("[下書き章要約 / ID=a]") && !skipped.record.context.contains("別の候補")
+            p.facts.push(studio.Fact {category:"Summary",key:"要約",name:"章",run_id:"run",chapter_id:"gap",
+                value:"潮が引いた。",model:"fake",created:2})
+            let (nearer,_) = writing_request(s,p,j)?
+            assert nearer.record.context.contains("白い桟橋") && nearer.record.context.contains("潮が引いた。")
+            assert !nearer.record.context.contains("帆船が来た。")
+        }
+    }
+}
+
 // Pump one scheduled step at a time while retaining the real disk worker.
 // The test controls only the model response and when cancellation arrives.
 priv fn pump(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus)

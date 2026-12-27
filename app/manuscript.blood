@@ -17,12 +17,55 @@ priv fn chapter_label(status: str) -> str {
     }
 }
 
-priv fn chapter_progress(s:AppState,c:studio.Chapter) -> str {
-    if s.generation.current is .Some(run) && run.kind.is_none() && run.record.chapter_id == c.id {
-        if s.model.status == .Stopping { return "停止中" }
-        return chapter_label(if s.model.stats.generated_tokens == 0 { "Queued" } else { "Generating" })
+priv fn chapter_job_status(s:AppState,j:studio.Job,c:studio.Chapter) -> Option<str> {
+    if j.project_id != s.project.id { return .None }
+    let current = j.chapter_id == c.id
+    if j.kind == "Series" || j.kind == "Batch" {
+        if !j.chapters.contains(c.id) { return .None }
+        let writing = j.stage == "本文" || j.stage == "章要約" || j.stage == "物語状態"
+        if !current || !writing {
+            let upcoming = false
+            if j.stage == "章構成" || writing {
+                for i in j.cursor..j.chapters.len() {
+                    if j.chapters[i] == c.id { upcoming = true; break }
+                }
+            }
+            if upcoming && c.body.is_empty() && c.status != "Completed" {
+                if j.status == "Pending" || j.status == "Running" { return .Some("待機中") }
+                if j.status == "Paused" { return .Some("一時停止") }
+            }
+            return .Some("")
+        }
+    } else if !current || j.stage != "本文" || (j.kind != "Generate" && j.kind != "Variant" && j.kind != "Rewrite") {
+        return .None
     }
-    chapter_label(c.status)
+    if s.model.status == .Stopping && j.id == s.running { return .Some("停止中") }
+    .Some(match j.status {
+        "Pending" => "待機中", "Running" => "生成中", "Paused" => "一時停止",
+        "Failed" => "失敗", "Cancelled" => "停止済み", _ => ""
+    })
+}
+
+priv fn chapter_progress(s:AppState,c:studio.Chapter) -> str {
+    let selected = s.jobs.len()
+    let progress = ""
+    let priority = 0u64
+    for i in 0..s.jobs.len() {
+        let j = s.jobs[i]
+        let .Some(label) = chapter_job_status(s,j,c) else { continue }
+        let rank = match label {
+            "停止中" | "生成中" => 3u64, "待機中" => 2u64, "一時停止" => 1u64, _ => 0u64
+        }
+        if selected == s.jobs.len() || rank > priority || (rank == priority && j.created >= s.jobs[selected].created) {
+            selected = i
+            priority = rank
+            progress = label.clone()
+        }
+    }
+    let saved = chapter_label(c.status)
+    if progress.is_empty() || progress == saved { return saved }
+    if c.status == "Not Started" { return progress }
+    "$saved  ·  $progress"
 }
 
 // A script change is an approximate Japanese word boundary, not a dictionary lookup.
