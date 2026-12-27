@@ -6,6 +6,8 @@ pub struct Difference {
     pub candidate_id:str = ""
     pub canonical_name:str = ""
     pub previous:str = ""
+    pub missing:Vec<u64> = []
+    pub remaining:Vec<u64> = []
 }
 
 pub fn entity_kind(category:str,key:str="") -> str {
@@ -43,14 +45,14 @@ priv fn active_candidate(f:studio.Fact) -> bool {
     !f.superseded && f.detached_from.is_empty() && f.decision != "却下" && f.decision != "修正済み"
 }
 
-// High-certainty aliases observed elsewhere in the run suggest a common
-// name. Ambiguous aliases do not collapse different people.
+// Unchanged chapters keep their original run IDs after incremental analysis.
+// Ambiguous aliases do not collapse different people.
 pub fn canonical_name(p:studio.Project,f:studio.Fact,threshold:u32) -> str {
     if entity_kind(f.category) != "Character" { return f.name.clone() }
     let subject = normalized(f.name)
     let candidate = ""
     for other in p.facts {
-        if other.run_id != f.run_id || other.category != "Character" || !alias_key(other.key) ||
+        if other.category != "Character" || !alias_key(other.key) ||
             !active_candidate(other) || !strong(other,threshold) || !alias_contains(other.value,subject) { continue }
         if candidate.is_empty() { candidate = other.name.clone() }
         else if normalized(candidate) != normalized(other.name) { return f.name.clone() }
@@ -148,7 +150,7 @@ priv fn different_source_values(p:studio.Project,at:u64,f:studio.Fact,canonical:
     for i in 0..p.facts.len() {
         if i == at { continue }
         let other = p.facts[i]
-        if other.run_id != f.run_id || other.key != f.key ||
+        if other.key != f.key ||
             (other.category != f.category && target_category(other) != target_category(f)) ||
             !active_candidate(other) || other.value == f.value || other.classification == "Unknown" { continue }
         if chapter_category(f.category) && other.chapter_id != f.chapter_id { continue }
@@ -225,7 +227,9 @@ pub fn reconcile(p:studio.Project,run_id:str,threshold:u32,merge_policy:str) -> 
     for fact in p.facts { names.push(canonical_name(p,fact,threshold)) }
     for i in 0..p.facts.len() {
         if p.facts[i].decision != "区間根拠" && (run_id.is_empty() || p.facts[i].run_id == run_id) {
-            results.push(compare(p,i,threshold,merge_policy,names,true))
+            let d = compare(p,i,threshold,merge_policy,names,true)
+            if !p.facts[i].review_run.is_empty() { review_sources(p,mut d,names) }
+            results.push(move d)
         }
     }
     results

@@ -1,0 +1,61 @@
+namespace studio.analysis
+
+pub fn cited_text_matches(body:str,f:studio.Fact) -> bool {
+    f.end > f.start && !f.evidence.is_empty() && f.end <= body.len() && body.is_char_boundary(f.start) && body.is_char_boundary(f.end) &&
+        body[f.start..f.end] == f.evidence
+}
+
+// The quoted text may have moved. A model omitting the fact on its next
+// pass is not enough to show that its source disappeared.
+priv fn missing_quotes(p:studio.Project,index:u64,body:str) -> Vec<u64> {
+    let f = p.facts[index]
+    let missing = Vec.new<u64>()
+    if !f.evidence.is_empty() && !body.contains(f.evidence) { missing.push(index) }
+    for i in f.parts {
+        if i >= p.facts.len() { continue }
+        let part = p.facts[i]
+        if part.chapter_id == f.chapter_id && part.run_id == f.run_id &&
+            !part.evidence.is_empty() && !body.contains(part.evidence) { missing.push(i) }
+    }
+    missing
+}
+
+// Replace only after every pass in this chapter succeeds. The original
+// decision and indices remain available in history and in section references.
+pub fn replace_sources(mut p:studio.Project,j:studio.Job,chapter:u64) {
+    let c = p.chapters[chapter]
+    let covered = permitted(j.target)
+    for i in 0..p.facts.len() {
+        let prior = p.facts[i]
+        if prior.chapter_id != c.id || prior.run_id == j.id || !covered.contains(prior.category) ||
+            (prior.superseded && prior.source_decision != "再解析待ち") { continue }
+        if j.end > 0 && !(prior.end > prior.start && prior.start >= j.start && prior.end <= j.end) { continue }
+        let review = j.end == 0 && prior.detached_from.is_empty() && prior.decision != "却下" &&
+            prior.decision != "修正済み" && prior.decision != "区間根拠" &&
+            (!missing_quotes(p,i,c.body).is_empty() || (prior.evidence.is_empty() && !c.analyzed &&
+                (prior.end > prior.start || c.body.trim().is_empty())))
+        p.facts[i].superseded = true
+        p.facts[i].source_decision = if review { "未確認" } else { "" }
+        if review { p.facts[i].review_run = j.id.clone() }
+    }
+}
+
+priv fn review_sources(p:studio.Project,mut d:Difference,names:[str]) {
+    let f = p.facts[d.fact_index]
+    let n = chapter_index(p,f.chapter_id)
+    if n >= p.chapters.len() { return }
+    d.missing = missing_quotes(p,d.fact_index,p.chapters[n].body)
+    for i in 0..p.facts.len() {
+        let other = p.facts[i]
+        if !active_candidate(other) || other.key != f.key || other.value != f.value ||
+            target_category(other) != target_category(f) || other.classification == "Unknown" { continue }
+        if chapter_category(f.category) && other.chapter_id != f.chapter_id { continue }
+        if !entity_kind(f.category).is_empty() {
+            if !f.entity_id.is_empty() && !other.entity_id.is_empty() {
+                if f.entity_id != other.entity_id { continue }
+            } else if normalized(names[i]) != normalized(d.canonical_name) { continue }
+        }
+        let at = chapter_index(p,other.chapter_id)
+        if at < p.chapters.len() && cited_text_matches(p.chapters[at].body,other) { d.remaining.push(i) }
+    }
+}

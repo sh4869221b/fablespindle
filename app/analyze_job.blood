@@ -5,6 +5,18 @@ priv fn selection_modes() -> Vec<str> {
      "Extract World Rule","Add to Story Bible","Analyze Relationships"]
 }
 
+priv fn changed_chapters(p:studio.Project) -> Vec<str> {
+    let observed = Set.new<str>()
+    for f in p.facts {
+        if !f.superseded || f.source_decision == "再解析待ち" { let _ = observed.insert(f.chapter_id.clone()) }
+    }
+    let ids = Vec.new<str>()
+    for c in p.chapters {
+        if !c.analyzed && (!c.body.trim().is_empty() || observed.contains(c.id)) { ids.push(c.id.clone()) }
+    }
+    ids
+}
+
 // Selection coordinates and analysis chunks are UTF-8 byte ranges, matching
 // the editor and the evidence returned by the structured output validator.
 priv fn analysis_job(b:Book,mode:str,scope_index:u64) -> studio.Job
@@ -28,14 +40,17 @@ priv fn analysis_job(b:Book,mode:str,scope_index:u64) -> studio.Job
         j.source = app.editor.selected(b.doc)
         j.offset = j.start
     }
-    for i in 0..s.project.chapters.len() {
-        if (scope_index == 1 || scope_index == 2) && i != selected { continue }
-        if scope_index == 3 && i > selected { break }
-        let c = s.project.chapters[i]
-        if scope_index == 4 && c.analyzed { continue }
-        if !c.body.trim().is_empty() { j.chapters.push(c.id.clone()) }
+    if scope_index == 4 {
+        j.chapters = changed_chapters(s.project)
+        if j.chapters.is_empty() { fail store.Error {message:"変更された本文はありません"} }
+    } else {
+        for i in 0..s.project.chapters.len() {
+            if (scope_index == 1 || scope_index == 2) && i != selected { continue }
+            if scope_index == 3 && i > selected { break }
+            let c = s.project.chapters[i]
+            if !c.body.trim().is_empty() { j.chapters.push(c.id.clone()) }
+        }
     }
-    if j.chapters.is_empty() && scope_index == 4 { fail store.Error {message:"変更された本文はありません"} }
     if j.chapters.is_empty() { fail store.Error { message:"解析できる本文がありません" } }
     j.total = j.chapters.len()
     j.chapter_id = j.chapters[0].clone()
@@ -123,15 +138,11 @@ priv fn analysis_result(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:stud
     let pass = (std.num.parse_u64(studio.get(j.options,"抽出段階")) ?? 0u64)+1
     if pass < analysis_modes(j).len() { studio.set(mut j.options,"抽出段階","$pass"); return .{} }
     studio.analysis.consolidate_chapter(mut p,j.id,g.chapter_id)
-    // Replace observations only after all passes for this chapter succeed.
-    // A partial extraction must leave unrelated chapters, fields and ranges intact.
-    let covered = studio.analysis.permitted(j.target)
-    for prior in mut p.facts {
-        if prior.chapter_id != g.chapter_id || prior.run_id == j.id || !covered.contains(prior.category) { continue }
-        if j.end == 0 || (prior.end > prior.start && prior.start >= j.start && prior.end <= j.end) {
-            prior.superseded = true
-        }
-    }
+    finish_analysis_chapter(mut p,mut j,n,prefs)
+}
+
+pub fn finish_analysis_chapter(mut p:studio.Project,mut j:studio.Job,n:u64,prefs:studio.Settings) -> AnalysisComparison {
+    studio.analysis.replace_sources(mut p,j,n)
     if j.end == 0 && (j.target == "Reconstruct Project" || j.target == "Full Analysis") {
         p.chapters[n].analyzed = true
     }
@@ -147,6 +158,7 @@ priv fn analysis_result(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:stud
     let count = 0u64
     let review = 0u64
     for d in comparison.items {
+        if p.facts[d.fact_index].review_run == j.id { review += 1 }
         if p.facts[d.fact_index].run_id != j.id { continue }
         count += 1
         if d.status != "Match" { review += 1 }

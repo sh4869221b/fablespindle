@@ -51,6 +51,11 @@ priv fn analysis_runs(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     while i > 0 {
         i -= 1
         let fct = s.project.facts[i]
+        if !fct.review_run.is_empty() && seen.insert(fct.review_run.clone()) {
+            let item = card_item(.Item,"原文根拠の変更",fct.review_run,"analysis-review-run",i)
+            item.selected = fct.review_run == s.analysis.run
+            row(mut f,.Center,mut y,52.0,move item)
+        }
         if !seen.insert(fct.run_id.clone()) { continue }
         let run = fct.run_id[..fct.run_id.floor_char_boundary(std.num.min(8u64,fct.run_id.len()))].clone()
         let item = card_item(.Item,"${library_full_date(fct.created)}  ·  $run",fct.model,"analysis-run",i)
@@ -69,7 +74,7 @@ priv fn category_items(mut f:app.ui.Frame,s:AppState,mut y:f64,width:f64,columns
         let count = 0u64
         for fact in s.project.facts {
             if fact.decision == "区間根拠" { continue }
-            if (s.analysis.run.is_empty() || fact.run_id == s.analysis.run) && (category.is_empty() || fact.category == category) { count += 1 }
+            if in_analysis_run(fact,s.analysis.run) && (category.is_empty() || fact.category == category) { count += 1 }
         }
         let label = if category.is_empty() { "すべて" } else { studio.analysis.category_label(category) }
         let item = card_item(.Menu,"$label  ($count)","","analysis-category",i)
@@ -116,6 +121,10 @@ priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         let fact = s.project.facts[i]
         let badge = if fact.decision == "未確認" { d.status.clone() } else { fact.decision.clone() }
         if !fact.detached_from.is_empty() { badge = "要確認 · 変更前の章 · $badge" }
+        else if !fact.review_run.is_empty() {
+            let change = if d.missing.is_empty() { "根拠を再確認" } else { "原文引用が消失" }
+            badge = "$change · ${fact.source_decision}"
+        }
         else if fact.superseded { badge = "以前の解析 · $badge" }
         let row = card_item(.Item,"${fact.name} · ${fact.key}",
             "$badge / ${fact.classification} ${fact.confidence}% / ${fact.value}","analysis-select",i)
@@ -136,6 +145,38 @@ priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     y = std.num.max(category_y,list_y)
 }
 
+priv fn source_review(mut f:app.ui.Frame,s:AppState,mut side:f64,d:studio.analysis.Difference) {
+    let prior = s.project.facts[d.fact_index]
+    let chapter = outline_find(s.project,prior.chapter_id)
+    if chapter < s.project.chapters.len() {
+        caption(mut f,.Right,mut side,chapter_heading(chapter,s.project.chapters[chapter].title))
+        row(mut f,.Right,mut side,36.0,card_item(.Button,"変更後の本文を開く","","planning-chapter-open",chapter))
+    }
+    if !d.missing.is_empty() {
+        caption(mut f,.Right,mut side,"変更後の章にない原文引用")
+        for i in d.missing { paragraph(mut f,.Right,mut side,s.project.facts[i].evidence) }
+    } else if prior.evidence.is_empty() {
+        paragraph(mut f,.Right,mut side,"引用本文が保存されていないため、言及の有無を照合できません。")
+    } else { paragraph(mut f,.Right,mut side,"変更前の引用は現在の章にもあります。") }
+    caption(mut f,.Right,mut side,"同じ値を示す現行の原文根拠  ${d.remaining.len()} 件")
+    for i in d.remaining {
+        let other = s.project.facts[i]
+        let n = outline_find(s.project,other.chapter_id)
+        caption(mut f,.Right,mut side,chapter_heading(n,s.project.chapters[n].title))
+        paragraph(mut f,.Right,mut side,"${other.value} · ${other.decision} · ${other.classification} ${other.confidence}%")
+        paragraph(mut f,.Right,mut side,other.evidence)
+        row(mut f,.Right,mut side,36.0,card_item(.Button,"原文の該当箇所へ","","planning-evidence",i))
+    }
+    let entity = entity_index(s.project,if prior.entity_id.is_empty() { d.candidate_id } else { prior.entity_id })
+    if entity < s.project.entities.len() {
+        row(mut f,.Right,mut side,36.0,card_item(.Button,"設定を開く · ${s.project.entities[entity].name}","","planning-follow",entity))
+    }
+    caption(mut f,.Right,mut side,"設定への影響 · ${prior.source_decision}")
+    paragraph(mut f,.Right,mut side,"判断だけを記録します。設定の変更は各項目で行ってください。")
+    pair(mut f,.Right,mut side,("設定を維持","analysis-keep-setting"),("設定を見直す","analysis-revise-setting"))
+    row(mut f,.Right,mut side,36.0,card_item(.Button,"変更前の解析履歴を表示","","analysis-run",d.fact_index))
+}
+
 priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     heading(mut f,.Right,mut side,"根拠と差分")
     let i = analysis_selected(s)
@@ -152,7 +193,10 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
         caption(mut f,.Right,mut side,"設定との差分を照合中です…")
         return
     }
-    caption(mut f,.Right,mut side,"${difference.status} · ${fact.decision}")
+    caption(mut f,.Right,mut side,if fact.superseded { "以前の解析 · ${fact.decision}" } else { "${difference.status} · ${fact.decision}" })
+    if !fact.superseded && difference.canonical_name != fact.name {
+        caption(mut f,.Right,mut side,"同一人物の候補  ${difference.canonical_name}")
+    }
     let class = match fact.classification { "Explicit" => "本文で明記", "Inferred" => "推定", _ => "判断不能" }
     caption(mut f,.Right,mut side,"$class · 確度 ${fact.confidence}%")
     if fact.confidence < analysis_threshold(s) || fact.classification != "Explicit" {
@@ -177,7 +221,7 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
             let n = outline_find(s.project,part.chapter_id)
             if part.detached_from.is_empty() && n < s.project.chapters.len() && part.end > part.start {
                 let c = s.project.chapters[n]
-                if cited_text_matches(c.body,part) || (part.evidence.is_empty() && part.end <= c.body.len() &&
+                if studio.analysis.cited_text_matches(c.body,part) || (part.evidence.is_empty() && part.end <= c.body.len() &&
                     c.body.is_char_boundary(part.start) && c.body.is_char_boundary(part.end)) {
                     row(mut f,.Right,mut side,36.0,card_item(.Button,"第${n+1}章の原文へ  ${part.start} – ${part.end}","","planning-evidence",source))
                     continue
@@ -190,6 +234,8 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     if !fact.detached_from.is_empty() {
         paragraph(mut f,.Right,mut side,"要確認  章の変更前の記録です。現在の原文の位置は特定できません。")
         paragraph(mut f,.Right,mut side,fact.evidence)
+    } else if !fact.review_run.is_empty() {
+        source_review(mut f,s,mut side,difference)
     } else if chapter < s.project.chapters.len() {
         let c = s.project.chapters[chapter]
         caption(mut f,.Right,mut side,chapter_heading(chapter,c.title))
@@ -254,8 +300,7 @@ priv fn analysis_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     row(mut f,.Center,mut y,36.0,card_item(.Button,"伏線の導入・展開・回収  ($threads 件)","","page",page_index(.Foreshadowing)))
     let draft_status = if s.project.style_draft.is_some() { "確認待ち" } else { "${s.project.style_profiles.len()}件保存済み" }
     button(mut f,.Center,mut y,"文体分析・プロファイル  ·  $draft_status","style-open",false)
-    let changed = 0u64
-    for chapter in s.project.chapters { if !chapter.analyzed && !chapter.body.is_empty() { changed += 1 } }
+    let changed = changed_chapters(s.project).len()
     if changed > 0 { button(mut f,.Center,mut y,"変更・未解析の章だけを再構築  ($changed 章)","analysis-changed",false) }
     if s.nav.page == .Analyze { button(mut f,.Center,mut y,"整合性・詳細レビュー  ·  指摘候補 ${studio.checks.active_count(s.project)}件","checks-open",false) }
     if s.nav.page == .Review {

@@ -1,0 +1,28 @@
+namespace studio.analysis
+
+test "incremental analysis compares current aliases and values across runs while preserving history" {
+    let p = studio.Project { id:"p",title:"港",facts:[
+        example("Character","美奈","別名","ミナ","c1","original"),
+        example("Character","美奈","年齢","20歳","c1","original"),
+        example("Character","ユキ","別名","ミナ","c2","original"),
+        example("Character","美奈","年齢","19歳","c2","original"),
+        example("Character","ミナ","年齢","21歳","c2","revised")
+    ] }
+    p.facts[2].superseded = true
+    p.facts[3].superseded = true
+    let current = reconcile(p,"revised",75,"Review")
+    assert current.len() == 1 && current[0].fact_index == 4
+    assert current[0].canonical_name == "美奈" && current[0].status == "Conflict"
+    let history = reconcile(p,"original",75,"Review")
+    assert history.len() == 4 && history[1].status == "Conflict"
+    p.facts[4].value = "20歳"
+    for decision in ["却下","修正済み","切離し"] {
+        for i in 2u64..4u64 {
+            p.facts[i].superseded = false
+            p.facts[i].decision = if decision == "切離し" { "未確認" } else { decision.clone() }
+            if decision == "切離し" { p.facts[i].detached_from = "old" }
+        }
+        let d = difference(p,4,75,"Review")
+        assert d.canonical_name == "美奈" && d.status == "New"
+    }
+}
