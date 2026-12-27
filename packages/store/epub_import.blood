@@ -230,15 +230,19 @@ priv fn epub_copy_files(files:[ImportedFile],folder:str) needs {std.sys.Fs} fail
     }
 }
 
-priv fn epub_guide(nodes:[EpubNode],root:u64,opf:str) -> Map<str,str> fails {Error} {
-    let result = Map.new<str,str>()
+priv struct EpubGuide {
+    target:EpubRef
+    kind:str
+}
+
+priv fn epub_guide(nodes:[EpubNode],root:u64,opf:str) -> Vec<EpubGuide> fails {Error} {
+    let result = Vec.new<EpubGuide>()
     if epub_child(nodes,root,"guide") is .Some(guide) {
         for i in nodes[guide].children {
             if nodes[i].name != "reference" { continue }
             let href = epub_attr(nodes[i],"href")
             if href.is_empty() || href.contains("://") || href.starts_with("//") { continue }
-            let path = epub_ref(opf,href)?.path
-            let _ = result.insert(path,epub_attr(nodes[i],"type"))
+            result.push(EpubGuide {target:epub_ref(opf,href)?,kind:epub_attr(nodes[i],"type")})
         }
     }
     result
@@ -276,7 +280,8 @@ pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
     for i in nodes[spine].children {
         let id = epub_attr(nodes[i],"idref")
         if epub_item(items,id) is .Some(at) {
-            if epub_token(items[at].properties,"nav") || guide.get_cloned(items[at].path) == .Some("toc") { show_toc = true }
+            if epub_token(items[at].properties,"nav") { show_toc = true }
+            for ref in guide { if ref.target.path == items[at].path && ref.kind == "toc" { show_toc = true } }
         }
     }
     studio.set(mut p.meta,"EPUB 目次",if show_toc { "On" } else { "Off" })
@@ -302,10 +307,9 @@ pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
         let idref = epub_attr(nodes[i],"idref")
         let index = epub_item(items,idref) ?? fail Error {message:"EPUBの章の参照先が見つかりません: $idref"}
         let item = items[index]
-        if epub_token(item.properties,"nav") { continue }
         if item.kind != "application/xhtml+xml" && item.kind != "text/html" { continue }
         let document = epub_document(files,item.path)?
-        let chapters = epub_chapters(document,item,toc,mut p,folder,guide.get_cloned(item.path) ?? "")?
+        let chapters = epub_chapters(document,item,toc,mut p,folder,guide)?
         for chapter in mut chapters {
             chapter.id = new_id()?
             chapter.created = now

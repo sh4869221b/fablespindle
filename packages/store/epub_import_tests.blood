@@ -58,6 +58,57 @@ test "EPUB export and import restore Japanese chapters, metadata and original bo
     }
 }
 
+test "EPUB navigation and metadata share a spine document with ordinary chapters" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp = std.test.TempDir.with_prefix("spindle-nav")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let book = EpubZip {}
+        add_epub_text(mut book,"mimetype","application/epub+zip")?
+        add_epub_text(mut book,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
+        add_epub_text(mut book,"book.opf","""
+            <package version="3.0"><metadata><title>旅</title></metadata><manifest>
+            <item id="index" href="start.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+            <item id="toc" href="second.xhtml" media-type="application/xhtml+xml"/>
+            <item id="nav" href="third.xhtml" media-type="application/xhtml+xml"/>
+            <item id="cover" href="last.xhtml" media-type="application/xhtml+xml"/>
+            <item id="image" href="port.png" media-type="image/png"/>
+            <item id="contents" href="links.xhtml" media-type="application/xhtml+xml"/>
+            </manifest><spine><itemref idref="contents"/><itemref idref="index"/><itemref idref="toc"/>
+            <itemref idref="nav"/><itemref idref="cover"/></spine>
+            <guide><reference type="toc" href="links.xhtml"/><reference type="toc" href="second.xhtml#links"/></guide></package>
+            """)?
+        add_epub_text(mut book,"links.xhtml",r#"<html><body><h1>目次</h1><ol><li><a href="third.xhtml">次へ</a></li></ol></body></html>"#)?
+        add_epub_entry(mut book,"port.png",std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?)?
+        add_epub_text(mut book,"start.xhtml","""
+            <html xmlns:epub="http://www.idpf.org/2007/ops"><head><title>目次</title></head><body>
+            <nav epub:type="toc"><h1>案内</h1><ol><li><a href="#morning">朝</a></li>
+            <li><a href="third.xhtml">奥付</a></li></ol></nav>
+            <section id="morning"><h1>朝</h1><p>船が出た。</p></section>
+            <section epub:type="colophon"><h1>奥付</h1><p>初版</p></section></body></html>
+            """)?
+        add_epub_text(mut book,"second.xhtml","""
+            <html><head><title>案内</title></head><body>
+            <div id="links"><h1>目次</h1><a href="third.xhtml">次へ</a></div>
+            <h2>昼</h2><p>風が吹いた。</p></body></html>
+            """)?
+        add_epub_text(mut book,"third.xhtml","<html><head><title>奥付</title></head><body><h1>奥付</h1><p>島が見えた。</p></body></html>")?
+        add_epub_text(mut book,"last.xhtml",r#"<html><head><title>表紙</title></head><body><p>着いた。</p><img src="port.png" alt="港"/></body></html>"#)?
+        let path = std.path.join(tmp.path(),"旅.epub")
+        let bytes = finish_epub(move book)?
+        std.sys.Fs.write(path,bytes)?
+        let p = import_epub(s,path)?
+        assert p.chapters.len() == 4
+        assert p.chapters[0].title == "朝" && p.chapters[0].body == "船が出た。"
+        assert p.chapters[1].title == "昼" && p.chapters[1].body == "風が吹いた。"
+        assert p.chapters[2].title == "奥付" && p.chapters[2].body == "島が見えた。"
+        assert p.chapters[3].body.starts_with("着いた。") && p.chapters[3].body.contains("port.png")
+        assert studio.get(p.meta,"EPUB 奥付") == "初版"
+        assert studio.get(p.meta,"EPUB 取込目次") == "朝\n奥付"
+        assert std.bytes.eq(std.sys.Fs.read(path)?,bytes)
+    }
+}
+
 test "EPUB2 NCX fragments and OPF spine order restore several chapters in one XHTML file" {
     provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
         let tmp = std.test.TempDir.with_prefix("fablespindle-epub2")?
