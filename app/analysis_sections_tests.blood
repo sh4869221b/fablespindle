@@ -6,7 +6,7 @@ test "split reconstruction proposes a chapter summary, outline and final state w
         defer std.test.TempDir.close(move tmp)?
         let db = store.open(tmp.path())?
         let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
-        let body = "港を出た。${"あ".repeat(2040)}山に着いた。"
+        let body = "港へ戻った。${"あ".repeat(2040)}島へ渡った。${"い".repeat(2040)}再び港へ戻った。"
         b.work.project = studio.Project {id:store.new_id()?,title:"旅",chapters:[studio.Chapter {id:"c",title:"朝",body:move body}]}
         b.work.model.loaded = .Some(inference.Capabilities {model_name:"fake",device:"fake",backend:"fake",architecture:"fake",quantization:"",context:12288})
         let j = analysis_job(b,"Reconstruct Project",0)?
@@ -15,9 +15,10 @@ test "split reconstruction proposes a chapter summary, outline and final state w
         while j.status != "Completed" {
             let (run,_) = analysis_request(b.work,b.work.project,j)?
             let first = run.start == 0
-            let action = if first { "出港" } else { "登山" }
-            let place = if first { "港" } else { "山" }
-            let quote = if first { "港を出た。" } else { "山に着いた。" }
+            let island = run.record.context.contains("島へ渡った。")
+            let action = if island { "島へ渡る" } else { "港へ戻る" }
+            let place = if island { "島" } else { "港" }
+            let quote = if first { "港へ戻った。" } else if island { "島へ渡った。" } else { "再び港へ戻った。" }
             let (category,key,value) = match run.selected_key {
                 "Chapter Summary" => ("Summary","要約",action.clone()),
                 "Chapter Outline" => ("Outline","イベント",action.clone()),
@@ -38,27 +39,28 @@ test "split reconstruction proposes a chapter summary, outline and final state w
                 b.work.project = store.load(again,j.project_id)?
                 resumed = true
             } else { store.checkpoint(db,b.work.project,j,[run.record.clone()])? }
-            assert attempts <= 22
+            assert attempts <= 33
         }
         let p = store.load(db,j.project_id)?
-        assert resumed && attempts == 22 && store.history(db,j.project_id)?.len() == attempts
+        assert resumed && attempts == 33 && store.history(db,j.project_id)?.len() == attempts
         let differences = studio.analysis.reconcile(p,j.id,75,"Review")
         assert differences.len() == 3 && p.chapters[0].summary.is_empty() && p.chapters[0].state.is_empty()
         for d in differences {
             let f = p.facts[d.fact_index]
             assert f.decision == "未確認" && d.status != "Conflict"
             if f.category == "State" {
-                assert f.value == "山" && f.evidence == "山に着いた。" && f.parts.len() == 1
+                assert f.value == "港" && f.evidence == "再び港へ戻った。" && f.parts.len() == 2
             } else {
-                assert f.value == "出港\n登山" && f.parts.len() == 2
-                assert p.facts[f.parts[1]].evidence == "山に着いた。"
+                assert f.value == "港へ戻る\n島へ渡る\n港へ戻る" && f.parts.len() == 3
+                assert p.facts[f.parts[2]].evidence == "再び港へ戻った。"
             }
-            assert p.facts[f.parts[0]].evidence == "港を出た。"
+            assert p.facts[f.parts[0]].evidence == "港へ戻った。"
+            assert p.facts[f.parts[1]].evidence == "島へ渡った。"
             assert evidence_current(p,f)
             apply_analysis_fact(mut p,d.fact_index,75,"",false)?
         }
-        assert studio.get(p.chapters[0].summary,"要約") == "出港\n登山"
-        assert studio.get(p.chapters[0].outline,"イベント") == "出港\n登山"
-        assert studio.get(p.chapters[0].state,"現在地") == "山"
+        assert studio.get(p.chapters[0].summary,"要約") == "港へ戻る\n島へ渡る\n港へ戻る"
+        assert studio.get(p.chapters[0].outline,"イベント") == "港へ戻る\n島へ渡る\n港へ戻る"
+        assert studio.get(p.chapters[0].state,"現在地") == "港"
     }
 }

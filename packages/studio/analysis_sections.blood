@@ -41,15 +41,16 @@ pub fn consolidate_chapter(mut p:studio.Project,run:str,chapter:str) {
                 conflict = true
                 break
             }
-            if !values.contains(f.value) { values.push(f.value.clone()) }
             if f.category != "State" {
+                // A later passage can repeat the same event at a new point in the story.
+                values.push(f.value.clone())
                 proposal.confidence = std.num.min(proposal.confidence,f.confidence)
                 if f.classification == "Unknown" { proposal.classification = "Unknown" }
             }
             previous = i
         }
         if conflict { continue }
-        let retain_last = proposal.category == "State" || values.len() == 1
+        let retain_last = proposal.category == "State"
         let last_index = parts[parts.len()-1]
         if retain_last {
             let _ = parts.pop() ?? continue
