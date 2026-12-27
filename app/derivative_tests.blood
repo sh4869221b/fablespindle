@@ -41,6 +41,9 @@ test "new sequel and shared world novels preserve the parent, reviewed state and
             app.model.answer(models,mut engine,response(.Plot))?
             let _ = tick(mut b,mut l,models,disk)
             assert b.work.project.id == parent.id && b.work.project.plot.is_empty()
+            studio.set(mut b.work.project.chapters[1].state,"現在地","別の船")
+            assert (try action(mut b,mut l,models,disk,Action {id:"accept"})).is_err()
+            studio.set(mut b.work.project.chapters[1].state,"現在地","遠洋船")
             action(mut b,mut l,models,disk,Action {id:"accept"})?
             idle_disk(mut b,mut l,disk)?
             let child = store.load(s,b.work.project.id)?
@@ -96,5 +99,57 @@ test "new sequel and shared world novels preserve the parent, reviewed state and
             let unchanged = store.load(s,parent.id)?
             assert unchanged.plot.is_empty() && unchanged.entities[0].name == "花" && unchanged.chapters[1].body == "花は船に乗った。"
         }
+    }
+}
+
+test "sequel requires confirmation from the final chapter and rejects a changed source state" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-final-state")?
+        defer std.test.TempDir.close(move tmp)?
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let s = store.open(tmp.path())?
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let parent = studio.Project {id:store.new_id()?,title:"旅",status:"Completed",initial_state:[studio.Field {key:"所持品",value:"地図"}],chapters:[
+            studio.Chapter {id:"a",title:"朝",body:"港に着いた。",state:[studio.Field {key:"現在地",value:"港"}]},
+            studio.Chapter {id:"b",title:"夜",body:"島に着いた。"}
+        ]}
+        store.save(s,parent)?
+        opened(mut b,mut l,parent.clone())
+        b.work.nav.page = .Analyze
+        assert (try derivative_action(mut b,mut l,models,disk,Action {id:"derive-start",index:0})).is_err()
+        assert (try store.derive_project(s,parent.id,"続編",[])).is_err()
+        let initial_only = parent.clone()
+        initial_only.chapters[0].state.clear()
+        assert studio.closing_state(initial_only).is_empty()
+        editor_for(mut b,mut l,1)
+        assert analysis_action(mut b,mut l,Action {id:"analysis-state"})?
+        assert b.work.confirm_text.contains("港") && b.work.confirm_text.contains("地図")
+        assert analysis_action(mut b,mut l,Action {id:"confirm"})?
+        assert b.work.project.chapters[1].state.is_empty() && studio.closing_state(b.work.project).is_empty()
+        editor_for(mut b,mut l,0)
+        assert derivative_action(mut b,mut l,models,disk,Action {id:"derive-state"})?
+        assert b.work.nav.chapter == 1 && b.work.action.index == 1 && b.work.action.name == "Story State Only"
+        let j = analysis_job(b,b.work.action.name,b.work.action.index)?
+        assert j.chapters.len() == 1 && j.chapters[0] == "b"
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:12288,quantization:""})
+        let (run,_) = analysis_request(b.work,b.work.project,j)?
+        run.record.output = r#"[{"category":"State","name":"章","key":"現在地","value":"島","classification":"Explicit","confidence":95,"evidence":"島に着いた。"}]"#
+        advance_work(mut b.work.project,mut j,run,b.work.settings)?
+        assert studio.closing_state(b.work.project).is_empty()
+        apply_analysis_fact(mut b.work.project,0,75,"",false)?
+        let state = studio.closing_state(b.work.project)
+        assert studio.get(state,"現在地") == "島" && studio.get(state,"所持品") == "地図"
+        store.save(s,b.work.project)?
+        let child = store.derive_project(s,parent.id,"続編",[],.Some(state.clone()))?
+        assert std.json.encode(child.initial_state) == std.json.encode(state)
+        studio.set(mut b.work.project.chapters[1].state,"現在地","新しい港")
+        store.save(s,b.work.project)?
+        assert (try store.derive_project(s,parent.id,"続編",[],.Some(state.clone()))).is_err()
+        assert store.load(s,parent.id)?.chapters[1].body == "島に着いた。"
     }
 }

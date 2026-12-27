@@ -235,17 +235,20 @@ fn current_outline(mut text: str, limit: u64, p: studio.Project, chapter: u64) {
 }
 
 fn state(mut text: str, limit: u64, p: studio.Project, chapter: u64) {
-    let index = std.num.min(chapter,p.chapters.len())
-    while index > 0 {
-        index -= 1
-        let c = p.chapters[index]
-        let values = studio.current_state(c)
-        if values.is_empty() { continue }
-        let before = text.len()
-        line(mut text,limit,label_chapter(c,"確定 Story State"),if c.title.is_empty() { c.id.clone() } else { c.title.clone() },100)
-        if text.len() != before { fields(mut text,limit,values,140,true) }
-        break
+    let end = std.num.min(chapter,p.chapters.len())
+    if end == 0 {
+        if !p.initial_state.is_empty() {
+            line(mut text,limit,"[前作の最終状態]",p.relation,48)
+            fields(mut text,limit,p.initial_state,180)
+        }
+        return
     }
+    let c = p.chapters[end-1]
+    let confirmed = studio.analysis.state_at(p,c.id,"")
+    if confirmed.is_empty() { return }
+    let before = text.len()
+    line(mut text,limit,label_chapter(c,"確定 Story State"),if c.title.is_empty() { c.id.clone() } else { c.title.clone() },100)
+    if text.len() != before { fields(mut text,limit,confirmed,140,true) }
 }
 
 fn add_summary(mut text: str, limit: u64, chapter: studio.Chapter) {
@@ -353,10 +356,8 @@ pub fn build_range(p: studio.Project, chapter: u64, operation: str, instruction:
     let plot = operation == "プロットを生成"
     let text = ""
     let end = start
-    if !p.initial_state.is_empty() {
-        let initial = section_end(text,budget,15)
-        line(mut text,initial,"[前作の最終状態]",p.relation,48)
-        fields(mut text,initial,p.initial_state,180)
+    if chapter == 0 || p.chapters.is_empty() {
+        state(mut text,section_end(text,budget,15),p,chapter)
     }
     let scores = entity_scores(p,chapter,instruction,analysis,operation)
     if analysis && chapter < p.chapters.len() {
@@ -389,7 +390,9 @@ pub fn build_range(p: studio.Project, chapter: u64, operation: str, instruction:
             if text.len() > before { fields(mut text,limit,draft,240) }
         }
     }
-    state(mut text,section_end(text,budget,if writing { 15 } else if analysis { 8 } else { 6 }),p,chapter)
+    if chapter > 0 && !p.chapters.is_empty() {
+        state(mut text,section_end(text,budget,if writing { 15 } else if analysis { 8 } else { 6 }),p,chapter)
+    }
     if !entity_edit {
         entities(mut text,section_end(text,budget,if analysis { 12 } else if writing { 20 } else { 22 }),p,scores)
     }

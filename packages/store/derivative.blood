@@ -1,6 +1,6 @@
 namespace store
 
-pub fn derive_project(s:ProjectStore,id:str,relation:str,plot:[studio.Field]) -> studio.Project
+pub fn derive_project(s:ProjectStore,id:str,relation:str,plot:[studio.Field],expected_state:Option<Vec<studio.Field>> = .None) -> studio.Project
     needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {Error} {
     let source = load(s,id)?
     if !studio.derivative_types().contains(relation) { fail Error {message:"派生の種類を確認してください"} }
@@ -8,7 +8,14 @@ pub fn derive_project(s:ProjectStore,id:str,relation:str,plot:[studio.Field]) ->
     let p = studio.Project {id:"",parent_id:id.clone(),relation:relation.clone(),title:"${source.title}・$relation",
         meta:source.meta.clone(),idea:source.idea.clone(),created:now,updated:now}
     p.meta.retain({ f => f.key != "Batch ID" && f.key != "一括制作名" && f.key != "作品番号" && f.key != "共有元" })
-    if relation == "続編" { p.initial_state = studio.closing_state(source) }
+    if relation == "続編" {
+        let state = studio.closing_state(source)
+        if state.is_empty() { fail Error {message:"前作の最終章の物語状態を確認してください"} }
+        if expected_state is .Some(expected) && std.json.encode(state) != std.json.encode(expected) {
+            fail Error {message:"前作の最終状態が変更されています。続編のプロットを生成し直してください"}
+        }
+        p.initial_state = move state
+    }
     if relation == "別視点版" || relation == "別の結末" || relation == "改稿版" {
         p.chapters = source.chapters.clone()
         p.entities = source.entities.clone()

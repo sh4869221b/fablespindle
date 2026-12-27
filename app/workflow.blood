@@ -326,7 +326,7 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
     }
     if semantic_action(mut b,mut l,models,disk,cmd)? { return }
     if search_action(mut b,mut l,disk,cmd)? { return }
-    if derivative_action(mut b,models,disk,cmd)? { return }
+    if derivative_action(mut b,mut l,models,disk,cmd)? { return }
     if library_action(mut b,disk,cmd)? { return }
     if mark_action(mut b,mut l,cmd)? { return }
     if chapter_action(mut b,mut l,cmd)? { return }

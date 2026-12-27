@@ -137,7 +137,12 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     } else { chapter_instruction(s,j) }
     if kind.is_none() && j.kind != "Map" { instruction.push(studio.style.instruction(s.project)) }
     instruction.push(studio.profiles.instructions(s.settings,j))
-    if j.kind == "Derivative" { instruction.push("\n${derivative_brief(s,j.target)}") }
+    let derivative_state = if j.kind == "Derivative" && j.target == "続編" {
+        let state = studio.closing_state(s.project)
+        if state.is_empty() { fail store.Error {message:"先に最終章の物語状態を確認し、必要な項目を採用してください"} }
+        state
+    } else { [] }
+    if j.kind == "Derivative" { instruction.push("\n${derivative_brief(j.target,derivative_state)}") }
     let system = option_value(s.project,"System Prompt","あなたは日本語の小説制作を支援します。作品の既存設定と指示を守ってください。")
     instruction = "$system\n$instruction"
     let brief = studio.get(j.options,"制作条件")
@@ -183,7 +188,7 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
         }
     }
     if j.kind == "Map" && info.structured { options.grammar = studio.map_ai.grammar(operation) }
-    let target = if operation == "章構成を生成" { s.project.chapters.len() } else { index }
+    let target = if operation == "章構成を生成" || (j.kind == "Derivative" && j.target == "続編") { s.project.chapters.len() } else { index }
     let limit = if section { options.context }
         else { semantic_context_limit(s,options.context,options.max_tokens,instruction) }
     let (context,end) = try { studio.context.build_range(s.project,target,operation,instruction,limit,options.max_tokens,
@@ -223,7 +228,7 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     let selected_key = if operation.starts_with(prefix) { operation[prefix.len()..].clone() } else { "" }
     (Run { record,kind,multiple,entity_id:id,selected_key,start:if section { j.offset } else { j.start },
         end:if section { end } else { j.end },source,limit:options.max_tokens,mapping:j.kind == "Map",
-        derivative:if j.kind == "Derivative" { j.target.clone() } else { "" },
+        derivative:if j.kind == "Derivative" { j.target.clone() } else { "" },derivative_state,
         rewrite:j.kind == "Rewrite",continuation:j.kind == "Rewrite" && j.target == "1",whole:chapter || studio.get(j.options,"対象") == "章全体" }, move options)
 }
 
