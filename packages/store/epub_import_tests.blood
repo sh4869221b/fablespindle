@@ -73,17 +73,20 @@ test "EPUB navigation and metadata share a spine document with ordinary chapters
             <item id="nav" href="third.xhtml" media-type="application/xhtml+xml"/>
             <item id="cover" href="last.xhtml" media-type="application/xhtml+xml"/>
             <item id="image" href="port.png" media-type="image/png"/>
+            <item id="titlepage" href="title.xhtml" media-type="application/xhtml+xml"/>
             <item id="contents" href="links.xhtml" media-type="application/xhtml+xml"/>
-            </manifest><spine><itemref idref="contents"/><itemref idref="index"/><itemref idref="toc"/>
+            </manifest><spine><itemref idref="titlepage"/><itemref idref="contents"/><itemref idref="index"/><itemref idref="toc"/>
             <itemref idref="nav"/><itemref idref="cover"/></spine>
             <guide><reference type="toc" href="links.xhtml"/><reference type="toc" href="second.xhtml#links"/>
             <reference type="toc" href="start.xhtml"/><reference type="toc" href="last.xhtml"/>
-            <reference type="colophon" href="second.xhtml"/></guide></package>
+            <reference type="colophon" href="second.xhtml"/><reference type="cover" href="title.xhtml"/></guide></package>
             """)?
+        add_epub_text(mut book,"title.xhtml",r#"<html><body><h1>海辺の旅</h1><img src="port.png" alt="旅"/></body></html>"#)?
         add_epub_text(mut book,"links.xhtml",r#"<html><body><h1>目次</h1><ol><li><a href="third.xhtml">次へ</a></li></ol></body></html>"#)?
         add_epub_entry(mut book,"port.png",std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?)?
         add_epub_text(mut book,"start.xhtml","""
             <html xmlns:epub="http://www.idpf.org/2007/ops"><head><title>目次</title></head><body>
+            <section epub:type="frontispiece"><h1>夜明けの海</h1><img src="port.png" alt="海"/></section>
             <nav epub:type="toc"><h1>案内</h1><ol><li><a href="#morning">朝</a></li>
             <li><a href="third.xhtml">奥付</a></li></ol></nav>
             <section id="morning"><h1>朝</h1><p><a href="third.xhtml">船</a>が出た。</p><ul><li>乗客は二人。</li></ul></section>
@@ -109,6 +112,7 @@ test "EPUB navigation and metadata share a spine document with ordinary chapters
         assert p.chapters[2].title == "奥付" && p.chapters[2].body == "島が見えた。"
         assert p.chapters[3].body.starts_with("着いた。\n\n- 記録を残す。") && p.chapters[3].body.contains("port.png")
         assert studio.get(p.meta,"EPUB 奥付") == "初版"
+        assert studio.get(p.meta,"EPUB 表紙").ends_with("/port.png") && studio.get(p.meta,"EPUB 口絵").ends_with("/port.png")
         assert studio.get(p.meta,"EPUB 取込目次") == "朝\n奥付"
         assert std.bytes.eq(std.sys.Fs.read(path)?,bytes)
     }

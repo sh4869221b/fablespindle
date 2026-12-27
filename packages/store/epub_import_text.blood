@@ -207,14 +207,18 @@ priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,
     let kind = sections.roles.get_cloned(i) ?? epub_attr(node,"epub:type")
     let toc = epub_token(kind,"toc") || epub_attr(node,"role") == "doc-toc"
     let colophon = epub_token(kind,"colophon")
+    let cover = epub_token(kind,"cover")
+    let front = epub_token(kind,"frontispiece")
     // A document-wide OPF guide reference is less specific than a
-    // navigation or colophon element inside the very same document.
-    if node.name == "body" && (toc || colophon) {
+    // marked section inside the very same document.
+    if node.name == "body" && (toc || colophon || cover || front) {
         for n in i+1..nodes.len() {
             let role = sections.roles.get_cloned(n) ?? epub_attr(nodes[n],"epub:type")
             if nodes[n].name == "nav" || epub_token(role,"toc") || epub_attr(nodes[n],"role") == "doc-toc" { toc = false }
             if epub_token(role,"colophon") { colophon = false }
-            if !toc && !colophon { break }
+            if epub_token(role,"cover") { cover = false }
+            if epub_token(role,"frontispiece") { front = false }
+            if !toc && !colophon && !cover && !front { break }
         }
     }
     let group = node.name == "ol" || node.name == "ul" || node.name == "p" || node.name == "a"
@@ -232,20 +236,19 @@ priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,
         let _ = sections.excluded.insert(i)
         return
     }
-    let cover = epub_token(kind,"cover")
-    let front = epub_token(kind,"frontispiece")
     // Older exports use an illustration section with a screen-reader heading.
-    let illustrated = node.name == "section" && epub_token(epub_attr(node,"class"),"illustration")
-    if cover || front || illustrated {
+    if !cover && !front && node.name == "section" && epub_token(epub_attr(node,"class"),"illustration") {
         let label = epub_node_text(nodes,i).trim()
-        if label.is_empty() || label == "表紙" || label == "口絵" || std.text.lower(label) == "cover" || std.text.lower(label) == "frontispiece" {
-            let image = epub_first_image(nodes,i,base)?
-            if !image.is_empty() && (cover || front || label == "表紙" || label == "口絵") {
-                let key = if cover || (!front && label == "表紙") { "EPUB 表紙" } else { "EPUB 口絵" }
-                studio.set(mut meta,key,std.path.join(folder,image))
-                let _ = sections.excluded.insert(i)
-                return
-            }
+        cover = label == "表紙"
+        front = label == "口絵"
+    }
+    if cover || front {
+        let image = epub_first_image(nodes,i,base)?
+        if !image.is_empty() {
+            let key = if cover { "EPUB 表紙" } else { "EPUB 口絵" }
+            studio.set(mut meta,key,std.path.join(folder,image))
+            let _ = sections.excluded.insert(i)
+            return
         }
     }
     if node.name == "h1" { sections.h1.push(i) }
