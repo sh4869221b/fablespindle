@@ -113,6 +113,9 @@ pub fn export_package(s:ProjectStore,id:str) -> str
         package_reference(mut p,"EPUB 表紙",cover)
         package_reference(mut p,"EPUB 口絵",front)
         package_clean_fields(mut p)
+        for path in manuscript_images(p).items_view() {
+            if !names.contains(path) { fail Error {message:"Project Package の本文画像が見つかりません: $path"} }
+        }
         for i in 0..p.chapters.len() {
             package_add(mut zip,"manuscript/${i+1}.md",std.bytes.of_str(p.chapters[i].body))?
             p.chapters[i].body = ""
@@ -162,6 +165,7 @@ priv fn package_load_chapters(mut p:studio.Project,index:Map<str,u64>,files:[Imp
 
 priv fn package_validate(p:studio.Project,index:Map<str,u64>,files:[ImportedFile]) fails {Error} {
     if !(try std.Uuid.parse(p.id)).is_ok() { fail Error {message:"Project Package の作品IDが不正です"} }
+    for path in manuscript_images(p).items_view() { let _ = package_required(index,path)? }
     let ids = Set.new<str>()
     for c in p.chapters {
         if c.id.is_empty() || !ids.insert(c.id.clone()) { fail Error {message:"Project Package の章IDが不正です"} }

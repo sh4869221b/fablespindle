@@ -61,3 +61,89 @@ test "nonchapter prose is preserved as a draft and unavailable imports fail with
         assert list(s)?.len() == 1
     }
 }
+
+test "TXT and Markdown exports round trip chapter titles bodies and order" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-text-roundtrip")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        for named in [false,true] {
+            let p = studio.Project { id:new_id()?,title:"海の旅",chapters:[
+                studio.Chapter { id:"a",title:if named { "第一章 朝" } else { "朝" },body:"\n港に着いた。\n\n# 場面\n## 波止場\n第一章 引用\n\u{c}\n<!-- FableSpindle: chapter -->\n" },
+                studio.Chapter { id:"b",title:if named { "第二章 夜" } else { "夜" },body:"星が光る。" }
+            ] }
+            save(s,p)?
+            for markdown in [false,true] {
+                let path = publish_text(s,p.id,markdown)?
+                let raw = std.sys.Fs.read_text(path)?
+                let imported = import_text(s,path)?
+                let saved = load(s,imported.id)?
+                assert saved.title == p.title
+                assert saved.chapters.len() == 2
+                for i in 0..2 {
+                    assert saved.chapters[i].title == p.chapters[i].title
+                    assert saved.chapters[i].body == p.chapters[i].body
+                }
+                assert std.sys.Fs.read_text(path)? == raw
+            }
+        }
+    }
+}
+
+test "TXT legacy chapters and genuine prologue and Markdown level one chapters remain readable" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-legacy-text")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let txt = std.path.join(tmp.path(),"海の旅.txt")
+        std.sys.write_text(txt,"海の旅\n\n第一章 朝\n\n港。\n\n第二章 夜\n\n星。\n")?
+        let old = import_text(s,txt)?
+        assert old.title == "海の旅"
+        assert old.chapters.len() == 2
+        assert old.chapters[0].title == "第一章 朝"
+        let prologue = "序章\n\n港。\n\n第一章 朝\n朝日。"
+        std.sys.write_text(txt,prologue)?
+        let p = import_text(s,txt)?
+        assert p.chapters.len() == 2
+        assert p.chapters[0].title == "序章"
+        assert p.chapters[0].body == "\n港。\n\n"
+        assert std.sys.Fs.read_text(txt)? == prologue
+        let prose = "海の旅\n\n港の風が吹く。\n\n鳥が飛ぶ。\n\n波が立つ。\n\n空が青い。\n"
+        std.sys.write_text(txt,prose)?
+        let unheaded = import_text(s,txt)?
+        assert unheaded.chapters.len() == 1
+        assert unheaded.chapters[0].body == prose
+        let md = std.path.join(tmp.path(),"海の旅.md")
+        std.sys.write_text(md,"# 朝\n港。\n## 波止場\n猫。\n# 夜\n星。")?
+        let chapters = import_text(s,md)?
+        assert chapters.title == "海の旅"
+        assert chapters.chapters.len() == 2
+        assert chapters.chapters[0].body == "港。\n## 波止場\n猫。\n"
+        assert chapters.chapters[1].title == "夜"
+    }
+}
+
+test "Markdown and EPUB respect code fence marker length and closing suffix" {
+    provide { std.sys.Host } {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-fences")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let path = std.path.join(tmp.path(),"海の旅.md")
+        let code = "````md\n```\n## 引用その一\n```` suffix\n## 引用その二\n~~~~~\n`````\n   ~~~~example\n~~~\n## 引用その三\n~~~~ suffix\n## 引用その四\n````\n  ~~~~  \n### 本当の節\n"
+        std.sys.write_text(path,"# 海の旅\n## 朝\n$code## 夜\n星。")?
+        let p = import_text(s,path)?
+        assert p.chapters.len() == 2
+        assert p.chapters[0].body == code
+        assert p.chapters[1].title == "夜"
+        let epub = publish_epub(s,p.id)?
+        let entries = read_epub_entries(std.sys.Fs.read(epub)?)?
+        let first = epub_entry_text(entries,"EPUB/chapter1.xhtml")?
+        assert first.contains("## 引用その一")
+        assert first.contains("## 引用その二")
+        assert first.contains("## 引用その三")
+        assert first.contains("## 引用その四")
+        assert !first.contains("<h3>")
+        assert first.contains("<h4>本当の節</h4>")
+        assert epub_entry_text(entries,"EPUB/chapter2.xhtml")?.contains("<h1>夜</h1>")
+    }
+}

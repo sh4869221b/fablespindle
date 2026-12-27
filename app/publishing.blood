@@ -35,15 +35,16 @@ pub fn publishing_view(mut f:app.ui.Frame, s:AppState, mut y:f64, mut side:f64) 
         paragraph(mut f,.Right,mut side,s.published)
     }
     heading(mut f,.Center,mut y,"EPUB 出版設定")
-    let vertical = studio.get(s.project.meta,"EPUB 文字組み") == "縦書き"
+    let direction = studio.get(s.project.meta,"EPUB 文字組み")
     let toc = studio.get(s.project.meta,"EPUB 目次") != "Off"
-    let mode = if vertical { "縦書き" } else { "横書き" }
+    let mode = match direction { "縦書き" => "縦書き", "判別不能" => "判別不能（出力時は横書き）", _ => "横書き" }
     row(mut f,.Center,mut y,48.0,card_item(.Item,"文字組み",mode,"publish-direction",0))
     row(mut f,.Center,mut y,48.0,card_item(.Item,"本文内の目次ページ",if toc { "有効" } else { "無効" },"publish-toc",0))
     caption(mut f,.Center,mut y,"表紙・口絵は PNG / JPEG のパスを指定します。")
     let fields = epub_fields()
     for i in 0..fields.len() {
-        entry(mut f,.Center,mut y,fields[i],epub_setting(s.project,fields[i]),"publish-edit",i)
+        let name = if fields[i] == "言語" { "言語（主言語を先頭に「、」区切り）" } else { fields[i].clone() }
+        entry(mut f,.Center,mut y,name,epub_setting(s.project,fields[i]),"publish-edit",i)
     }
 }
 
@@ -58,9 +59,7 @@ pub fn publishing_action(mut b:Book,cmd:Action) -> bool needs {std.sys.Clock} fa
     if cmd.id == "apply" && b.work.nav.key == "publish-field" && b.work.nav.index < fields.len() {
         let key = fields[b.work.nav.index]
         let value = b.field.body.trim()
-        if key == "言語" && !value.is_empty() && !store.valid_epub_lang(value) {
-            fail store.Error { message:"ja、en、ja-JP などの言語タグを入力してください" }
-        }
+        if key == "言語" && !value.is_empty() { value = std.text.join(store.epub_languages(value)?,"、") }
         if key == "表紙" || key == "口絵" {
             if !value.is_empty() && !std.path.is_abs(value) { fail store.Error { message:"画像の絶対パスを指定してください" } }
         }

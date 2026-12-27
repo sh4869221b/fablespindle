@@ -293,15 +293,8 @@ pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
                 studio.set(mut p.meta,"EPUB 表紙",std.path.join(folder,item.path))
             }
         }
-        if item.kind == "text/css" {
-            let data = files[epub_file(files,item.path)?].bytes
-            let text = (try std.text.from_utf8_slice(data)).ok() ?? ""
-            if text.contains("vertical-rl") {
-                studio.set(mut p.meta,"EPUB 文字組み","縦書き")
-            }
-        }
     }
-    if studio.get(p.meta,"EPUB 文字組み").is_empty() { studio.set(mut p.meta,"EPUB 文字組み","横書き") }
+    let writing = ""
     for i in nodes[spine].children {
         if nodes[i].name != "itemref" { continue }
         let idref = epub_attr(nodes[i],"idref")
@@ -310,6 +303,11 @@ pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
         if item.kind != "application/xhtml+xml" && item.kind != "text/html" { continue }
         let document = epub_document(files,item.path)?
         let chapters = epub_chapters(document,item,toc,mut p,folder,guide)?
+        if !chapters.is_empty() {
+            let mode = epub_document_writing(files,document,item.path)?
+            if writing.is_empty() { writing = mode }
+            else if !mode.is_empty() && writing != mode { writing = "判別不能" }
+        }
         for chapter in mut chapters {
             chapter.id = new_id()?
             chapter.created = now
@@ -317,7 +315,11 @@ pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
             p.chapters.push(chapter.clone())
         }
     }
+    studio.set(mut p.meta,"EPUB 文字組み",if writing.is_empty() { "判別不能" } else { writing })
     if p.chapters.is_empty() { fail Error {message:"EPUBに取り込める本文がありません"} }
+    for material in manuscript_images(p).items_view() {
+        let _ = epub_file(files,material["assets/epub/".len()..])?
+    }
     try { std.sys.Fs.create_dir(directory)? } catch {
         std.sys.IoError {path:failed_path,kind} => fail Error {message:"EPUBを保存する新規作品フォルダーを作成できません: $failed_path $kind"}
     }
