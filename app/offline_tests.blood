@@ -111,6 +111,15 @@ test "scroll and autosave between Mozc deletion and preedit leave a cancelled co
             assert saved.chapters[0].marks[0].start == 6 && saved.chapters[0].marks[0].end == 12
             assert b.doc.body == "海の灯台。" && b.doc.edits == 0 && b.doc.cursor == 12 && b.doc.anchor == 12
             assert store.recovery(s,p.id)?.is_none()
+
+            let edits = b.doc.edits
+            ctl.ime.pending = app.ime.Pending {after:3}
+            assert app.ime.event(c,mut ctl.ime,mut b.doc,done,text_target(b))?
+            request_quit(mut b)
+            if b.doc.edits != edits { edited_chapter(mut b) }
+            assert tick(mut b,mut l,models,disk)
+            idle_disk(mut b,mut l,disk)?
+            assert store.load(s,p.id)?.chapters[0].body == "海の灯台"
         }
     }
 }

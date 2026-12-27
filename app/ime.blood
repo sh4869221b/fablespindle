@@ -85,6 +85,7 @@ pub fn event(c: app.wire.Connection, mut input: Input, mut doc: app.editor.Edito
             return true
         },
         1 => {
+            if editable { app.editor.finish_deletion(mut doc) }
             input = Input { serial: input.serial }
             app.editor.cancel(mut doc)
             return true
@@ -213,6 +214,29 @@ test "standalone IME deletion settles once and direct commits include text outsi
     assert doc.body == "新丙"
     app.editor.undo(mut doc)
     assert doc.body == "甲乙丙" && app.editor.selected(doc) == "乙"
+}
+
+test "leaving a text input settles a bare deletion but cancels an active preedit" {
+    provide {std.sys.Host,std.os.Libc,std.Unsafe,app.wire.Unix} {
+        let c = app.wire.open(-1)?
+        defer app.wire.close(c)
+        let leave = app.wire.Event {id:8,opcode:1,data:app.wire.words([3]).into_vec()}
+        for editing in [false,true] {
+            let input = Input {entered:true,active:true}
+            let doc = app.editor.new("灯台。")
+            app.editor.navigate(mut doc,.Finish,false)
+            apply(mut doc,Pending {before:3})
+            if editing { apply(mut doc,Pending {preedit:"、"}) }
+            assert event(c,mut input,mut doc,leave,true)?
+            assert !app.editor.composing(doc)
+            if editing { assert doc.edits == 0 && doc.body == "灯台。" }
+            else {
+                assert doc.edits == 1 && doc.body == "灯台"
+                app.editor.undo(mut doc)
+                assert doc.body == "灯台。"
+            }
+        }
+    }
 }
 
 test "preedit echo stops after matching done without losing a delayed update" {
