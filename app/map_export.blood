@@ -51,11 +51,20 @@ priv fn map_svg(p:studio.Project) -> str {
         let e = m.edges[edge.index]
         let x = (edge.a.x+edge.b.x)/2.0
         let y = (edge.a.y+edge.b.y)/2.0-7.0
+        let font_size = if edge.label_limit is .Some(limit) { "${std.num.min(11.0,limit/std.num.max(1.0,std.text.grapheme_count(e.relation).to_f64()))}" } else { "11" }
         doc.push("""
     <g>
       <title>${xml(e.relation)} — ${xml(e.evidence)}</title>
       <line x1="${edge.a.x}" y1="${edge.a.y}" x2="${edge.b.x}" y2="${edge.b.y}" stroke="#748881" stroke-width="1.5" marker-end="url(#arrow)"/>
-      <text x="$x" y="$y" fill="#4d6960" font-size="11" text-anchor="middle">${xml(e.relation)}</text>
+""")
+        if edge.label_limit is .Some(_) {
+            let width = app.mapgfx.relation_width(edge,e.relation,1.0)
+            doc.push("""
+      <rect x="${x-width/2.0-3.0}" y="${y-11.0}" width="${width+6.0}" height="15" fill="#f3f5f1"/>
+""")
+        }
+        doc.push("""
+      <text x="$x" y="$y" fill="#4d6960" font-size="$font_size" text-anchor="middle">${xml(e.relation)}</text>
     </g>
 """)
     }

@@ -209,7 +209,7 @@ priv fn labels(cr:u64,m:studio.MindMap,l:Layout,camera:Camera,colors:ColorTheme,
     if z < 0.3 && !exporting { return }
     for edge in l.edges {
         let relation = m.edges[edge.index].relation
-        let width = std.num.clamp(std.text.grapheme_count(relation).to_f64()*11.0*z,12.0*z,132.0*z)
+        let width = relation_width(edge,relation,z)
         let x = (edge.a.x+edge.b.x-width)/2.0
         let y = (edge.a.y+edge.b.y)/2.0-7.0*z
         fill_color(cr,colors.background)

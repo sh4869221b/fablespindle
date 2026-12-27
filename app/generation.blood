@@ -226,7 +226,12 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
         prompt:instruction, context, parameters:params, seed:options.seed, status:"生成中", created:std.sys.Clock.wall().ns
     }
     if j.kind == "Rewrite" { record.before = j.source.clone() }
-    let source = if section { s.project.chapters[index].body.clone() } else if writing { "" } else { j.source.clone() }
+    let source = if section { s.project.chapters[index].body.clone() }
+        else if j.kind == "Map" && operation == "アイデアから生成" { studio.get(s.project.idea,"基本アイデア") }
+        else if writing { "" } else { j.source.clone() }
+    let map_source:Option<studio.MapNode> = if j.kind == "Map" && (operation == "要約" || operation == "再構成") {
+        .Some(s.project.map.nodes[studio.map_index(s.project.map,id)].clone())
+    } else { .None }
     if section {
         record.parameters.push("  本文範囲 ${j.offset}〜$end / ${source.len()} bytes")
         if end == source.len() { record.before = source.clone() }
@@ -234,7 +239,7 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     let chapter = kind.is_none() && (j.kind == "Generate" || j.kind == "Variant") && operation != "続きを執筆"
     if chapter { record.before = s.project.chapters[index].body.clone() }
     (Run { record,kind,multiple,entity_id:id,selected_key,start:if section { j.offset } else { j.start },
-        end:if section { end } else { j.end },source,limit:options.max_tokens,mapping:j.kind == "Map",
+        end:if section { end } else { j.end },source,limit:options.max_tokens,mapping:j.kind == "Map",map_source,
         derivative:if j.kind == "Derivative" { j.target.clone() } else { "" },derivative_state,
         rewrite:j.kind == "Rewrite",continuation:j.kind == "Rewrite" && j.target == "1",whole:chapter || studio.get(j.options,"対象") == "章全体" }, move options)
 }
@@ -327,7 +332,7 @@ priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
         b.work.generation.proposals = move choices
         b.work.generation.candidate = 0
         if b.work.nav.dialog.is_empty() && !app.editor.composing(b.doc) && !b.work.quitting {
-            dialog(mut b,"proposal","$operation  ·  内容の確認","",0)
+            proposal_dialog(mut b,"$operation  ·  内容の確認")
         }
         notice(mut b.work,"候補を生成しました。内容を確認して採用できます",false)
     } else if j.status == "Pending" {

@@ -1,0 +1,121 @@
+namespace app
+
+priv fn map_generation_book() -> Book {
+    let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
+    b.work.nav.page = .Map
+    b.work.project = studio.Project { id:"p",title:"港",idea:[studio.Field {key:"基本アイデア",value:"霧の中の灯台"}],
+        map:studio.MindMap { nodes:[studio.MapNode {id:"a",title:"別案",description:"霧の中の灯台",evidence:"取材"},
+            studio.MapNode {id:"b",title:"島",x:300}], edges:[studio.MapEdge {from_id:"a",to_id:"b",relation:"渡る"}] } }
+    b.work.model.loaded = .Some(inference.Capabilities {model_name:"fake",device:"fake",backend:"fake",architecture:"fake",quantization:"",context:8192})
+    b
+}
+
+test "map AI uses the original basic idea as a distinct reusable hub and preserves manual links" {
+    provide {std.sys.Host} {
+        let b = map_generation_book()
+        let j = new_job(b.work,"Map","アイデアから生成")?
+        for pass in 0u64..3u64 {
+            let (run,_) = prepare_run(b.work,.None,j.operation,j)?
+            for label in ["船","旅人","嵐"] {
+                run.map_nodes.push(studio.MapCandidate {title:"$label $pass",kind:"Idea",description:"港に向かう",tags:"海",relation:"関連",evidence:"創作案"})
+            }
+            if pass == 1 { studio.set(mut b.work.project.idea,"基本アイデア","山の観測所") }
+            map_accept(mut b.work,run)?
+            let m = b.work.project.map
+            assert m.nodes[0].title == "別案" && m.nodes[0].origin.is_empty()
+            assert m.edges[0].from_id == "a" && m.edges[0].to_id == "b" && m.edges[0].relation == "渡る"
+            assert m.nodes[2].origin == "作品の基本アイデア" && m.nodes[2].description == "霧の中の灯台"
+            assert m.nodes[2].y != m.nodes[0].y
+            if pass == 2 {
+                assert m.nodes.len() == 13 && m.nodes[9].description == "山の観測所"
+            } else { assert m.nodes.len() == 6+3*pass }
+            assert m.edges.len() == 4+3*pass
+            for i in 1..m.edges.len() {
+                assert m.edges[i].from_id == m.nodes[if i <= 6 { 2u64 } else { 9u64 }].id
+            }
+        }
+    }
+}
+
+priv fn start_map_update(mut b:Book,operation:str) needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let j = new_job(b.work,"Map",operation)?
+    j.target = "a"
+    j.status = "Running"
+    let (run,_) = prepare_run(b.work,.None,operation,j)?
+    b.work.jobs.push(move j)
+    b.work.generation.current = .Some(move run)
+    let reply:Vec<studio.MapCandidate> = [studio.MapCandidate {title:"航海",kind:"Event",description:"船が出発する。",tags:"海",relation:"関連",evidence:"創作案"}]
+    b.work.model.output = std.json.encode(reply)
+}
+
+test "map AI compares manual edits on completion and checks the displayed version before replacement or rejection" {
+    provide {std.sys.Host} {
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let l = app.layout.Layout {}
+        for operation in ["要約","再構成"] {
+            let b = map_generation_book()
+            start_map_update(mut b,operation)?
+            if operation == "要約" { b.work.project.map.nodes[0].evidence = "聞き取り" }
+            else { b.work.project.map.nodes[0].title = "手書きの題" }
+            completed_generation(mut b,disk)
+            assert b.work.nav.dialog == "proposal"
+            let f = app.ui.Frame {}
+            app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:true})
+            let y = 0.0
+            candidate_view(mut f,b.work,mut y)
+            let edit = if operation == "要約" { "聞き取り" } else { "手書きの題" }
+            assert (for item in f.items { if item.name.contains(edit) { break true } } else { false })
+            assert (for item in f.items { if item.name.contains("船が出発する。") { break true } } else { false })
+            assert (for item in f.items { if item.action == "map-replace" { break true } } else { false })
+            assert !(for item in f.items { if item.action == "accept" { break true } } else { false })
+            assert (try generation_action(mut b,mut l,models,disk,Action {id:"accept"})).is_err()
+            b.work.project.map.nodes[0].description = "港での手編集"
+            assert (try generation_action(mut b,mut l,models,disk,Action {id:"map-replace"})).is_err()
+            assert b.work.generation.review.is_some() && b.work.map.undo.is_empty() && b.work.history[0].status == "生成完了"
+            assert generation_action(mut b,mut l,models,disk,Action {id:"review"})?
+            if operation == "要約" {
+                assert generation_action(mut b,mut l,models,disk,Action {id:"reject"})?
+                assert b.work.history[0].status == "却下" && b.work.map.undo.is_empty()
+                assert b.work.project.map.nodes[0].evidence == "聞き取り"
+            } else {
+                assert generation_action(mut b,mut l,models,disk,Action {id:"map-replace"})?
+                assert b.work.history[0].status == "採用" && b.work.project.map.nodes[0].origin.contains(b.work.history[0].id)
+                assert b.work.project.map.nodes[0].title == "航海" && b.work.project.map.nodes[0].evidence == "創作案"
+                assert map_action(mut b,Action {id:"map-undo"})?
+                assert b.work.project.map.nodes[0].title == "手書きの題" && b.work.project.map.nodes[0].evidence == "取材"
+            }
+            assert b.work.project.map.nodes[0].description == "港での手編集" && b.work.generation.review.is_none()
+        }
+    }
+}
+
+test "map AI updates the original node after movement or other edits and refuses a deleted target" {
+    provide {std.sys.Host} {
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let l = app.layout.Layout {}
+        let b = map_generation_book()
+        start_map_update(mut b,"要約")?
+        b.work.project.map.nodes[0].x = 150
+        b.work.project.map.nodes[0].collapsed = true
+        b.work.project.map.nodes[1].title = "新しい島"
+        b.work.map.selected = ["b"]
+        completed_generation(mut b,disk)
+        assert generation_action(mut b,mut l,models,disk,Action {id:"accept"})?
+        let current = b.work.project.map.nodes[0]
+        assert current.title == "別案" && current.description == "船が出発する。" && current.evidence == "創作案"
+        assert current.x == 150 && current.collapsed && b.work.project.map.nodes[1].title == "新しい島"
+        start_map_update(mut b,"再構成")?
+        studio.map_remove(mut b.work.project.map,["a"])
+        completed_generation(mut b,disk)
+        assert (try generation_action(mut b,mut l,models,disk,Action {id:"accept"})).is_err()
+        assert (try generation_action(mut b,mut l,models,disk,Action {id:"map-replace"})).is_err()
+        assert b.work.project.map.nodes.len() == 1 && b.work.project.map.nodes[0].title == "新しい島"
+        assert b.work.generation.review.is_some() && b.work.history[1].status == "生成完了"
+    }
+}

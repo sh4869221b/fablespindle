@@ -18,6 +18,11 @@ pub struct DrawEdge {
     pub index: u64
     pub a: app.layout.Point
     pub b: app.layout.Point
+    pub label_limit: Option<f64> = .None
+}
+
+pub fn relation_width(edge:DrawEdge,relation:str,zoom:f64) -> f64 {
+    std.num.clamp(std.text.grapheme_count(relation).to_f64()*11.0*zoom,12.0*zoom,(edge.label_limit ?? 132.0)*zoom)
 }
 
 pub struct Layout {
@@ -60,6 +65,14 @@ pub fn layout(m:studio.MindMap, camera:Camera, w:f64, h:f64, respect_folds:bool)
         let rect = node_rect(m.nodes[i],camera)
         if intersects(rect,view) { result.nodes.push(DrawNode { index:i, rect }) }
     }
+    let outgoing = Vec.filled<Set<u64>>(m.nodes.len(),Set.new<u64>())
+    for edge in m.edges {
+        let a = index.lookup(edge.from_id) ?? std.u64.MAX
+        let b = index.lookup(edge.to_id) ?? std.u64.MAX
+        if a >= visible.len() || b >= visible.len() || !visible[a] || !visible[b] { continue }
+        if respect_folds && m.nodes[a].collapsed { continue }
+        let _ = outgoing[a].insert(b)
+    }
     for i in 0..m.edges.len() {
         let edge = m.edges[i]
         let a = index.lookup(edge.from_id) ?? std.u64.MAX
@@ -70,8 +83,32 @@ pub fn layout(m:studio.MindMap, camera:Camera, w:f64, h:f64, respect_folds:bool)
         let last = node_rect(m.nodes[b],camera)
         let p = endpoint(first,center(last))
         let q = endpoint(last,center(first))
+        let label_limit: Option<f64> = .None
+        if a != b && outgoing[b].contains(a) {
+            // Opposite routes use opposite ports on the same rectangle sides.
+            // Limit vertical-route labels so their horizontal areas remain separate.
+            let from = center(first)
+            let to = center(last)
+            let dx = to.x-from.x
+            let dy = to.y-from.y
+            if std.f64.abs(dx)/first.w >= std.f64.abs(dy)/first.h {
+                let offset = 24.0*camera.zoom
+                let direction = if dx >= 0.0 { 1.0 } else { -1.0 }
+                let room = first.h/2.0-offset
+                p.y = from.y+std.num.clamp(p.y-from.y,-room,room)+offset*direction
+                q.y = to.y+std.num.clamp(q.y-to.y,-room,room)+offset*direction
+                label_limit = .Some(132.0)
+            } else {
+                let offset = 48.0*camera.zoom
+                let direction = if dy >= 0.0 { -1.0 } else { 1.0 }
+                let room = first.w/2.0-offset
+                p.x = from.x+std.num.clamp(p.x-from.x,-room,room)+offset*direction
+                q.x = to.x+std.num.clamp(q.x-to.x,-room,room)+offset*direction
+                label_limit = .Some(88.0)
+            }
+        }
         let line = app.ui.rect(std.num.min(p.x,q.x),std.num.min(p.y,q.y),std.f64.abs(q.x-p.x),std.f64.abs(q.y-p.y))
-        if intersects(line,view) { result.edges.push(DrawEdge { index:i, a:p,b:q }) }
+        if intersects(line,view) { result.edges.push(DrawEdge { index:i, a:p,b:q,label_limit }) }
     }
     result
 }

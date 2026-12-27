@@ -337,6 +337,9 @@ priv fn planning_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         let target = entity_index(s.project,link.target)
         let name = if target < s.project.entities.len() { s.project.entities[target].name.clone() } else { link.target.clone() }
         row(mut f,.Right,mut side,48.0,card_item(.Item,name,link.kind,"planning-follow",target))
+        if !link.evidence.is_empty() {
+            paragraph(mut f,.Right,mut side,"相手のID: ${link.target}\n関係の根拠: ${link.evidence}")
+        }
         row(mut f,.Right,mut side,36.0,card_item(.Button,"関係を解除","","planning-unlink",n))
     }
     entity_evidence(mut f,s,mut side,e)
@@ -473,6 +476,7 @@ priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sy
                 copy.name.push("（複製）")
                 copy.created = now
                 copy.updated = now
+                copy.fields.retain({ field => field.key != "マインドマップID" })
                 let links = std.mem.replace(mut copy.links,Vec.new<studio.Link>())
                 b.work.project.entities.push(move copy)
                 let index = b.work.project.entities.len()-1
