@@ -68,6 +68,7 @@ priv fn category_items(mut f:app.ui.Frame,s:AppState,mut y:f64,width:f64,columns
         let category = if i == 0 { "" } else { categories[i-1].clone() }
         let count = 0u64
         for fact in s.project.facts {
+            if fact.decision == "区間根拠" { continue }
             if (s.analysis.run.is_empty() || fact.run_id == s.analysis.run) && (category.is_empty() || fact.category == category) { count += 1 }
         }
         let label = if category.is_empty() { "すべて" } else { studio.analysis.category_label(category) }
@@ -164,6 +165,19 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     } else if chapter < s.project.chapters.len() {
         let c = s.project.chapters[chapter]
         caption(mut f,.Right,mut side,chapter_heading(chapter,c.title))
+        if !fact.parts.is_empty() {
+            caption(mut f,.Right,mut side,if fact.category == "State" { "章末の状態と区間ごとの推移" } else { "章全体の候補と区間ごとの根拠" })
+            for source in fact.parts {
+                if source >= s.project.facts.len() { continue }
+                let part = s.project.facts[source]
+                if part.chapter_id != fact.chapter_id || part.run_id != fact.run_id { continue }
+                paragraph(mut f,.Right,mut side,"${part.value}  ·  ${part.confidence}%")
+                if !part.evidence.is_empty() { paragraph(mut f,.Right,mut side,part.evidence) }
+                if part.end > part.start {
+                    row(mut f,.Right,mut side,36.0,card_item(.Button,"原文へ  ${part.start} – ${part.end}","","planning-evidence",source))
+                }
+            }
+        }
         if fact.end > fact.start {
             caption(mut f,.Right,mut side,"UTF-8 範囲  ${fact.start} – ${fact.end}")
         }
@@ -172,10 +186,12 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
             if !evidence_current(s.project,fact) {
                 row(mut f,.Right,mut side,36.0,card_item(.Warning,"本文で現在の根拠を照合できません","","",0))
             }
-        } else {
+        } else if fact.parts.is_empty() {
             paragraph(mut f,.Right,mut side,if fact.end > fact.start { "引用本文は保存されていません。" } else { "原文と照合できる引用がありません。" })
         }
-        row(mut f,.Right,mut side,36.0,card_item(.Button,"本文の該当箇所へ","","planning-evidence",i))
+        if fact.parts.is_empty() || fact.end > fact.start {
+            row(mut f,.Right,mut side,36.0,card_item(.Button,"本文の該当箇所へ","","planning-evidence",i))
+        }
     } else if fact.category == "Metadata" && fact.chapter_id.is_empty() {
         paragraph(mut f,.Right,mut side,"全章の要点から作成した書誌候補です。生成履歴から入力を確認できます。")
     } else { paragraph(mut f,.Right,mut side,"元の章が見つかりません。") }

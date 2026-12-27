@@ -1,0 +1,39 @@
+namespace app
+
+priv fn analysis_in_progress(j:studio.Job) -> bool {
+    if j.stage == "詳細レビュー" { return j.offset > 0 || review_pass(j) > 0 }
+    j.offset > 0 || (std.num.parse_u64(studio.get(j.options,"抽出段階")) ?? 0u64) > 0
+}
+
+// A saved offset can only be reused with the exact chapter that produced it.
+// Keep old candidates in place so decisions and references remain intact.
+priv fn reset_changed_analysis(mut w:Work) -> bool {
+    let detailed = w.job.stage == "詳細レビュー"
+    if !detailed && (w.job.stage != "本文解析" || w.job.end > 0) { return false }
+    let n = outline_find(w.project,w.job.chapter_id)
+    if n >= w.project.chapters.len() { return false }
+    let body = w.project.chapters[n].body
+    if !(analysis_in_progress(w.job) || !w.job.source.is_empty()) { return false }
+    if !w.job.source.is_empty() && w.job.source == body { return false }
+    if detailed {
+        for finding in mut w.project.findings {
+            if finding.chapter_id == w.job.chapter_id && !finding.source_run.is_empty() && finding.fact_index == std.u64.MAX {
+                finding.previous = true
+            }
+        }
+        studio.set(mut w.job.options,"レビュー段階","0")
+    } else {
+        for fact in mut w.project.facts {
+            if fact.chapter_id == w.job.chapter_id && fact.run_id == w.job.id { fact.superseded = true }
+        }
+        w.project.chapters[n].analyzed = false
+        studio.set(mut w.job.options,"抽出段階","0")
+    }
+    w.job.offset = 0
+    w.job.source = ""
+    w.job.generation_id = ""
+    studio.set(mut w.job.options,"JSON修復","")
+    w.job.attempts = 0
+    w.job.status = "Pending"
+    true
+}

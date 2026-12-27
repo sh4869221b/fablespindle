@@ -26,6 +26,7 @@ priv fn analysis_policy(s:AppState) -> str {
 priv fn analysis_visible(s:AppState,index:u64) -> bool {
     if index >= s.project.facts.len() { return false }
     let f = s.project.facts[index]
+    if f.decision == "区間根拠" { return false }
     if s.analysis.updates_only && (f.superseded || studio.analysis.entity_kind(f.category).is_empty() || f.decision != "未確認") { return false }
     (s.analysis.category.is_empty() || f.category == s.analysis.category) &&
         (s.analysis.run.is_empty() || f.run_id == s.analysis.run)
@@ -47,14 +48,22 @@ priv fn analysis_mutable(s:AppState) fails {store.Error} {
     }
 }
 
-priv fn evidence_current(p:studio.Project,f:studio.Fact) -> bool {
-    let n = outline_find(p,f.chapter_id)
-    if n >= p.chapters.len() || f.end <= f.start || f.evidence.is_empty() { return false }
-    let body = p.chapters[n].body
-    f.end <= body.len() && body.is_char_boundary(f.start) && body.is_char_boundary(f.end) &&
+priv fn cited_text_matches(body:str,f:studio.Fact) -> bool {
+    f.end > f.start && !f.evidence.is_empty() && f.end <= body.len() && body.is_char_boundary(f.start) && body.is_char_boundary(f.end) &&
         body[f.start..f.end] == f.evidence
 }
 
+priv fn evidence_current(p:studio.Project,f:studio.Fact) -> bool {
+    let n = outline_find(p,f.chapter_id)
+    if n >= p.chapters.len() { return false }
+    let body = p.chapters[n].body
+    for index in f.parts {
+        if index >= p.facts.len() { return false }
+        let original = p.facts[index]
+        if original.chapter_id != f.chapter_id || original.run_id != f.run_id || !cited_text_matches(body,original) { return false }
+    }
+    (!f.parts.is_empty() && f.end == 0) || cited_text_matches(body,f)
+}
 priv fn register_appearance(mut p:studio.Project,index:u64,chapter_id:str) {
     let n = outline_find(p,chapter_id)
     if n >= p.chapters.len() { return }

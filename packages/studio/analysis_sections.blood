@@ -1,0 +1,72 @@
+namespace studio.analysis
+
+// Section observations stay at their original indices for history and evidence
+// navigation. Only the chapter proposal is offered for a new decision.
+pub fn consolidate_chapter(mut p:studio.Project,run:str,chapter:str) {
+    let pending = Vec.new<u64>()
+    for i in 0..p.facts.len() {
+        let f = p.facts[i]
+        if f.run_id != run || f.chapter_id != chapter || f.superseded || f.decision != "未確認" ||
+            f.segment_start == std.u64.MAX || !f.detached_from.is_empty() { continue }
+        if f.category == "State" || f.category == "Summary" || (f.category == "Outline" && f.key != "タイトル") {
+            pending.push(i)
+        }
+    }
+    let seen = Set.new<str>()
+    for index in pending {
+        let first = p.facts[index]
+        if !seen.insert("${first.category}/${first.key}") { continue }
+        let parts = Vec.new<u64>()
+        for i in pending {
+            if p.facts[i].category == first.category && p.facts[i].key == first.key { parts.push(i) }
+        }
+        if parts.len() < 2 { continue }
+        parts.sort_by(|a:u64,b:u64| -> std.Ordering {
+            let order = p.facts[a].segment_start.cmp(p.facts[b].segment_start)
+            if order == .Equal { p.facts[a].start.cmp(p.facts[b].start) } else { order }
+        })
+        let earliest = p.facts[parts[0]]
+        let last = p.facts[parts[parts.len()-1]]
+        if earliest.segment_start == last.segment_start { continue }
+        let proposal = last.clone()
+        let values = Vec.new<str>()
+        let conflict = false
+        let previous = parts[0]
+        for i in parts {
+            let f = p.facts[i]
+            // Order between sections is known. Conflicting states within one
+            // section, or without a verifiable source, still require review.
+            if f.category == "State" && (f.end <= f.start || f.classification != "Explicit" ||
+                (f.segment_start == p.facts[previous].segment_start && f.value != p.facts[previous].value)) {
+                conflict = true
+                break
+            }
+            if !values.contains(f.value) { values.push(f.value.clone()) }
+            if f.category != "State" {
+                proposal.confidence = std.num.min(proposal.confidence,f.confidence)
+                if f.classification == "Unknown" { proposal.classification = "Unknown" }
+            }
+            previous = i
+        }
+        if conflict { continue }
+        let retain_last = proposal.category == "State" || values.len() == 1
+        let last_index = parts[parts.len()-1]
+        if retain_last {
+            let _ = parts.pop() ?? continue
+        } else {
+            proposal.value = std.text.join(values,"\n")
+            proposal.start = 0
+            proposal.end = 0
+            proposal.evidence = ""
+            if proposal.classification != "Unknown" { proposal.classification = "Inferred" }
+        }
+        for i in parts {
+            p.facts[i].decision = "区間根拠"
+            p.facts[i].superseded = true
+        }
+        proposal.parts = move parts
+        proposal.segment_start = std.u64.MAX
+        if retain_last { p.facts[last_index] = move proposal }
+        else { p.facts.push(move proposal) }
+    }
+}

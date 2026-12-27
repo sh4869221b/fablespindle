@@ -38,7 +38,7 @@ pub fn strong(f:studio.Fact,threshold:u32) -> bool {
 }
 
 priv fn active_candidate(f:studio.Fact) -> bool {
-    f.detached_from.is_empty() && f.decision != "却下" && f.decision != "修正済み"
+    !f.superseded && f.detached_from.is_empty() && f.decision != "却下" && f.decision != "修正済み"
 }
 
 // High-certainty aliases observed elsewhere in the run suggest a common
@@ -216,7 +216,7 @@ pub fn reconcile(p:studio.Project,run_id:str,threshold:u32,merge_policy:str) -> 
     let names = Vec.new<str>()
     for fact in p.facts { names.push(canonical_name(p,fact,threshold)) }
     for i in 0..p.facts.len() {
-        if run_id.is_empty() || p.facts[i].run_id == run_id {
+        if p.facts[i].decision != "区間根拠" && (run_id.is_empty() || p.facts[i].run_id == run_id) {
             results.push(compare(p,i,threshold,merge_policy,names,true))
         }
     }

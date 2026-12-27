@@ -20,6 +20,8 @@ pub struct Fact {
     pub superseded:bool = false
     pub entity_id:str = ""
     pub relation_target_id:str = ""
+    pub segment_start:u64 = std.u64.MAX
+    pub parts:Vec<u64> = []
 }
 
 test "older project JSON retains its chapters and starts without analysis or map data" {
