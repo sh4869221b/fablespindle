@@ -34,6 +34,26 @@ test "a narrow inspector never redirects input to the hidden manuscript after a 
     assert desktop_key(mut b,mut l,65307,0,false,false)
     arrange(mut b,w)
     assert text_target(b)
+    // A wide layout can display both panes while the narrow inspector
+    // preference is still set. Resizing must end the current conversion.
+    w.width = 1280
+    b.work.frame.narrow_right = true
+    arrange(mut b,w)
+    assert text_target(b)
+    app.editor.place(mut b.doc,3,false)
+    assert app.editor.reconvert(mut b.doc,3,0)
+    app.editor.compose(mut b.doc,"うみ",6)
+    w.width = 800
+    arrange(mut b,w)
+    assert !text_target(b) && b.doc.preedit.is_empty() && b.doc.cursor == 3 && b.doc.anchor == 3
+    let focus = b.work.frame.focus
+    assert desktop_key(mut b,mut l,65289,0,false,false)
+    assert b.work.frame.focus != focus
+    assert desktop_key(mut b,mut l,65293,0,false,false)
+    assert !b.work.action.id.is_empty() && b.doc.body == "海と山。" && b.doc.edits == 0
+    assert desktop_key(mut b,mut l,65307,0,false,false)
+    arrange(mut b,w)
+    app.editor.place(mut b.doc,0,false)
     assert desktop_key(mut b,mut l,0,0x78ba,false,false)
     assert b.doc.body == "確海と山。"
     app.editor.undo(mut b.doc)
