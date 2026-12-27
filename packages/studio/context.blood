@@ -300,7 +300,19 @@ fn summaries(mut text: str, limit: u64, p: studio.Project, chapter: u64, instruc
     }
 }
 
-pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, context: u32, max_tokens: u32) -> str fails { TooLong } {
+pub fn draft_fields(p:studio.Project,run:str,chapter:str,category:str) -> Vec<studio.Field> {
+    let result = Vec.new<studio.Field>()
+    for fact in p.facts {
+        if fact.run_id == run && fact.chapter_id == chapter && fact.category == category &&
+            fact.decision == "未確認" && !fact.superseded && fact.detached_from.is_empty() {
+            studio.set(mut result,fact.key,fact.value)
+        }
+    }
+    result
+}
+
+pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, context: u32, max_tokens: u32,
+    draft_run:str = "") -> str fails { TooLong } {
     // Gemma 4 turn markers, caller-supplied separators and BOS/EOG are reserved
     // even when their exact token count is smaller.
     let required = max_tokens.to_u64()+instruction.len()+operation.len()+128
@@ -332,6 +344,17 @@ pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, 
         fields(mut text,cap,p.idea,160)
     }
     current_outline(mut text,section_end(text,budget,if writing { 15 } else if analysis { 9 } else if entity_edit { 8 } else { 18 }),p,chapter)
+    if !draft_run.is_empty() && chapter > 0 && chapter <= p.chapters.len() {
+        let prior = p.chapters[chapter-1]
+        for (category,heading) in [("Summary","下書き章要約"),("State","下書き Story State")] {
+            let draft = draft_fields(p,draft_run,prior.id,category)
+            if draft.is_empty() { continue }
+            let limit = section_end(text,budget,6)
+            let start = text.len()
+            line(mut text,limit,label_chapter(prior,heading),"未承認",24)
+            if text.len() > start { fields(mut text,limit,draft,140) }
+        }
+    }
     state(mut text,section_end(text,budget,if writing { 15 } else if analysis { 8 } else { 6 }),p,chapter)
     if !entity_edit {
         entities(mut text,section_end(text,budget,if analysis { 12 } else if writing { 20 } else { 22 }),p,scores)

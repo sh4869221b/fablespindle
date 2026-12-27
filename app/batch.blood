@@ -123,8 +123,10 @@ priv fn batch_percent(j:studio.Job) -> u64 {
     let stages:Vec<str> = if studio.get(j.options,"モード") == "Shared World" { ["企画","人物","プロット"] }
         else { ["企画","設定","人物","プロット"] }
     let written = stages.len()+4*j.total
-    let per_chapter = if studio.batch.enabled(j.options,"最終設定再構築") { 11u64 } else { 2u64 }
-    let analysis = if studio.batch.analysis_needed(j.options) { per_chapter*j.total } else { 0u64 }
+    let reconstruct = studio.batch.enabled(j.options,"最終設定再構築")
+    let reconstruction = if reconstruct { analysis_modes_for("Reconstruct Project",false).len()*j.total } else { 0u64 }
+    let review = if studio.batch.enabled(j.options,"基本レビュー") { analysis_modes_for("Review Novel",reconstruct).len()*j.total } else { 0u64 }
+    let analysis = reconstruction+review
     let metadata = if studio.batch.metadata_needed(j.options) { 1u64 } else { 0u64 }
     let publishing = 0u64
     let exported = 0u64
@@ -145,7 +147,8 @@ priv fn batch_percent(j:studio.Job) -> u64 {
     else if j.stage == "作品情報" { done = written+analysis }
     else if j.stage == "本文解析" {
         let pass = std.num.parse_u64(studio.get(j.options,"抽出段階")) ?? 0u64
-        done = written+per_chapter*j.cursor+pass
+        let prior = if j.target == "Review Novel" { reconstruction } else { 0u64 }
+        done = written+prior+analysis_modes(j).len()*j.cursor+pass
     } else if j.stage == "章構成" { done += j.chapters.len() }
     else {
         done += j.total+3*j.cursor

@@ -148,18 +148,26 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     if j.kind == "Batch" && studio.get(j.options,"候補の確認") == "確認済み" {
         instruction.push("\n共通の制作条件と異なる場合は、この作品の企画とプロットを優先してください。")
     }
-    if j.kind == "Series" || j.kind == "Batch" {
+    let writing = j.kind == "Series" || j.kind == "Batch"
+    if writing {
+        if j.stage == "物語状態" {
+            let draft = studio.context.draft_fields(s.project,j.id,j.chapter_id,"Summary")
+            let summary = studio.get(draft,"要約")
+            if !summary.is_empty() { instruction.push("\n今回の下書き章要約（未承認）  $summary") }
+        }
         if j.stage == "本文" || j.stage == "章構成" {
-            let part = if j.stage == "本文" { j.cursor } else { j.chapters.len() }
-            let final = part+1 == j.total
+            // The job counts only unwritten chapters. The story includes the ones skipped.
+            let part = if j.stage == "本文" { index } else { s.project.chapters.len() }
+            let total = s.project.chapters.len() + (j.total-std.num.min(j.total,j.chapters.len()))
+            let final = part+1 == total
             let turn = if final { "クライマックス" } else if part == 0 { "発端" } else { "転換点" }
             let scene = studio.get(s.project.plot,turn)
             let ending = studio.get(s.project.plot,"結末")
-            instruction.push("\n全${j.total}章のうち第${part+1}章。今回の焦点は$turn。$scene")
+            instruction.push("\n全${total}章のうち第${part+1}章。今回の焦点は$turn。$scene")
             if final { instruction.push("\nここで対立を解決して完結させる。結末：$ending") }
             else { instruction.push("\n今回は結末まで進めず、次章に未解決の出来事を残す。") }
-            if index > 0 && index <= s.project.chapters.len() {
-                let prior = s.project.chapters[index-1]
+            if part > 0 {
+                let prior = s.project.chapters[part-1]
                 let event = studio.get(prior.outline,"イベント")
                 let summary = studio.get(prior.summary,"要約")
                 instruction.push("\n前章「${prior.title}」の出来事：$event $summary\nこの場面は既に終了しました。前章の冒頭や出来事を繰り返さず、直後の別の行動から始めてください。")
@@ -173,7 +181,7 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     let target = if operation == "章構成を生成" { s.project.chapters.len() } else { index }
     let limit = if kind is .Some(.Summary) | .Some(.State) { options.context }
         else { semantic_context_limit(s,options.context,options.max_tokens,instruction) }
-    let context = try { studio.context.build(s.project,target,operation,instruction,limit,options.max_tokens)? } catch {
+    let context = try { studio.context.build(s.project,target,operation,instruction,limit,options.max_tokens,if writing { j.id } else { "" })? } catch {
         studio.context.TooLong { message } => fail store.Error { message }
     }
     if info.structured && kind is .Some(k) {
