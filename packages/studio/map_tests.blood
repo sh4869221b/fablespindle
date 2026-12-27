@@ -23,6 +23,21 @@ test "map copy and deletion preserve internal links and do not alias original no
     assert map.edges[0].from_id == "d"
 }
 
+test "folded descendants remain hidden regardless of creation order" {
+    for reversed in [true,false] {
+        let parent = MapNode {id:"z",title:"親",collapsed:true}
+        let child = MapNode {id:"a",title:"子",collapsed:true}
+        let m = MindMap {nodes:if reversed { [child,parent] } else { [parent,child] },
+            edges:[MapEdge {from_id:"z",to_id:"a"},MapEdge {from_id:"a",to_id:"c"}]}
+        m.nodes.push(MapNode {id:"c",title:"孫"})
+        let visible = map_visible(m)
+        assert visible[map_index(m,"z")] && !visible[map_index(m,"a")] && !visible[2]
+        let root = map_index(m,"z")
+        m.nodes[root].collapsed = false
+        assert map_visible(m) == [true,true,false]
+    }
+}
+
 test "folding a cyclic map hides descendants without losing positions or edges" {
     let m = MindMap { nodes:[
         MapNode { id:"a",title:"起点",collapsed:true },

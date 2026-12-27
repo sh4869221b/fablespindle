@@ -110,19 +110,22 @@ pub fn map_visible(m: MindMap) -> Vec<bool> {
         if a < outgoing.len() && b < outgoing.len() { outgoing[a].push(b) }
     }
     let visible = Vec.filled<bool>(m.nodes.len(),true)
-    let roots = Vec.filled<bool>(m.nodes.len(),false)
-    for root in 0..m.nodes.len() {
-        if !m.nodes[root].collapsed || !visible[root] { continue }
-        roots[root] = true
-        let walked = Vec.filled<bool>(m.nodes.len(),false)
-        walked[root] = true
+    let roots = Vec.new<u64>()
+    for i in 0..m.nodes.len() { if m.nodes[i].collapsed { roots.push(i) } }
+    // A cycle with multiple folds keeps a stable representative. A folded
+    // descendant can still be hidden when its ancestor is visited later.
+    roots.sort_by(|a:u64,b:u64| -> std.Ordering { m.nodes[a].id.cmp(m.nodes[b].id) })
+    let walked = Vec.filled<u64>(m.nodes.len(),m.nodes.len())
+    for root in roots {
+        if !visible[root] { continue }
+        walked[root] = root
         let agenda = outgoing[root].clone()
         while !agenda.is_empty() {
             let v = try { agenda.pop()? } catch { std.NotFound { .. } => break }
-            if walked[v] || roots[v] { continue }
-            walked[v] = true
+            if walked[v] == root { continue }
+            walked[v] = root
             visible[v] = false
-            for child in outgoing[v] { if !walked[child] { agenda.push(child) } }
+            for child in outgoing[v] { if walked[child] != root { agenda.push(child) } }
         }
     }
     visible

@@ -245,6 +245,7 @@ priv fn arrange(mut b: Book, w: app.wire.Window) {
     if f.modal { overlay(mut f,b) }
     translate(mut f,b.work.settings)
     app.ui.finish(mut f)
+    if page == .Map && b.work.map.center_selected { center_map_selection(mut b.work,map_canvas(f)) }
     if !f.modal && page == .Manuscript && app.ui.inspector_only(f) {
         app.editor.cancel(mut b.doc)
         if f.focus == std.u64.MAX {
