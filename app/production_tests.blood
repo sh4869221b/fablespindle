@@ -67,6 +67,17 @@ test "serial and batch prompts distinguish draft summaries from accepted summari
             assert following.record.context.contains("[確定章要約 / ID=a]") && following.record.context.contains("港は静かだ。")
             assert following.record.context.contains("[下書き章要約 / ID=a]") && following.record.context.contains("帆船が来た。")
             assert !following.record.context.contains("別の候補")
+            p.chapters = [p.chapters[0].clone(),studio.Chapter {id:"gap",title:"昼",body:"既存の本文。"},p.chapters[1].clone()]
+            p.facts.push(studio.Fact {category:"State",key:"現在地",name:"章",run_id:"run",chapter_id:"a",
+                value:"白い桟橋",model:"fake",created:1})
+            let (skipped,_) = writing_request(s,p,j)?
+            assert skipped.record.context.contains("[下書き Story State / ID=a]") && skipped.record.context.contains("白い桟橋")
+            assert skipped.record.context.contains("[下書き章要約 / ID=a]") && !skipped.record.context.contains("別の候補")
+            p.facts.push(studio.Fact {category:"Summary",key:"要約",name:"章",run_id:"run",chapter_id:"gap",
+                value:"潮が引いた。",model:"fake",created:2})
+            let (nearer,_) = writing_request(s,p,j)?
+            assert nearer.record.context.contains("白い桟橋") && nearer.record.context.contains("潮が引いた。")
+            assert !nearer.record.context.contains("帆船が来た。")
         }
     }
 }
