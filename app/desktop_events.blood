@@ -60,6 +60,52 @@ test "a narrow inspector never redirects input to the hidden manuscript after a 
     assert b.doc.body == "海と山。"
 }
 
+test "a manuscript click retires only the IME context at the old caret" {
+    provide { std.sys.Host,std.os.Libc,std.Unsafe,app.wire.Unix,app.keys.Xkb } {
+        let (a,z) = std.os.unix_pair()?
+        defer std.os.close(move a)?
+        defer std.os.close(move z)?
+        let c = app.wire.open(a.borrow().raw_fd())?
+        defer app.wire.close(c)
+        let w = app.wire.Window {base:1,shm:2,surface:3,shell:4,top:5,seat:6,cursor_manager:7,input:8,
+            data:9,manager:10,viewport:11,fractional:12,width:1200,height:800}
+        let b = Book {doc:app.editor.new("海と山。"),field:app.editor.new("")}
+        b.work.enabled = true
+        b.work.project = studio.Project {id:"p",title:"旅",chapters:[studio.Chapter {id:"c",title:"出発",body:"海と山。"}]}
+        go(mut b,.Manuscript)
+        arrange(mut b,w)
+        b.focus_changed = false
+        let l = app.layout.Layout {}
+        let ctl = Controls {ime:app.ime.Input {entered:true,active:true,serial:4,first_serial:2}}
+        let click = app.wire.Event {id:w.pointer,opcode:3,data:app.wire.words([1,0,272,1]).into_vec()}
+        app.editor.place(mut b.doc,3,false)
+        app.editor.compose(mut b.doc,"の",3)
+        app.layout.page(mut l,b.doc,app.ui.rect(222.0,174.0,600.0,300.0),b.work.settings)
+        ctl.pointer = app.layout.Point {x:l.left+2.0*l.col,y:l.top+4.0}
+        assert desktop_pointer(c,w,mut ctl,mut b,mut l,click)?
+        assert !b.focus_changed && b.doc.preedit == "の"
+        ctl.ime.pending = app.ime.Pending {commit:.Some("の")}
+        let delayed = app.wire.Event {id:w.input,opcode:5,data:app.wire.words([3]).into_vec()}
+        assert app.ime.event(c,mut ctl.ime,mut b.doc,delayed,true)?
+        assert b.doc.body == "海のと山。"
+        app.editor.compose(mut b.doc,"あ",3)
+        app.layout.page(mut l,b.doc,app.ui.rect(222.0,174.0,600.0,300.0),b.work.settings)
+        ctl.pointer.x = l.left+10.0*l.col
+        assert desktop_pointer(c,w,mut ctl,mut b,mut l,click)?
+        assert b.focus_changed && b.doc.cursor == 12 && b.doc.preedit.is_empty()
+        app.ime.refocus(c,w.input,mut ctl.ime,text_target(b))?
+        app.ime.update(c,w.input,mut ctl.ime,b.doc,0,0,22)?
+        ctl.ime.pending = app.ime.Pending {before:3,commit:.Some("誤")}
+        assert !app.ime.event(c,mut ctl.ime,mut b.doc,delayed,true)?
+        assert b.doc.body == "海のと山。" && b.doc.edits == 1
+        ctl.ime.pending = app.ime.Pending {commit:.Some("へ")}
+        let current = app.wire.Event {id:w.input,opcode:5,data:app.wire.words([6]).into_vec()}
+        assert app.ime.event(c,mut ctl.ime,mut b.doc,current,true)?
+        assert !app.ime.event(c,mut ctl.ime,mut b.doc,current,true)?
+        assert b.doc.body == "海のと山へ。" && b.doc.edits == 2
+    }
+}
+
 priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ctrl: bool, shift: bool) -> bool {
     if b.work.quitting || b.work.opening { return true }
     let composing = if b.mode == .Body { !b.doc.preedit.is_empty() } else { !b.field.preedit.is_empty() }
@@ -172,7 +218,7 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
             return true
         }
         if ctl.drag && manuscript(b) && !l.rows.is_empty() {
-            app.editor.place(mut b.doc,app.layout.hit(l,ctl.pointer.x,ctl.pointer.y),true)
+            if pointer_place(mut b.doc,app.layout.hit(l,ctl.pointer.x,ctl.pointer.y),true) { b.focus_changed = true }
             return true
         }
         let hover = app.ui.at(b.work.frame,ctl.pointer)
@@ -193,7 +239,7 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
         if role == .Split { b.work.frame.resize = true }
         else if role == .Paper && !l.rows.is_empty() {
             let pos = app.layout.hit(l,ctl.pointer.x,ctl.pointer.y)
-            app.editor.place(mut b.doc,pos,false)
+            if pointer_place(mut b.doc,pos,false) { b.focus_changed = true }
             ctl.drag = true
         } else { activate(mut b.work,n) }
         return true

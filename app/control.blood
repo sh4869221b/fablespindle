@@ -98,6 +98,14 @@ priv fn coords(e: app.wire.Event, offset: u64) -> app.layout.Point {
     }
 }
 
+// Retire the previous IME serial range only if the pointer actually
+// retargets input. A late commit at an unchanged caret is still valid.
+priv fn pointer_place(mut doc:app.editor.Editor,at:u64,extend:bool) -> bool {
+    if doc.cursor == at && (extend || doc.anchor == at) { return false }
+    app.editor.place(mut doc,at,extend)
+    true
+}
+
 pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event) -> bool needs { app.wire.IO, std.sys.Fs, app.keys.Xkb } fails { std.os.Errno, app.wire.Protocol } {
     if b.work.enabled { return desktop_pointer(c,w,mut ctl,mut b,mut l,e)? }
     if e.opcode == 0 {
@@ -107,7 +115,7 @@ pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mu
     else if e.opcode == 2 {
         ctl.pointer = coords(e,1)
         if ctl.drag && !l.rows.is_empty() {
-            app.editor.place(mut b.doc,app.layout.hit(l,ctl.pointer.x,ctl.pointer.y),true)
+            if pointer_place(mut b.doc,app.layout.hit(l,ctl.pointer.x,ctl.pointer.y),true) { b.focus_changed = true }
             return true
         }
     } else if e.opcode == 3 && app.wire.arg(e,2) == 272 {
@@ -134,8 +142,9 @@ pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mu
             change(mut b,mut l,((pt.y-112.0)/46.0).to_u64())
         } else if !l.rows.is_empty() && pt.x >= l.side && pt.y >= l.top && pt.y < w.height.to_f64()-38.0 {
             let pos = app.layout.hit(l,pt.x,pt.y)
-            field(mut b,.Body)
-            app.editor.place(mut b.doc,pos,false)
+            if b.mode != .Body { field(mut b,.Body) }
+            else { b.notice = "" }
+            if pointer_place(mut b.doc,pos,false) { b.focus_changed = true }
             ctl.drag = true
         }
         return true
