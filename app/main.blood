@@ -42,9 +42,9 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
             else { app.wire.request(c,w.top,12,[])? }
             return true
         }
+        if key != 65307 && !(key >= 65505 && key <= 65518) { finish_deletion(mut b) }
         let ctrl = app.keys.Xkb.active(state,c"Control",8) > 0
-        let composing = if b.mode == .Body { !b.doc.preedit.is_empty() } else { !b.field.preedit.is_empty() }
-        if ctrl && text_target(b) && !composing {
+        if ctrl && text_target(b) && !composing(b) {
             if key == 99 || key == 120 {
                 let value = if b.mode == .Body { app.editor.selected(b.doc) } else { app.editor.selected(b.field) }
                 app.wire.copy(mut c,w,mut board,app.wire.arg(e,0),value)?

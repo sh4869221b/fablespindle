@@ -56,7 +56,7 @@ pub struct Layout {
 }
 
 pub fn display(e: app.editor.Editor) -> str {
-    if e.preedit.is_empty() { return e.body.clone() }
+    if !app.editor.composing(e) { return e.body.clone() }
     let text = e.body[..app.editor.start(e)].clone()
     text.push(e.preedit)
     text.push(e.body[app.editor.end(e)..])
@@ -64,7 +64,7 @@ pub fn display(e: app.editor.Editor) -> str {
 }
 
 pub fn caret(e: app.editor.Editor) -> u64 {
-    if e.preedit.is_empty() { e.cursor }
+    if !app.editor.composing(e) { e.cursor }
     else { app.editor.start(e) + e.preedit_cursor }
 }
 

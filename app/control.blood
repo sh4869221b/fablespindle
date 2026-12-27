@@ -106,7 +106,18 @@ priv fn pointer_place(mut doc:app.editor.Editor,at:u64,extend:bool) -> bool {
     true
 }
 
+priv fn composing(b:Book) -> bool {
+    if b.mode == .Body { app.editor.composing(b.doc) } else { app.editor.composing(b.field) }
+}
+
+priv fn finish_deletion(mut b:Book) {
+    if !text_target(b) { return }
+    if b.mode == .Body { app.editor.finish_deletion(mut b.doc) }
+    else { app.editor.finish_deletion(mut b.field) }
+}
+
 pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event) -> bool needs { app.wire.IO, std.sys.Fs, app.keys.Xkb } fails { std.os.Errno, app.wire.Protocol } {
+    if e.opcode == 3 && app.wire.arg(e,3) != 0 { finish_deletion(mut b) }
     if b.work.enabled { return desktop_pointer(c,w,mut ctl,mut b,mut l,e)? }
     if e.opcode == 0 {
         ctl.pointer = coords(e,2)

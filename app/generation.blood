@@ -288,7 +288,7 @@ priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
         b.work.generation.review = .Some(move run)
         b.work.generation.proposals = move choices
         b.work.generation.candidate = 0
-        if b.work.nav.dialog.is_empty() && b.doc.preedit.is_empty() && !b.work.quitting {
+        if b.work.nav.dialog.is_empty() && !app.editor.composing(b.doc) && !b.work.quitting {
             dialog(mut b,"proposal","$operation  ·  内容の確認","",0)
         }
         notice(mut b.work,"候補を生成しました。内容を確認して採用できます",false)

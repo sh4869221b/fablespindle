@@ -106,6 +106,7 @@ pub fn start(e: Editor) -> u64 { std.num.min(e.cursor, e.anchor) }
 pub fn end(e: Editor) -> u64 { std.num.max(e.cursor, e.anchor) }
 pub fn selected(e: Editor) -> str { e.body[start(e)..end(e)].clone() }
 pub fn reconverting(e: Editor) -> bool { e.original_selection.is_some() }
+pub fn composing(e:Editor) -> bool { !e.preedit.is_empty() || reconverting(e) }
 
 pub fn compose(mut e: Editor, text: str, cursor: u64) {
     if text.is_empty() {
@@ -128,13 +129,13 @@ pub fn cancel(mut e: Editor) {
 
 // The IME may request deletion before it sends the replacement. Keep the
 // original range selected through preedit so cancelling loses no manuscript text.
-pub fn reconvert(mut e: Editor, before: u64, after: u64) -> bool {
+pub fn reconvert(mut e: Editor, before: u64, after: u64, separate_deletion:bool=false) -> bool {
     if before == 0 && after == 0 { return true }
     let lo = start(e)
     let hi = end(e)
     // Fcitx5/Mozc reports the selected span relative to the active end.
     // Counting it again outside the selection would consume adjacent text.
-    if e.original_selection.is_none() && before == e.cursor-lo && after == hi-e.cursor {
+    if separate_deletion && e.original_selection.is_none() && before == e.cursor-lo && after == hi-e.cursor {
         e.original_selection = .Some((e.cursor,e.anchor))
         return true
     }
@@ -268,6 +269,12 @@ pub fn commit(mut e: Editor, before: u64, after: u64, text: str) {
 
 pub fn insert(mut e: Editor, text: str) {
     commit(mut e, 0, 0, text)
+}
+
+// A bare surrounding deletion and the first half of reconversion are
+// indistinguishable until a commit, preedit, or independent user action.
+pub fn finish_deletion(mut e:Editor) {
+    if reconverting(e) && e.preedit.is_empty() { commit(mut e,0,0,"") }
 }
 
 pub fn erase(mut e: Editor, backward: bool) {

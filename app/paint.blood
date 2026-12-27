@@ -139,7 +139,7 @@ priv fn lines(cr: u64, l: app.layout.Layout, doc: app.editor.Editor, focus: bool
     let p = palette(light)
     let family = std.ffi.CStr.from_str(font)?
     let lo = app.editor.start(doc)
-    let hi = if doc.preedit.is_empty() { app.editor.end(doc) } else { lo + doc.preedit.len() }
+    let hi = if app.editor.composing(doc) { lo+doc.preedit.len() } else { app.editor.end(doc) }
     let max_row = std.num.min(l.rows.len(),l.first+l.visible)
     clipped(cr,l.side,l.top,l.width+l.left+l.horizontal-l.side+48.0,h-l.top)
     for idx in l.first..max_row {
@@ -152,7 +152,7 @@ priv fn lines(cr: u64, l: app.layout.Layout, doc: app.editor.Editor, focus: bool
             label(cr,l.left+l.horizontal-width(cr,n)?-20.0,baseline,n,if l.caret>=r.start && l.caret<=r.end { p.accent } else { p.muted })?
         }
         clipped(cr,l.left+l.horizontal,y,l.width+4.0,l.step)
-        if doc.preedit.is_empty() {
+        if !app.editor.composing(doc) {
             for m in marks {
                 if m.start > r.end || m.end < r.start { continue }
                 let x = app.layout.offset(l,r,m.start)

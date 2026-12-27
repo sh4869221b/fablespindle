@@ -32,7 +32,8 @@ priv fn apply(mut doc: app.editor.Editor, p: Pending) {
     } else if deleting {
         // Mozc can send deletion and preedit in separate batches. Keep the
         // replacement selected until commit, without editing the saved text.
-        if !app.editor.reconvert(mut doc,p.before,p.after) || p.preedit.is_empty() { return }
+        let separate = p.commit.is_none() && p.preedit.is_empty() && doc.preedit.is_empty()
+        if !app.editor.reconvert(mut doc,p.before,p.after,separate) || p.preedit.is_empty() { return }
     }
     app.editor.compose(mut doc, p.preedit, position(p))
 }
@@ -195,6 +196,23 @@ test "Mozc reconverts a selection in either direction without taking neighbourin
         app.editor.undo(mut doc)
         assert doc.body == "海の灯台。船" && app.editor.selected(doc) == "灯台"
     }
+}
+
+test "standalone IME deletion settles once and direct commits include text outside a selection" {
+    let doc = app.editor.new("甲乙丙")
+    app.editor.navigate(mut doc,.Finish,false)
+    apply(mut doc,Pending {before:3})
+    assert app.layout.display(doc) == "甲乙" && doc.body == "甲乙丙"
+    app.editor.finish_deletion(mut doc)
+    assert doc.edits == 1 && doc.body == "甲乙"
+    app.editor.undo(mut doc)
+    assert doc.body == "甲乙丙"
+    app.editor.place(mut doc,3,false)
+    app.editor.place(mut doc,6,true)
+    apply(mut doc,Pending {before:3,commit:.Some("新")})
+    assert doc.body == "新丙"
+    app.editor.undo(mut doc)
+    assert doc.body == "甲乙丙" && app.editor.selected(doc) == "乙"
 }
 
 test "preedit echo stops after matching done without losing a delayed update" {

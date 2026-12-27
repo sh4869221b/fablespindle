@@ -135,7 +135,7 @@ priv fn entry(cr: u64, r: app.ui.Rect, item: app.ui.Item, book: app.Book, p: Pal
     let baseline = field.y+field.h/2.0+5.0
     let result = app.layout.Point { x: caret, y: field.y+7.0 }
     let lo = app.editor.start(book.field)
-    let hi = if book.field.preedit.is_empty() { app.editor.end(book.field) } else { lo+book.field.preedit.len() }
+    let hi = if app.editor.composing(book.field) { lo+book.field.preedit.len() } else { app.editor.end(book.field) }
     clip_region(cr,app.ui.rect(field.x+8.0,field.y+2.0,field.w-16.0,field.h-4.0))
     if lo < hi {
         let sx = origin+width(cr,text[..lo])?
