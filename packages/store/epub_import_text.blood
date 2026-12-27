@@ -7,6 +7,7 @@ priv struct EpubText {
     title_only:bool = false
     chapter_boundary:bool = false
     chapters:Vec<studio.Chapter> = []
+    images:Set<str> = Set.new<str>()
     excluded:Set<u64> = Set.new<u64>()
     navigation_headings:Set<u64> = Set.new<u64>()
 }
@@ -110,6 +111,7 @@ priv fn epub_image_text(node:EpubNode,base:str,mut out:EpubText) fails {Error} {
         return
     }
     let image = epub_ref(base,src)?
+    let _ = out.images.insert(image.path.clone())
     let label = alt.replace("[","").replace("]","").replace("\n"," ").replace("\r"," ").replace("\t"," ")
     // Flush HTML text spacing at the start, without collapsing spaces
     // within the archive filename itself.
@@ -176,8 +178,18 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
     if block { epub_break(mut out,true) }
     if node.name == "li" { epub_chars(mut out,"- ",false) }
     if node.name == "rt" { epub_chars(mut out,"（",false) }
+    let start = out.body.len()
     for child in node.children {
         epub_text_walk(nodes,child,base,boundaries,mut out,verbatim || node.name == "pre")?
+    }
+    if (node.name == "pre" || (node.name == "code" && !verbatim)) && out.body.len() > start &&
+        out.body[start..].contains("](<assets/epub/") {
+        let example = out.body[start..].clone()
+        let block_code = node.name == "pre" || example.contains("\n")
+        let mark = if block_code { "~~~" } else { "`" }
+        while example.contains(mark) { mark.push(if block_code { "~" } else { "`" }) }
+        out.body = if block_code { "${out.body[..start]}$mark\n$example\n$mark" }
+            else { "${out.body[..start]}$mark $example $mark" }
     }
     if node.name == "rt" { epub_chars(mut out,"）",false) }
     if block { epub_break(mut out,true) }
@@ -221,6 +233,7 @@ priv fn epub_first_image(document:[EpubNode],at:u64,base:str) -> str fails {Erro
 // A spine item can contain both navigation and chapters. Use the same
 // subtree boundaries for heading detection and manuscript extraction.
 priv struct EpubSections {
+    images:Set<str> = Set.new<str>()
     roles:Map<u64,str> = Map.new<u64,str>()
     h1:Vec<u64> = []
     h2:Vec<u64> = []
@@ -272,6 +285,7 @@ priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,
     if colophon {
         let part = EpubText {chapter_title:"奥付"}
         epub_text_walk(nodes,i,base,Map.new<u64,str>(),mut part,false)?
+        for image in part.images.items_view() { let _ = sections.images.insert(image.clone()) }
         let value = epub_trim(part.body)
         if !value.is_empty() { studio.set(mut meta,"EPUB 奥付",value) }
         let _ = sections.excluded.insert(i)
@@ -302,7 +316,7 @@ priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,
     }
 }
 
-priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:studio.Project,folder:str,guide:[EpubGuide])
+priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:studio.Project,folder:str,guide:[EpubGuide],files:[ImportedFile])
     -> Vec<studio.Chapter> fails {Error} {
     let html = epub_root(document,"html")?
     let body = epub_required(document,html,"body")?
@@ -338,8 +352,12 @@ priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:stud
             }
         }
     }
-    let out = EpubText {chapter_title:fallback,chapter_boundary:doc_toc,excluded:move sections.excluded,navigation_headings:move sections.navigation_headings}
+    let out = EpubText {chapter_title:fallback,chapter_boundary:doc_toc,images:move sections.images,
+        excluded:move sections.excluded,navigation_headings:move sections.navigation_headings}
     epub_text_walk(document,body,item.path,boundaries,mut out,false)?
+    // Only image elements refer to archive entries. Literal Markdown in a
+    // code example is manuscript text.
+    for image in out.images.items_view() { let _ = epub_file(files,image)? }
     epub_flush(mut out)
     if boundaries.is_empty() && !doc_toc && out.chapters.len() == 1 {
         let (_,detected) = import_layout(out.chapters[0].body,false,out.chapter_title)

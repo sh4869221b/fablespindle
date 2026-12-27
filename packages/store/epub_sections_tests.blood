@@ -1,5 +1,25 @@
 namespace store
 
+test "EPUB code showing a Markdown image needs no file when imported and exported again" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp = std.test.TempDir.with_prefix("spindle-code-epub")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let zip = EpubZip {}
+        add_epub_text(mut zip,"mimetype","application/epub+zip")?
+        add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
+        add_epub_text(mut zip,"book.opf",r#"<package><metadata><title>例</title></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>"#)?
+        let example = "![例](&lt;assets/epub/example.gif&gt;)"
+        add_epub_text(mut zip,"one.xhtml","<html><body><pre><code>$example</code></pre><p>例は<code>$example</code>です。</p></body></html>")?
+        let path = std.path.join(tmp.path(),"code.epub")
+        std.sys.Fs.write(path,finish_epub(move zip)?)?
+        let p = import_epub(s,path)?
+        assert p.chapters[0].body.contains("![例](<assets/epub/example.gif>)")
+        assert std.sys.Fs.exists(publish_epub(s,p.id)?)?
+        assert std.sys.Fs.exists(export_package(s,p.id)?)?
+    }
+}
+
 test "EPUB restores an unwritten chapter in publication order and allows further writing" {
     provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
         let tmp = std.test.TempDir.with_prefix("fablespindle-epub-empty-chapter")?

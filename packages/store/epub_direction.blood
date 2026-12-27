@@ -144,33 +144,37 @@ priv fn epub_css_compound(selector:str,node:EpubNode) -> i64 {
 priv fn epub_css_specificity(selector:str,nodes:[EpubNode],ancestors:[u64]) -> i64 {
     let words = std.text.split_whitespace(selector.replace(">"," > "))
     if words.is_empty() { return -2 }
-    let index = words.len()
-    let current = ancestors.len()
+    // Keep all matching ancestors. A nearer descendant can fail a subsequent
+    // child combinator even when the outer descendant matches the whole rule.
+    let previous = Vec.new<bool>()
     let specificity = 0i64
-    let direct = true
-    while index > 0 {
-        index -= 1
-        if words[index] == ">" {
-            if direct || index == 0 { return -2 }
+    let direct = false
+    for word in words {
+        if word == ">" {
+            if previous.is_empty() || direct { return -2 }
             direct = true
             continue
         }
-        let matched = false
-        while current > 0 {
-            current -= 1
-            let weight = epub_css_compound(words[index],nodes[ancestors[current]])
-            if weight == -2 { return -2 }
-            if weight >= 0 {
-                specificity += weight
-                matched = true
-                break
+        let matches = Vec.new<bool>()
+        let parent = false
+        let weight = -1i64
+        for i in 0..ancestors.len() {
+            if i > 0 && !previous.is_empty() {
+                parent = previous[i-1] || (!direct && parent)
             }
-            if direct { break }
+            let score = epub_css_compound(word,nodes[ancestors[i]])
+            if score == -2 { return -2 }
+            let match_here = score >= 0 && (previous.is_empty() || parent)
+            if match_here { weight = score }
+            matches.push(match_here)
         }
-        if !matched { return -1 }
+        if weight < 0 { return -1 }
+        specificity += weight
+        previous = move matches
         direct = false
     }
-    specificity
+    if direct { return -2 }
+    if previous[previous.len()-1] { specificity } else { -1 }
 }
 
 priv fn epub_writing_choice(mut current:EpubWriting,candidate:EpubWriting) {

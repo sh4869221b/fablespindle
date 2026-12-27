@@ -31,7 +31,7 @@ priv fn text_boundaries(p:studio.Project,markdown:bool) -> bool {
         if c.title.is_empty() || c.title.contains("\n") || c.body.is_empty() || c.body.contains("\r") ||
             c.body.contains(marker) { return true }
         if !markdown {
-            if !plain_title(c.title,p.chapters.len()) || c.body.contains("\n\n") || c.body == "\n" { return true }
+            if !chapter_name(c.title) || c.body.contains("\n\n") || c.body == "\n" { return true }
         } else {
             for line in std.text.split(c.body,"\n") {
                 let (level,_) = markdown_heading(line)
@@ -101,7 +101,7 @@ test "publishing reopens saved Japanese chapters in order and never replaces man
         save(s,p)?
         let txt = publish_text(s,p.id,false)?
         let md = publish_text(s,p.id,true)?
-        assert std.sys.Fs.read_text(txt)? == "空/海\n\n朝\n\n鳥が飛ぶ。\n\n夜\n\n星が光る。\n"
+        assert std.sys.Fs.read_text(txt)? == "空/海\n\n\u{c}\n朝\n\n鳥が飛ぶ。\n\n\n\u{c}\n夜\n\n星が光る。\n"
         assert std.sys.Fs.read_text(md)? == "# 空/海\n\n## 朝\n\n鳥が飛ぶ。\n\n## 夜\n\n星が光る。\n"
         let second = publish_text(s,p.id,true)?
         assert second != md
@@ -112,7 +112,7 @@ test "publishing reopens saved Japanese chapters in order and never replaces man
             assert imported.chapters[0].title == "朝"
             assert imported.chapters[0].body == "鳥が飛ぶ。\n"
             assert imported.chapters[1].title == "夜"
-            assert imported.chapters[1].body == "星が光る。\n"
+            assert imported.chapters[1].body == (if path.ends_with(".txt") { "星が光る。" } else { "星が光る。\n" })
         }
         for format in ["txt","markdown"] {
             let named = publish_named(s,p.id,format,"001")?

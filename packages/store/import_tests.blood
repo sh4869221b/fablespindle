@@ -113,6 +113,10 @@ test "TXT legacy chapters and genuine prologue and Markdown level one chapters r
         let unheaded = import_text(s,txt)?
         assert unheaded.chapters.len() == 1
         assert unheaded.chapters[0].body == prose
+        let poem = "海の旅\n\n港に風が吹く\n\n鳥が飛ぶ\n\n波が静まる\n\n灯がともる\n"
+        std.sys.write_text(txt,poem)?
+        let lines = import_text(s,txt)?
+        assert lines.chapters.len() == 1 && lines.chapters[0].body == poem
         let md = std.path.join(tmp.path(),"海の旅.md")
         std.sys.write_text(md,"# 朝\n港。\n## 波止場\n猫。\n# 夜\n星。")?
         let chapters = import_text(s,md)?

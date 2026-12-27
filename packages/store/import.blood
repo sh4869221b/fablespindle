@@ -130,10 +130,6 @@ priv fn text_filename_matches(title:str,base:str) -> bool {
     number >= 2
 }
 
-priv fn plain_title(name:str,count:u64) -> bool {
-    chapter_name(name) || (count >= 2 && !name.ends_with("。") && !name.ends_with("！") && !name.ends_with("？"))
-}
-
 // For the original human-readable layout, the matching filename and the
 // book/heading/body pattern together identify the exported document.
 priv fn import_plain_export(text:str,markdown:bool,base:str) -> Option<(str,Vec<studio.Chapter>)> {
@@ -163,7 +159,7 @@ priv fn import_plain_export(text:str,markdown:bool,base:str) -> Option<(str,Vec<
             i += 2
         }
         if name.is_empty() || name.contains("\n") || body.is_empty() { return .None }
-        if !markdown && !plain_title(name,parts.len()/2) { return .None }
+        if !markdown && !chapter_name(name) { return .None }
         if i < parts.len() { body.push("\n") }
         else if !body.ends_with("\n") { return .None }
         chapters.push(studio.Chapter {id:"",title:move name,body:move body,status:"Draft"})

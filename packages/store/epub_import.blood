@@ -302,7 +302,7 @@ pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
         let item = items[index]
         if item.kind != "application/xhtml+xml" && item.kind != "text/html" { continue }
         let document = epub_document(files,item.path)?
-        let chapters = epub_chapters(document,item,toc,mut p,folder,guide)?
+        let chapters = epub_chapters(document,item,toc,mut p,folder,guide,files)?
         if !chapters.is_empty() {
             let mode = epub_document_writing(files,document,item.path)?
             if writing.is_empty() { writing = mode }
@@ -317,9 +317,6 @@ pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
     }
     studio.set(mut p.meta,"EPUB 文字組み",if writing.is_empty() { "判別不能" } else { writing })
     if p.chapters.is_empty() { fail Error {message:"EPUBに取り込める本文がありません"} }
-    for material in manuscript_images(p).items_view() {
-        let _ = epub_file(files,material["assets/epub/".len()..])?
-    }
     try { std.sys.Fs.create_dir(directory)? } catch {
         std.sys.IoError {path:failed_path,kind} => fail Error {message:"EPUBを保存する新規作品フォルダーを作成できません: $failed_path $kind"}
     }
