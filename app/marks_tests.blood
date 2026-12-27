@@ -66,8 +66,7 @@ test "marks added after an insertion recover their ranges on the subsequent redo
     assert marks[1].start == 3 && marks[1].end == 3
     // Simulate the deletion preceding a delayed IME reconversion event.
     app.editor.place(mut e,6,false)
-    app.editor.erase(mut e,true)
-    app.editor.resume_conversion(mut e)
+    assert app.editor.reconvert(mut e,3,0)
     app.editor.sync_marks(e,mut marks)
     assert e.body == "甲乙丙" && marks[0].start == 3 && marks[0].end == 6
     assert marks[1].start == 3 && marks[1].end == 3

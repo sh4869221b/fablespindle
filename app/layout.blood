@@ -9,6 +9,22 @@ pub struct Row {
 pub struct Point { pub x: f64, pub y: f64 }
 
 @derive(Copy)
+pub struct FieldStop { pub x:f64, pub at:u64 }
+
+pub struct FieldLine {
+    pub scroll:f64 = 0.0
+    pub stops:Vec<FieldStop> = []
+}
+
+pub fn field_hit(line:FieldLine,x:f64) -> Option<u64> {
+    for i in 0..line.stops.len() {
+        let stop = line.stops[i]
+        if i+1 == line.stops.len() || x < (stop.x+line.stops[i+1].x)/2.0 { return .Some(stop.at) }
+    }
+    .None
+}
+
+@derive(Copy)
 pub struct Prompt { pub left: f64, pub right: f64, pub top: f64 = 64.0, pub bottom: f64 = 122.0 }
 
 pub fn prompt(w: f64) -> Prompt {
@@ -16,6 +32,7 @@ pub fn prompt(w: f64) -> Prompt {
 }
 
 pub struct Layout {
+    pub field:FieldLine = FieldLine {}
     pub text: str = ""
     // The visible frame can outlive cancellation until the next redraw.
     pub preedit_start: u64 = 0
@@ -39,7 +56,7 @@ pub struct Layout {
 }
 
 pub fn display(e: app.editor.Editor) -> str {
-    if e.preedit.is_empty() { return e.body.clone() }
+    if !app.editor.composing(e) { return e.body.clone() }
     let text = e.body[..app.editor.start(e)].clone()
     text.push(e.preedit)
     text.push(e.body[app.editor.end(e)..])
@@ -47,7 +64,7 @@ pub fn display(e: app.editor.Editor) -> str {
 }
 
 pub fn caret(e: app.editor.Editor) -> u64 {
-    if e.preedit.is_empty() { e.cursor }
+    if !app.editor.composing(e) { e.cursor }
     else { app.editor.start(e) + e.preedit_cursor }
 }
 
@@ -127,6 +144,12 @@ priv fn remap(at: u64, start: u64, from_end: u64, to_end: u64) -> u64 {
 
 priv fn body_position(l: Layout, at: u64) -> u64 {
     remap(at,l.preedit_start,l.preedit_end,l.replaced_end)
+}
+
+pub fn field_position(e:app.editor.Editor,at:u64) -> u64 {
+    if e.preedit.is_empty() { return at }
+    let lo = app.editor.start(e)
+    remap(at,lo,lo+e.preedit.len(),app.editor.end(e))
 }
 
 pub fn hit(l: Layout, x: f64, y: f64) -> u64 {

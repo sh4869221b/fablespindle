@@ -323,7 +323,7 @@ priv fn process_jobs(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,dis
     if b.work.quitting || b.work.opening || b.work.pending != 0 { return false }
     if !b.work.working.is_empty() { start_step(mut b.work,models,disk); return true }
     if !b.work.queue_active || !b.work.running.is_empty() || b.work.generation.review.is_some() ||
-        !b.work.nav.dialog.is_empty() || !b.doc.preedit.is_empty() { return false }
+        !b.work.nav.dialog.is_empty() || app.editor.composing(b.doc) { return false }
     try { dispatch_next(mut b,mut l,models,disk)? }
     catch {
         store.Error {message} => {

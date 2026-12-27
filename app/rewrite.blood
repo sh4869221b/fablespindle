@@ -162,6 +162,7 @@ priv fn revisions_view(mut f:app.ui.Frame,run:Run,mut y:f64) {
         button(mut f,.Overlay,mut y,"すべて採用","accept",true)
         button(mut f,.Overlay,mut y,"選択した変更だけ採用","accept-selected",false)
     }
+    if !run.rewrite { button(mut f,.Overlay,mut y,"置き換えずに章末に追加","append",false) }
     button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
     for i in 0..run.revisions.len() {
         let change = run.revisions[i]

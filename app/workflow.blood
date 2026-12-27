@@ -109,7 +109,8 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 refresh_search(mut b.work,disk)
                 notice(mut b.work,"一括制作の作品とジョブを登録しました",false)
             },
-            .JobError { id,message } => {
+            .JobError { id,message,runs } => {
+                for g in runs { if g.project_id == b.work.project.id { show_history(mut b.work,g) } }
                 let i = studio.job_index(b.work.jobs,id)
                 if i < b.work.jobs.len() {
                     let j = b.work.jobs[i].clone()
