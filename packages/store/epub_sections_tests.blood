@@ -1,0 +1,132 @@
+namespace store
+
+test "EPUB code showing a Markdown image needs no file when imported and exported again" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp = std.test.TempDir.with_prefix("spindle-code-epub")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let zip = EpubZip {}
+        add_epub_text(mut zip,"mimetype","application/epub+zip")?
+        add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
+        add_epub_text(mut zip,"book.opf",r#"<package><metadata><title>例</title></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>"#)?
+        let example = "![例](&lt;assets/epub/example.gif&gt;)"
+        add_epub_text(mut zip,"one.xhtml","<html><body><pre><code>$example</code><img src=\"real.gif\" alt=\"図\"/></pre><p>例は<code>$example</code>です。</p></body></html>")?
+        add_epub_entry(mut zip,"real.gif",std.text.from_hex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")?)?
+        let path = std.path.join(tmp.path(),"code.epub")
+        std.sys.Fs.write(path,finish_epub(move zip)?)?
+        let p = import_epub(s,path)?
+        assert p.chapters[0].body.contains("![例](<assets/epub/example.gif>)")
+        let files = read_epub_entries(std.sys.Fs.read(publish_epub(s,p.id)?)?)?
+        assert epub_entry_text(files,"EPUB/chapter1.xhtml")?.contains("<img src=\"material1.gif\" alt=\"図\"/>")
+        assert std.sys.Fs.exists(export_package(s,p.id)?)?
+    }
+}
+
+test "EPUB restores an unwritten chapter in publication order and allows further writing" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-epub-empty-chapter")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let p = studio.Project {id:new_id()?,title:"旅",chapters:[
+            studio.Chapter {id:"c1",title:"朝",body:"出発した。"},
+            studio.Chapter {id:"c2",title:"昼",body:""},
+            studio.Chapter {id:"c3",title:"夜",body:"帰宅した。"}
+        ]}
+        save(s,p)?
+        let imported = import_epub(s,publish_epub(s,p.id)?)?
+        let reopened = load(s,imported.id)?
+        assert reopened.chapters.len() == 3
+        for i in 0..3 {
+            assert reopened.chapters[i].title == p.chapters[i].title
+            assert reopened.chapters[i].body == p.chapters[i].body
+        }
+        assert !reopened.chapters[1].id.is_empty()
+        assert reopened.chapters[1].status == "Draft"
+        reopened.chapters[1].body = "昼食を取った。"
+        save(s,reopened)?
+        assert load(s,imported.id)?.chapters[1].body == "昼食を取った。"
+    }
+}
+
+test "EPUB skips blank and navigation-only pages while retaining title-only chapter boundaries" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-epub-empty-pages")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(std.path.join(tmp.path(),"works"))?
+        let book = EpubZip {}
+        add_epub_text(mut book,"mimetype","application/epub+zip")?
+        add_epub_text(mut book,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
+        add_epub_text(mut book,"book.opf","""
+            <package version="3.0"><metadata><title>旅</title></metadata><manifest>
+            <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+            <item id="toc" href="toc.xhtml" media-type="application/xhtml+xml"/>
+            <item id="blank" href="blank.xhtml" media-type="application/xhtml+xml"/>
+            <item id="chapters" href="chapters.xhtml" media-type="application/xhtml+xml"/>
+            </manifest><spine><itemref idref="nav"/><itemref idref="toc"/><itemref idref="blank"/><itemref idref="chapters"/></spine>
+            <guide><reference type="toc" href="toc.xhtml"/></guide></package>
+            """)?
+        add_epub_text(mut book,"nav.xhtml","""
+            <html xmlns:epub="http://www.idpf.org/2007/ops"><body><h1>目次</h1>
+            <nav epub:type="toc"><ol><li><a href="chapters.xhtml#am">朝</a></li>
+            <li><a href="chapters.xhtml#noon">昼</a></li><li><a href="chapters.xhtml#pm">夜</a></li></ol></nav></body></html>
+            """)?
+        add_epub_text(mut book,"toc.xhtml",r#"<html><body><h1>目次</h1><ol><li><a href="chapters.xhtml#am">朝</a></li></ol></body></html>"#)?
+        add_epub_text(mut book,"blank.xhtml",r#"<html><body><h1> </h1><p>　<br/>&#160;</p></body></html>"#)?
+        add_epub_text(mut book,"chapters.xhtml","""
+            <html><head><title>旅</title></head><body><h1>旅</h1><section id="am"><h1>朝</h1><p>出発した。</p></section>
+            <section id="noon"><h1>昼</h1></section><section id="pm"><h1>夜</h1><p>帰宅した。</p></section></body></html>
+            """)?
+        let path = std.path.join(tmp.path(),"旅.epub")
+        std.sys.Fs.write(path,finish_epub(move book)?)?
+        let imported = import_epub(s,path)?
+        assert imported.chapters.len() == 3
+        assert imported.chapters[0].title == "朝" && imported.chapters[0].body == "出発した。"
+        assert imported.chapters[1].title == "昼" && imported.chapters[1].body.is_empty()
+        assert imported.chapters[2].title == "夜" && imported.chapters[2].body == "帰宅した。"
+    }
+}
+
+test "EPUB preserves local images in repeated and ordinary headings and SVG frames through republication" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-epub-heading-image")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(std.path.join(tmp.path(),"works"))?
+        let book = EpubZip {}
+        add_epub_text(mut book,"mimetype","application/epub+zip")?
+        add_epub_text(mut book,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>"#)?
+        add_epub_text(mut book,"OPS/book.opf","""
+            <package version="3.0"><metadata><title>旅</title></metadata><manifest>
+            <item id="text" href="text/chapter.xhtml" media-type="application/xhtml+xml"/>
+            <item id="image" href="img/map.png" media-type="image/png"/>
+            </manifest><spine><itemref idref="text"/></spine></package>
+            """)?
+        add_epub_text(mut book,"OPS/text/chapter.xhtml","""
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:svg="http://www.w3.org/2000/svg" xmlns:link="http://www.w3.org/1999/xlink">
+            <body><h1>旅<img alt="章の挿絵" src="../img/map.png"/></h1>
+            <h2>出発<img alt="見出しの挿絵" src="../img/map.png"/>の<ruby>海<rp>（</rp><rt>うみ</rt><rp>）</rp></ruby>図</h2>
+            <p>朝の港。<svg:svg onload="active()"><svg:image link:href="../img/map.png"/><svg:script>active()</svg:script></svg:svg>船に乗った。</p>
+            <p><svg:svg><svg:image href="../img/map.png"/><svg:image href="https://example.invalid/remote.png"/><svg:image href="#shape"/></svg:svg></p>
+            </body></html>
+            """)?
+        let image = std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?
+        add_epub_entry(mut book,"OPS/img/map.png",image)?
+        let path = std.path.join(tmp.path(),"旅.epub")
+        std.sys.Fs.write(path,finish_epub(move book)?)?
+        let p = import_epub(s,path)?
+        assert p.chapters.len() == 1 && p.chapters[0].title == "旅"
+        let ref = "<assets/epub/OPS/img/map.png>"
+        let body = p.chapters[0].body
+        assert body == "![章の挿絵]($ref)\n\n## 出発![見出しの挿絵]($ref)の海（うみ）図\n\n朝の港。![]($ref)船に乗った。\n\n![]($ref)"
+        let directory = project_dir(s,p.id)?
+        assert std.bytes.eq(std.sys.Fs.read(std.path.join(directory,"assets/epub/OPS/img/map.png"))?,image)
+        let entries = read_epub_entries(std.sys.Fs.read(publish_epub(s,p.id)?)?)?
+        let copied = entries.get_cloned("EPUB/material1.png") ?? fail Error {message:"挿絵がありません"}
+        assert std.bytes.eq(copied,image)
+        let chapter = epub_entry_text(entries,"EPUB/chapter1.xhtml")?
+        assert chapter.contains("<img src=\"material1.png\" alt=\"章の挿絵\"/>")
+        assert chapter.contains("<h3>出発<img src=\"material1.png\" alt=\"見出しの挿絵\"/>の海（うみ）図</h3>")
+        assert chapter.contains("朝の港。<img src=\"material1.png\" alt=\"\"/>船に乗った。")
+        assert chapter.contains("<p><img src=\"material1.png\" alt=\"\"/></p>")
+        assert !chapter.contains("example.invalid") && !chapter.contains("active()") && !chapter.contains("<svg")
+    }
+}

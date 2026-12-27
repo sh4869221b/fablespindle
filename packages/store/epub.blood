@@ -61,32 +61,72 @@ priv fn epub_material(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,
     image
 }
 
+priv struct InlineImage {
+    start:u64, end:u64, path:str, alt:str
+}
+
+// Publication and archive checks must interpret the same local Markdown references.
+priv fn inline_images(line:str) -> Vec<InlineImage> {
+    let images = Vec.new<InlineImage>()
+    if !line.contains("](<assets/epub/") { return images }
+    let i = 0u64
+    while i < line.len() {
+        if line.byte(i) == 92 { i += 2; continue }
+        if line.byte(i) == 96 {
+            let start = i
+            while i < line.len() && line.byte(i) == 96 { i += 1 }
+            let next = i
+            while next < line.len() {
+                if line.byte(next) != 96 { next += 1; continue }
+                let end = next
+                while next < line.len() && line.byte(next) == 96 { next += 1 }
+                if next-end == i-start { i = next; break }
+            }
+            continue
+        }
+        if line.byte(i) != 33 || !line[i..].starts_with("![") { i += 1; continue }
+        let label = i+2
+        let close = label+(line[label..].find("]") ?? line.len()-label)
+        if !line[close..].starts_with("](<assets/epub/") { i = label; continue }
+        let path = close+3
+        let end = path+(line[path..].find(">)") ?? line.len()-path)
+        if end >= line.len() { break }
+        images.push(InlineImage {start:i,end:end+2,path:line[path..end].clone(),alt:line[label..close].clone()})
+        i = end+2
+    }
+    images
+}
+
+priv fn collect_images(mut paths:Set<str>,body:str) {
+    if !body.contains("](<assets/epub/") { return }
+    let fence = ""
+    for line in std.text.split(body.replace("\r\n","\n").replace("\r","\n"),"\n") {
+        let next = markdown_fence(line,fence)
+        if fence.is_empty() && next.is_empty() {
+            for image in inline_images(line) { let _ = paths.insert(image.path.clone()) }
+        }
+        fence = next
+    }
+}
+
+priv fn manuscript_images(p:studio.Project) -> Set<str> {
+    let paths = Set.new<str>()
+    for chapter in p.chapters { collect_images(mut paths,chapter.body) }
+    collect_images(mut paths,studio.get(p.meta,"EPUB 奥付"))
+    paths
+}
+
 priv fn epub_inline(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,line:str) -> str
     needs {std.sys.Fs} fails {Error} {
     let result = ""
-    let rest = line.clone()
-    let prefix = "](<"
-    loop {
-        let start = rest.find("![") ?? rest.len()
-        if start == rest.len() { break }
-        result.push(epub_xml(rest[..start].clone())?)
-        let tail = rest[start+2..].clone()
-        let at = tail.find("]") ?? tail.len()
-        if tail[at..].starts_with("](<assets/epub/") {
-            let path = tail[at+prefix.len()..].clone()
-            let end = path.find(">)") ?? path.len()
-            if end < path.len() {
-                let image = epub_material(mut zip,mut materials,directory,path[..end].clone())?
-                let alt = epub_xml(tail[..at].clone())?
-                result.push("<img src=\"$image\" alt=\"$alt\"/>")
-                rest = path[end+2..].clone()
-                continue
-            }
-        }
-        result.push("![")
-        rest = tail
+    let cursor = 0u64
+    for ref in inline_images(line) {
+        result.push(epub_xml(line[cursor..ref.start].clone())?)
+        let image = epub_material(mut zip,mut materials,directory,ref.path)?
+        result.push("<img src=\"$image\" alt=\"${epub_xml(ref.alt)?}\"/>")
+        cursor = ref.end
     }
-    result.push(epub_xml(rest)?)
+    result.push(epub_xml(line[cursor..].clone())?)
     result
 }
 
@@ -100,12 +140,12 @@ priv fn epub_text_body(mut zip:EpubZip,mut materials:EpubMaterials,directory:str
     let fence = ""
     for i in 0..lines.len() {
         let line = lines[i]
-        let mark = fence_mark(line)
+        let next = markdown_fence(line,fence)
+        let code = !fence.is_empty() || !next.is_empty()
+        fence = next
         let heading = 0u64
         let label = ""
-        if !mark.is_empty() && (fence.is_empty() || mark==fence) {
-            fence = if fence.is_empty() { mark.clone() } else { "" }
-        } else if fence.is_empty() { let (at,name) = markdown_heading(line); heading = at; label = name }
+        if !code { let (at,name) = markdown_heading(line); heading = at; label = name }
         if heading > 0 {
             if open { result.push("</p>\n"); open = false }
             let level = std.num.min(6u64,heading+1)
@@ -115,7 +155,7 @@ priv fn epub_text_body(mut zip:EpubZip,mut materials:EpubMaterials,directory:str
         } else {
             if !open { result.push("<p>"); open = true }
             else { result.push("<br/>") }
-            result.push(if fence.is_empty() && mark.is_empty() { epub_inline(mut zip,mut materials,directory,line)? } else { epub_xml(line)? })
+            result.push(if !code { epub_inline(mut zip,mut materials,directory,line)? } else { epub_xml(line)? })
         }
     }
     if open { result.push("</p>\n") }
@@ -150,13 +190,13 @@ priv fn epub_image(mut zip:EpubZip, id:str, path:str, lang:str) -> str
     "<item id=\"$id-img\" href=\"$image\" media-type=\"$mime\"$prop/><item id=\"$id\" href=\"$id.xhtml\" media-type=\"application/xhtml+xml\"/>"
 }
 
-priv fn epub_meta(title:str,subtitle:str,p:studio.Project, lang:str, now:std.time.Timestamp) -> str fails {Error} {
+priv fn epub_meta(title:str,subtitle:str,p:studio.Project, languages:[str], now:std.time.Timestamp) -> str fails {Error} {
     let body = "<dc:identifier id=\"work-id\">urn:uuid:${epub_xml(p.id)?}</dc:identifier><dc:title id=\"main-title\">${epub_xml(title)?}</dc:title>"
     if !subtitle.is_empty() {
         body.push("<meta refines=\"#main-title\" property=\"title-type\">main</meta><meta refines=\"#main-title\" property=\"display-seq\">1</meta>")
         body.push("<dc:title id=\"subtitle\">${epub_xml(subtitle)?}</dc:title><meta refines=\"#subtitle\" property=\"title-type\">subtitle</meta><meta refines=\"#subtitle\" property=\"display-seq\">2</meta>")
     }
-    body.push("<dc:language>${epub_xml(lang)?}</dc:language>")
+    for lang in languages { body.push("<dc:language>${epub_xml(lang)?}</dc:language>") }
     for item in [("EPUB 著者","creator"),("EPUB 出版社","publisher"),("EPUB 説明","description")] {
         let value = studio.get(p.meta,item.0)
         if !value.is_empty() { body.push("<dc:${item.1}>${epub_xml(value)?}</dc:${item.1}>") }
@@ -171,8 +211,8 @@ priv fn epub_data(p:studio.Project, directory:str, now:std.time.Timestamp) -> Ve
     let title = epub_pref(p,"EPUB タイトル",p.title)
     if title.trim().is_empty() { fail Error { message:"EPUBのタイトルを指定してください" } }
     let subtitle = studio.get(p.meta,"EPUB サブタイトル")
-    let lang = epub_pref(p,"EPUB 言語","ja")
-    if !valid_epub_lang(lang) { fail Error { message:"EPUBの言語には ja、en、ja-JP などの言語タグを指定してください" } }
+    let languages = epub_languages(epub_pref(p,"EPUB 言語","ja"))?
+    let lang = languages[0]
     let vertical = studio.get(p.meta,"EPUB 文字組み") == "縦書き"
     let direction = if vertical { "rtl" } else { "ltr" }
 
@@ -218,11 +258,22 @@ priv fn epub_data(p:studio.Project, directory:str, now:std.time.Timestamp) -> Ve
         navigation.push("<li><a href=\"colophon.xhtml\">奥付</a></li>")
     }
     add_epub_text(mut zip,"EPUB/nav.xhtml",epub_page("目次",lang,"<nav epub:type=\"toc\" id=\"toc\"><h1>目次</h1><ol>$navigation</ol></nav>")?)?
-    let metadata = epub_meta(title,subtitle,p,lang,now)?
+    let metadata = epub_meta(title,subtitle,p,languages,now)?
     manifest.push(materials.manifest)
     let package = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><package xmlns=\"http://www.idpf.org/2007/opf\" unique-identifier=\"work-id\" version=\"3.0\" xml:lang=\"$lang\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">$metadata</metadata><manifest>$manifest</manifest><spine page-progression-direction=\"$direction\">$spine</spine></package>"
     add_epub_text(mut zip,"EPUB/package.opf",package)?
     finish_epub(move zip)?
+}
+
+// Imported metadata retains the OPF order. The first language is also the XHTML default.
+pub fn epub_languages(value:str) -> Vec<str> fails {Error} {
+    let tags = Vec.new<str>()
+    for part in std.text.split(value.replace(",","、"),"、") {
+        let tag = part.trim()
+        if !valid_epub_lang(tag) { fail Error {message:"EPUBの言語は ja、en、ja-JP のように有効なタグを「、」で区切ってください"} }
+        tags.push(tag.clone())
+    }
+    tags
 }
 
 pub fn valid_epub_lang(lang:str) -> bool {

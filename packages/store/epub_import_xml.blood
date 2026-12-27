@@ -9,6 +9,7 @@ pub shareable extern service ImportXml {
     fn kind(reader:u64) -> i32 = "xmlTextReaderNodeType"
     fn depth(reader:u64) -> i32 = "xmlTextReaderDepth"
     fn local(reader:u64) -> Option<std.ffi.CStr> = "xmlTextReaderConstLocalName"
+    fn namespace_uri(reader:u64) -> Option<std.ffi.CStr> = "xmlTextReaderConstNamespaceUri"
     fn html_entity(name:std.ffi.CStr) -> u64 = "htmlEntityLookup"
     fn name(reader:u64) -> Option<std.ffi.CStr> = "xmlTextReaderConstName"
     fn value(reader:u64) -> Option<std.ffi.CStr> = "xmlTextReaderConstValue"
@@ -60,7 +61,11 @@ priv fn epub_parse(bytes:[u8],path:str) -> Vec<EpubNode> needs {ImportXml,std.Un
                 let attr = ImportXml.first_attr(reader)
                 if attr == 1 {
                     loop {
-                        node.attrs.push(studio.Field {key:xml_text(ImportXml.name(reader))?,value:xml_text(ImportXml.value(reader))?})
+                        let name = if xml_text(ImportXml.local(reader))? == "href" &&
+                            xml_text(ImportXml.namespace_uri(reader))? == "http://www.w3.org/1999/xlink" {
+                            "xlink:href"
+                        } else { xml_text(ImportXml.name(reader))? }
+                        node.attrs.push(studio.Field {key:name,value:xml_text(ImportXml.value(reader))?})
                         if ImportXml.next_attr(reader) != 1 { break }
                     }
                     let _ = ImportXml.parent(reader)

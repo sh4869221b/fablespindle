@@ -1,5 +1,44 @@
 namespace store
 
+test "EPUB and Project Package reject missing manuscript images but preserve code examples" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp = std.test.TempDir.with_prefix("spindle-inline-image")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let code = "~~~~\n![例](<assets/epub/example.gif>)\n~~~~\n`![例](<assets/epub/example.gif>)`"
+        let p = studio.Project {id:new_id()?,title:"島",chapters:[
+            studio.Chapter {id:"1",title:"港",body:"海![朝](<assets/epub/one.gif>)と![夜](<assets/epub/two.gif>)。\n$code"}]}
+        save(s,p)?
+        let directory = std.path.join(project_dir(s,p.id)?,"assets/epub")
+        std.sys.Fs.make_dir_all(directory)?
+        let gif = std.text.from_hex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")?
+        std.sys.Fs.write(std.path.join(directory,"one.gif"),gif)?
+        let message = try { let _ = export_package(s,p.id)?; "" } catch { Error {message} => message }
+        assert message.contains("two.gif")
+        std.sys.Fs.write(std.path.join(directory,"two.gif"),gif)?
+        let package = export_package(s,p.id)?
+        let epub = publish_epub(s,p.id)?
+        let entries = read_epub_entries(std.sys.Fs.read(epub)?)?
+        assert epub_entry_text(entries,"EPUB/chapter1.xhtml")?.contains("example.gif")
+        assert import_package(s,package)?.chapters[0].body == p.chapters[0].body
+        for (file,missing) in [(epub,"EPUB/material2.gif"),(package,"assets/epub/two.gif")] {
+            let zip = EpubZip {}
+            for entry in read_zip_import(file)? {
+                if entry.path != missing { add_epub_entry(mut zip,entry.path,entry.bytes)? }
+            }
+            let damaged = std.path.join(tmp.path(),"missing.zip")
+            std.sys.Fs.write(damaged,finish_epub(move zip)?)?
+            let reason = try {
+                if missing.starts_with("EPUB/") { let _ = import_epub(s,damaged)? }
+                else { let _ = import_package(s,damaged)? }
+                ""
+            } catch { Error {message} => message }
+            assert reason.contains(missing)
+        }
+        assert list(s)?.len() == 2
+    }
+}
+
 priv fn read_epub_entries(bytes:[u8]) -> Map<str,Vec<u8>> fails {std.Malformed} {
     let r = std.bytes.Reader.new(bytes)
     let entries = Map.new<str,Vec<u8>>()
@@ -28,6 +67,24 @@ priv fn read_epub_entries(bytes:[u8]) -> Map<str,Vec<u8>> fails {std.Malformed} 
 priv fn epub_entry_text(entries:Map<str,Vec<u8>>, name:str)->str fails {std.Malformed} {
     let data = entries.get(name) ?? fail std.Malformed {at:0}
     std.text.from_utf8_slice(data)?
+}
+
+test "EPUB retains ordered language tags and uses only the primary language for XHTML" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp = std.test.TempDir.with_prefix("spindle-languages")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let p = studio.Project {id:new_id()?,title:"朝",chapters:[studio.Chapter {id:"one",title:"空",body:"朝が来た。Morning."}]}
+        studio.set(mut p.meta,"EPUB 言語","ja、en")
+        save(s,p)?
+        let imported = import_epub(s,publish_epub(s,p.id)?)?
+        assert studio.get(imported.meta,"EPUB 言語") == "ja、en"
+        let files = read_epub_entries(std.sys.Fs.read(publish_epub(s,imported.id)?)?)?
+        assert epub_entry_text(files,"EPUB/package.opf")?.contains("<dc:language>ja</dc:language><dc:language>en</dc:language>")
+        assert epub_entry_text(files,"EPUB/chapter1.xhtml")?.contains("xml:lang=\"ja\" lang=\"ja\"")
+        assert (try epub_languages("ja、en_uk")).is_err()
+        assert (try epub_languages("ja、、en")).is_err()
+    }
 }
 
 test "EPUB contains OCF payload, metadata, ordered navigation and both writing modes" {

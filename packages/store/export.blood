@@ -24,14 +24,38 @@ priv fn export_destination(s: ProjectStore, p: studio.Project, ext: str, prefix:
     }
 }
 
-priv fn export_text_data(p:studio.Project,markdown:bool) -> Vec<u8> {
+priv fn text_boundaries(p:studio.Project,markdown:bool) -> bool {
+    if p.title.is_empty() || (!markdown && chapter_name(p.title)) { return true }
+    let marker = text_chapter_marker(markdown)
+    for c in p.chapters {
+        if c.title.is_empty() || c.title.contains("\n") || c.body.is_empty() || c.body.contains("\r") ||
+            c.body.contains(marker) { return true }
+        if !markdown {
+            if !chapter_name(c.title) || c.body.contains("\n\n") || c.body == "\n" { return true }
+        } else {
+            for line in std.text.split(c.body,"\n") {
+                let (level,_) = markdown_heading(line)
+                if level == 1 || level == 2 || chapter_name(line) || !markdown_fence(line,"").is_empty() { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn export_text_data(p:studio.Project,markdown:bool,named:bool) -> Vec<u8> {
+    // Keep ordinary exports readable. Use explicit boundaries only when an
+    // export would otherwise be ambiguous, including numbered batch filenames.
+    let marked = named || text_boundaries(p,markdown)
+    let marker = text_chapter_marker(markdown)
     let output = if markdown { "# ${p.title}\n" } else { "${p.title}\n" }
     for chapter in p.chapters {
-        output.push(if markdown { "\n## " } else { "\n" })
+        output.push(if marked { "\n$marker\n" } else { "\n" })
+        if markdown { output.push("## ") }
         output.push(chapter.title)
         output.push("\n\n")
-        output.push(chapter.body)
-        if !chapter.body.ends_with("\n") { output.push("\n") }
+        if marked { output.push(text_escape_body(chapter.body,marker,true)) }
+        else { output.push(chapter.body) }
+        if marked || !chapter.body.ends_with("\n") { output.push("\n") }
     }
     std.bytes.of_str(output)
 }
@@ -47,7 +71,7 @@ pub fn publish_named(s:ProjectStore,id:str,format:str,prefix:str) -> str
         _ => fail Error { message:"対応していない出力形式です" }
     }
     let bytes = if ext == "epub" { epub_data(p, project_dir(s,id)?, std.sys.Clock.wall())? }
-        else { export_text_data(p,ext == "md") }
+        else { export_text_data(p,ext == "md",!prefix.trim().is_empty()) }
     let path = export_destination(s,p,ext,prefix)?
     try {
         std.sys.Fs.write(path,bytes)?
@@ -77,9 +101,29 @@ test "publishing reopens saved Japanese chapters in order and never replaces man
         save(s,p)?
         let txt = publish_text(s,p.id,false)?
         let md = publish_text(s,p.id,true)?
-        assert std.sys.Fs.read_text(txt)? == "空/海\n\n朝\n\n鳥が飛ぶ。\n\n夜\n\n星が光る。\n"
+        assert std.sys.Fs.read_text(txt)? == "空/海\n\n\u{c}\n朝\n\n鳥が飛ぶ。\n\n\n\u{c}\n夜\n\n星が光る。\n"
         assert std.sys.Fs.read_text(md)? == "# 空/海\n\n## 朝\n\n鳥が飛ぶ。\n\n## 夜\n\n星が光る。\n"
-        assert publish_text(s,p.id,true)? != md
+        let second = publish_text(s,p.id,true)?
+        assert second != md
+        for path in [txt,md,second] {
+            let imported = import_text(s,path)?
+            assert imported.title == p.title
+            assert imported.chapters.len() == 2
+            assert imported.chapters[0].title == "朝"
+            assert imported.chapters[0].body == "鳥が飛ぶ。\n"
+            assert imported.chapters[1].title == "夜"
+            assert imported.chapters[1].body == (if path.ends_with(".txt") { "星が光る。" } else { "星が光る。\n" })
+        }
+        for format in ["txt","markdown"] {
+            let named = publish_named(s,p.id,format,"001")?
+            let imported = import_text(s,named)?
+            assert imported.title == p.title
+            assert imported.chapters.len() == 2
+            assert imported.chapters[0].title == p.chapters[0].title
+            assert imported.chapters[0].body == p.chapters[0].body
+            assert imported.chapters[1].title == p.chapters[1].title
+            assert imported.chapters[1].body == p.chapters[1].body
+        }
         let dir = std.path.join(project_dir(s,p.id)?,"exports")
         std.sys.Fs.rename(dir,std.path.join(tmp.path(),"moved"))?
         assert (try publish_text(s,p.id,false)).is_err()

@@ -42,11 +42,130 @@ priv fn markdown_heading(line: str) -> (u64,str) {
     if name.is_empty() { (0,"") } else { (n,move name) }
 }
 
-priv fn fence_mark(line: str) -> str {
-    let leading = line.trim_start()
-    if leading.starts_with("```") { return "```" }
-    if leading.starts_with("~~~") { return "~~~" }
-    ""
+// Return the opening delimiter (including its length) while inside a code block.
+priv fn markdown_fence(line:str, active:str) -> str {
+    let start = 0u64
+    while start < line.len() && line.byte(start) == 32 { start += 1 }
+    if start > 3 || start == line.len() { return active.clone() }
+    let marker = line.byte(start)
+    if marker != 96 && marker != 126 { return active.clone() }
+    let end = start
+    while end < line.len() && line.byte(end) == marker { end += 1 }
+    let length = end-start
+    if length < 3 { return active.clone() }
+    let tail = line[end..]
+    if active.is_empty() {
+        if marker == 96 && tail.contains("`") { return "" }
+        return line[start..end].clone()
+    }
+    let rest = end
+    while rest < line.len() && (line.byte(rest) == 32 || line.byte(rest) == 9) { rest += 1 }
+    if marker == active.byte(0) && length >= active.len() && rest == line.len() { return "" }
+    active.clone()
+}
+
+priv fn text_chapter_marker(markdown:bool) -> str {
+    if markdown { "<!-- FableSpindle: chapter -->" } else { "\u{c}" }
+}
+
+priv fn text_marker_literal(line:str,marker:str) -> bool {
+    let start = 0u64
+    while start < line.len() && line.byte(start) == 92 { start += 1 }
+    line[start..] == marker
+}
+
+priv fn text_escape_body(body:str,marker:str,encode:bool) -> str {
+    let lines = std.text.split(body,"\n")
+    let result = ""
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if text_marker_literal(line,marker) {
+            if encode { result.push("\\"); result.push(line) }
+            else if line.starts_with("\\") { result.push(line[1..]) }
+            else { result.push(line) }
+        } else { result.push(line) }
+        if i+1 < lines.len() { result.push("\n") }
+    }
+    result
+}
+
+// Page breaks in TXT and comments in Markdown distinguish manuscript headings
+// from chapter titles when blank lines alone are ambiguous.
+priv fn import_exported_text(text:str,markdown:bool) -> Option<(str,Vec<studio.Chapter>)> {
+    let marker = text_chapter_marker(markdown)
+    let book_prefix = if markdown { "# " } else { "" }
+    if !text.starts_with(book_prefix) { return .None }
+    let delimiter = "\n$marker\n"
+    let sections = std.text.split(text,delimiter)
+    if sections.len() < 2 || !sections[0].ends_with("\n") { return .None }
+    if sections[0].len() <= book_prefix.len() { return .None }
+    let title = sections[0][book_prefix.len()..sections[0].len()-1].clone()
+    if title.contains("\n") { return .None }
+    let chapters = Vec.new<studio.Chapter>()
+    for i in 1..sections.len() {
+        let section = sections[i]
+        let prefix = if markdown { "## " } else { "" }
+        if !section.starts_with(prefix) || !section.ends_with("\n") { return .None }
+        let boundary = section.find("\n\n") ?? section.len()
+        if boundary < prefix.len() || boundary+2 >= section.len() { return .None }
+        let name = section[prefix.len()..boundary].clone()
+        let body = text_escape_body(section[boundary+2..section.len()-1],marker,false)
+        chapters.push(studio.Chapter {id:"",title:move name,body:move body,status:"Draft"})
+    }
+    .Some((move title,move chapters))
+}
+
+priv fn text_filename_title(title:str) -> str {
+    let safe = title.replace("/","／").replace("\n"," ").replace("\r"," ").trim()
+    let label = if safe.is_empty() { "原稿" } else { safe }
+    label[..label.floor_char_boundary(std.num.min(160u64,label.len()))].clone()
+}
+
+priv fn text_filename_matches(title:str,base:str) -> bool {
+    let expected = text_filename_title(title)
+    if base == expected { return true }
+    let prefix = "$expected ("
+    if !base.starts_with(prefix) || !base.ends_with(")") { return false }
+    let number = (try std.num.parse_u32(base[prefix.len()..base.len()-1])).ok() ?? 0
+    number >= 2
+}
+
+// For the original human-readable layout, the matching filename and the
+// book/heading/body pattern together identify the exported document.
+priv fn import_plain_export(text:str,markdown:bool,base:str) -> Option<(str,Vec<studio.Chapter>)> {
+    if markdown && (text.contains("\n# ") || text.contains("\n#\t") ||
+        text.contains("```") || text.contains("~~~")) { return .None }
+    let parts = std.text.split(text,if markdown { "\n\n## " } else { "\n\n" })
+    if parts.len() < 2 { return .None }
+    let book = parts[0]
+    if markdown && !book.starts_with("# ") { return .None }
+    let title = if markdown { book[2..].clone() } else { book.clone() }
+    if title.is_empty() || title.contains("\n") || !text_filename_matches(title,base) { return .None }
+    if !markdown && (chapter_name(title) || parts.len()%2 == 0) { return .None }
+    let chapters = Vec.new<studio.Chapter>()
+    let i = 1u64
+    while i < parts.len() {
+        let name = ""
+        let body = ""
+        if markdown {
+            let part = parts[i]
+            let at = part.find("\n\n") ?? part.len()
+            if at+2 > part.len() { return .None }
+            name = part[..at].clone()
+            body = part[at+2..].clone()
+            i += 1
+        } else {
+            name = parts[i].clone()
+            body = parts[i+1].clone()
+            i += 2
+        }
+        if name.is_empty() || name.contains("\n") || body.is_empty() { return .None }
+        if !markdown && !chapter_name(name) { return .None }
+        if i < parts.len() { body.push("\n") }
+        else if !body.ends_with("\n") { return .None }
+        chapters.push(studio.Chapter {id:"",title:move name,body:move body,status:"Draft"})
+    }
+    .Some((move title,move chapters))
 }
 
 priv fn import_layout(source: str, markdown: bool, base: str) -> (str,Vec<studio.Chapter>) {
@@ -59,12 +178,10 @@ priv fn import_layout(source: str, markdown: bool, base: str) -> (str,Vec<studio
     let fence = ""
     if markdown {
         for i in 0..lines.len() {
-            let mark = fence_mark(lines[i])
-            if !mark.is_empty() && (fence.is_empty() || fence == mark) {
-                fence = if fence.is_empty() { mark } else { "" }
-                continue
-            }
-            if !fence.is_empty() { continue }
+            let next = markdown_fence(lines[i],fence)
+            let code = !fence.is_empty() || !next.is_empty()
+            fence = next
+            if code { continue }
             let (level,_) = markdown_heading(lines[i])
             if level == 1 { h1 += 1; if first_h1 == std.u64.MAX { first_h1 = i } }
             if level == 2 { h2 += 1 }
@@ -82,10 +199,10 @@ priv fn import_layout(source: str, markdown: bool, base: str) -> (str,Vec<studio
         let line = lines[i]
         let heading = ""
         if markdown {
-            let mark = fence_mark(line)
-            if !mark.is_empty() && (fence.is_empty() || fence == mark) {
-                fence = if fence.is_empty() { mark } else { "" }
-            } else if fence.is_empty() {
+            let next = markdown_fence(line,fence)
+            let code = !fence.is_empty() || !next.is_empty()
+            fence = next
+            if !code {
                 let (at,label) = markdown_heading(line)
                 if book_header && i == first_h1 {
                     title = label
@@ -114,6 +231,24 @@ priv fn import_layout(source: str, markdown: bool, base: str) -> (str,Vec<studio
     (move title,move chapters)
 }
 
+priv fn import_file_layout(raw:str,markdown:bool,base:str) -> (str,Vec<studio.Chapter>) {
+    let source = if raw.starts_with("\u{feff}") { raw[3..].clone() } else { raw }
+    if source.contains("\r") && import_exported_text(source,markdown) is .Some(layout) { return layout }
+    let text = source.replace("\r\n","\n").replace("\r","\n")
+    if import_exported_text(text,markdown) is .Some(layout) { return layout }
+    if import_plain_export(text,markdown,base) is .Some(layout) { return layout }
+    // An older TXT with conventional chapter names may have paragraph breaks
+    // that make the plain export layout ambiguous.
+    if !markdown {
+        let lines = std.text.split(text,"\n")
+        if lines.len() > 2 && text_filename_matches(lines[0],base) &&
+            !chapter_name(lines[0]) && lines[1].is_empty() && chapter_name(lines[2]) {
+            return import_layout(text[lines[0].len()+2..],false,lines[0])
+        }
+    }
+    import_layout(text,markdown,base)
+}
+
 pub fn import_text(s:ProjectStore, path:str) -> studio.Project
     needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Error } {
     let ext = try { std.text.lower(std.path.extension(path)?) } catch {
@@ -129,7 +264,7 @@ pub fn import_text(s:ProjectStore, path:str) -> studio.Project
         std.Malformed { at } => fail Error { message:"UTF-8 の原稿を指定してください（位置 $at）" }
     }
     if raw.contains("\0") { fail Error { message:"原稿に使用できない文字が含まれています" } }
-    let (title,chapters) = import_layout(raw,ext != "txt",base)
+    let (title,chapters) = import_file_layout(raw,ext != "txt",base)
     if chapters.is_empty() { fail Error { message:"取り込む本文がありません" } }
     let now = std.sys.Clock.wall().ns
     for c in mut chapters {

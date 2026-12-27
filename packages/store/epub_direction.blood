@@ -1,0 +1,259 @@
+namespace store
+
+priv struct EpubWriting {
+    mode:str = ""
+    important:bool = false
+    specificity:u64 = 0
+}
+
+priv struct EpubWritingRule {
+    selector:str
+    writing:EpubWriting
+}
+
+priv struct EpubWritingSheet {
+    rules:Vec<EpubWritingRule> = []
+    uncertain:bool = false
+}
+
+// Remove comments and hide quoted values before reading CSS delimiters.
+priv fn epub_css_clean(css:str) -> str {
+    let out = ""
+    let start = 0u64
+    let i = 0u64
+    while i < css.len() {
+        let ch = css.byte(i)
+        if ch == 47 && i+1 < css.len() && css.byte(i+1) == 42 {
+            out.push(css[start..i])
+            let end = (try css[i+2..].find("*/")).ok()
+            if end is .Some(n) { i += n+4 } else { return out }
+            out.push(" ")
+            start = i
+        } else if ch == 34 || ch == 39 {
+            out.push(css[start..i])
+            i += 1
+            while i < css.len() {
+                let c = css.byte(i)
+                i += 1
+                if c == ch { break }
+                if c == 92 && i < css.len() { i += 1 }
+            }
+            out.push("'?'")
+            start = i
+        } else { i += 1 }
+    }
+    out.push(css[start..])
+    out
+}
+
+priv fn epub_css_writing(declarations:str) -> EpubWriting {
+    let result = EpubWriting {}
+    for declaration in std.text.split(declarations,";") {
+        let colon = declaration.find(":") ?? continue
+        let name = std.text.lower(declaration[..colon].trim())
+        if name != "writing-mode" && name != "-epub-writing-mode" && name != "-webkit-writing-mode" && name != "-ms-writing-mode" { continue }
+        let value = std.text.lower(declaration[colon+1..].trim())
+        let important = false
+        if (try value.find("!")).ok() is .Some(at) {
+            important = value[at+1..].trim() == "important"
+            value = value[..at].trim()
+        }
+        if result.important && !important { continue }
+        result = EpubWriting {important,mode:match value {
+            "vertical-rl" | "vertical-lr" | "tb-rl" | "tb-lr" | "tb" | "sideways-rl" | "sideways-lr" => "縦書き",
+            "horizontal-tb" | "lr-tb" | "rl-tb" | "lr" | "rl" | "initial" => "横書き",
+            "inherit" | "unset" => "inherit",
+            _ => "判別不能"
+        }}
+    }
+    result
+}
+
+priv fn epub_css_sheet(css:str,mut sheet:EpubWritingSheet) {
+    let clean = epub_css_clean(css)
+    let start = 0u64
+    let i = 0u64
+    while i < clean.len() {
+        let ch = clean.byte(i)
+        if ch == 59 {
+            if clean[start..i].trim().starts_with("@import") { sheet.uncertain = true }
+            start = i+1
+        } else if ch == 123 {
+            let selector = clean[start..i].trim()
+            let content = i+1
+            let depth = 1u64
+            i += 1
+            while i < clean.len() && depth > 0 {
+                if clean.byte(i) == 123 { depth += 1 }
+                if clean.byte(i) == 125 { depth -= 1 }
+                if depth > 0 { i += 1 }
+            }
+            let body = clean[content..i]
+            if selector.starts_with("@") || body.contains("{") {
+                if body.contains("writing-mode") { sheet.uncertain = true }
+            } else {
+                let writing = epub_css_writing(body)
+                if !writing.mode.is_empty() {
+                    for part in std.text.split(selector,",") {
+                        sheet.rules.push(EpubWritingRule {selector:part.trim(),writing:writing.clone()})
+                    }
+                }
+            }
+            start = i+1
+        }
+        i += 1
+    }
+}
+
+priv fn epub_css_ident(b:u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b >= 128
+}
+
+// Understand type, class, ID and universal selectors. Other selector syntax
+// may change the computed direction, so report an unresolved direction.
+priv fn epub_css_compound(selector:str,node:EpubNode) -> i64 {
+    let i = 0u64
+    let specificity = 0i64
+    let matched = true
+    if selector.starts_with("*") { i += 1 }
+    else if !selector.starts_with(".") && !selector.starts_with("#") {
+        while i < selector.len() && epub_css_ident(selector.byte(i)) { i += 1 }
+        if i == 0 { return -2 }
+        matched = selector[..i] == node.name
+        specificity += 1
+    }
+    while i < selector.len() {
+        let prefix = selector.byte(i)
+        if prefix != 46 && prefix != 35 { return -2 }
+        i += 1
+        let start = i
+        while i < selector.len() && epub_css_ident(selector.byte(i)) { i += 1 }
+        if start == i { return -2 }
+        let name = selector[start..i]
+        if prefix == 35 {
+            specificity += 1000000
+            matched = matched && (epub_attr(node,"id") == name || epub_attr(node,"xml:id") == name)
+        } else {
+            specificity += 1000
+            matched = matched && epub_token(epub_attr(node,"class"),name)
+        }
+    }
+    if matched { specificity } else { -1 }
+}
+
+priv fn epub_css_specificity(selector:str,nodes:[EpubNode],ancestors:[u64]) -> i64 {
+    let words = std.text.split_whitespace(selector.replace(">"," > "))
+    if words.is_empty() { return -2 }
+    // Keep all matching ancestors. A nearer descendant can fail a subsequent
+    // child combinator even when the outer descendant matches the whole rule.
+    let previous = Vec.new<bool>()
+    let specificity = 0i64
+    let direct = false
+    for word in words {
+        if word == ">" {
+            if previous.is_empty() || direct { return -2 }
+            direct = true
+            continue
+        }
+        let matches = Vec.new<bool>()
+        let parent = false
+        let weight = -1i64
+        for i in 0..ancestors.len() {
+            if i > 0 && !previous.is_empty() {
+                parent = previous[i-1] || (!direct && parent)
+            }
+            let score = epub_css_compound(word,nodes[ancestors[i]])
+            if score == -2 { return -2 }
+            let match_here = score >= 0 && (previous.is_empty() || parent)
+            if match_here { weight = score }
+            matches.push(match_here)
+        }
+        if weight < 0 { return -1 }
+        specificity += weight
+        previous = move matches
+        direct = false
+    }
+    if direct { return -2 }
+    if previous[previous.len()-1] { specificity } else { -1 }
+}
+
+priv fn epub_writing_choice(mut current:EpubWriting,candidate:EpubWriting) {
+    if candidate.mode.is_empty() { return }
+    if current.important && !candidate.important { return }
+    if current.important == candidate.important && current.specificity > candidate.specificity { return }
+    current = candidate.clone()
+}
+
+priv fn epub_writing_walk(nodes:[EpubNode],at:u64,inherited:str,ancestors:[u64],sheet:EpubWritingSheet,
+    excluded:Set<u64>,mut result:str) {
+    let node = nodes[at]
+    if excluded.contains(at) || node.name == "head" || epub_hidden_node(node) { return }
+    if node.name.is_empty() {
+        if !node.value.trim().is_empty() {
+            if result.is_empty() { result = inherited.clone() }
+            else if result != inherited { result = "判別不能" }
+        }
+        return
+    }
+    let path = Vec.new<u64>()
+    for n in ancestors { path.push(n) }
+    path.push(at)
+    let choice = EpubWriting {}
+    for rule in sheet.rules {
+        let specificity = epub_css_specificity(rule.selector,nodes,path)
+        if specificity == -2 {
+            result = "判別不能"
+        } else if specificity >= 0 {
+            let candidate = rule.writing.clone()
+            candidate.specificity = specificity.to_u64()
+            epub_writing_choice(mut choice,candidate)
+        }
+    }
+    let inline = epub_css_writing(epub_css_clean(epub_attr(node,"style")))
+    inline.specificity = 1000000000
+    epub_writing_choice(mut choice,inline)
+    let mode = if choice.mode.is_empty() || choice.mode == "inherit" { inherited.clone() } else { choice.mode }
+    if (node.name == "img" || node.name == "image") && (!epub_image_source(node).is_empty() || !epub_attr(node,"alt").is_empty()) {
+        if result.is_empty() { result = mode.clone() }
+        else if result != mode { result = "判別不能" }
+    }
+    for child in node.children {
+        epub_writing_walk(nodes,child,mode,path,sheet,excluded,mut result)
+    }
+}
+
+priv fn epub_document_writing(files:[ImportedFile],nodes:[EpubNode],base:str,excluded:Set<u64>) -> str fails {Error} {
+    let html = epub_root(nodes,"html")?
+    let sheet = EpubWritingSheet {}
+    for i in 0..nodes.len() {
+        let node = nodes[i]
+        let css = ""
+        let kind = std.text.lower(epub_attr(node,"type"))
+        if !kind.is_empty() && kind != "text/css" { continue }
+        if node.name == "style" {
+            css = epub_node_text(nodes,i)
+        } else if node.name == "link" && epub_token(std.text.lower(epub_attr(node,"rel")),"stylesheet") &&
+            !epub_token(std.text.lower(epub_attr(node,"rel")),"alternate") {
+            let href = epub_attr(node,"href")
+            if href.is_empty() { continue }
+            let target = try epub_ref(base,href)
+            if target.is_err() { sheet.uncertain = true; continue }
+            let ref = target.ok() ?? continue
+            let file = (try epub_file(files,ref.path)).ok()
+            if file is .Some(n) {
+                if (try std.text.from_utf8_slice(files[n].bytes)).ok() is .Some(text) { css = text }
+                else { sheet.uncertain = true }
+            } else { sheet.uncertain = true }
+        } else { continue }
+        let media = std.text.lower(epub_attr(node,"media").trim())
+        if media.is_empty() || media == "all" || media == "screen" {
+            epub_css_sheet(css,mut sheet)
+        } else if epub_css_clean(css).contains("writing-mode") {
+            sheet.uncertain = true
+        }
+    }
+    if sheet.uncertain { return "判別不能" }
+    let result = ""
+    epub_writing_walk(nodes,html,"横書き",[],sheet,excluded,mut result)
+    result
+}
