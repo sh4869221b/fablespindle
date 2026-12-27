@@ -198,11 +198,13 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
         prompt:instruction, context, parameters:params, seed:options.seed, status:"生成中", created:std.sys.Clock.wall().ns
     }
     if j.kind == "Rewrite" { record.before = j.source.clone() }
+    let chapter = kind.is_none() && (j.kind == "Generate" || j.kind == "Variant") && operation != "続きを執筆"
+    if chapter { record.before = s.project.chapters[index].body.clone() }
     let prefix = "部分再生成："
     let selected_key = if operation.starts_with(prefix) { operation[prefix.len()..].clone() } else { "" }
     (Run { record,kind,multiple,entity_id:id,selected_key,start:j.start,end:j.end,source:j.source.clone(),limit:options.max_tokens,mapping:j.kind == "Map",
         derivative:if j.kind == "Derivative" { j.target.clone() } else { "" },
-        rewrite:j.kind == "Rewrite",continuation:j.kind == "Rewrite" && j.target == "1",whole:studio.get(j.options,"対象") == "章全体" }, move options)
+        rewrite:j.kind == "Rewrite",continuation:j.kind == "Rewrite" && j.target == "1",whole:chapter || studio.get(j.options,"対象") == "章全体" }, move options)
 }
 
 priv fn start_run(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,kind:Option<studio.ai.Kind>,operation:str)
@@ -233,6 +235,14 @@ priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project) -
         } else { changes(run.source,run.record.output) }
     } else if std.text.grapheme_count(model.output.trim()) < 4 { run.record.status = "出力が短すぎます" }
     []
+}
+
+// Variants can straddle a pause, an edit or a restart. Compare each with
+// the manuscript supplied to that particular generation.
+priv fn chapter_proposal(record:studio.Generation) -> Run {
+    let proposal = Run {record:record.clone(),source:record.before.clone(),whole:true,end:record.before.len()}
+    if !proposal.source.is_empty() { proposal.revisions = changes(proposal.source,record.output) }
+    proposal
 }
 
 priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
@@ -270,10 +280,10 @@ priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
         b.work.generation.alternatives.clear()
         if j.kind == "Variant" {
             for g in b.work.history {
-                if g.job_id == j.id && g.status == "生成完了" { b.work.generation.alternatives.push(g.clone()) }
+                if g.job_id == j.id && g.status == "生成完了" { b.work.generation.alternatives.push(chapter_proposal(g)) }
             }
-            if !b.work.generation.alternatives.is_empty() { run.record = b.work.generation.alternatives[0].clone() }
-        }
+            if !b.work.generation.alternatives.is_empty() { run = b.work.generation.alternatives[0].clone() }
+        } else if run.whole && !run.rewrite { run = chapter_proposal(run.record) }
         let operation = run.record.operation.clone()
         b.work.generation.review = .Some(move run)
         b.work.generation.proposals = move choices

@@ -152,7 +152,8 @@ priv fn snapshot_required(s:AppState,cmd:Action) -> bool {
         if run.rewrite { return run.whole || run.source.len() >= 1024 }
         if run.kind.is_none() && !run.mapping && run.record.operation != "続きを執筆" {
             let n = outline_find(s.project,run.record.chapter_id)
-            return n < s.project.chapters.len() && !s.project.chapters[n].body.is_empty()
+            return n < s.project.chapters.len() && !s.project.chapters[n].body.is_empty() &&
+                (!run.whole || s.project.chapters[n].body == run.source)
         }
     }
     false

@@ -26,7 +26,7 @@ pub struct GenerationManager {
     pub proposals: Vec<studio.ai.Candidate> = []
     pub history_index: u64 = 0
     pub candidate: u64 = 0
-    pub alternatives: Vec<studio.Generation> = []
+    pub alternatives: Vec<Run> = []
 }
 
 priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
@@ -53,10 +53,10 @@ priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     if !current.before.is_empty() {
         caption(mut f,.Right,mut side,"改稿前")
         paragraph(mut f,.Right,mut side,current.before)
-        if !current.applied.is_empty() {
-            caption(mut f,.Right,mut side,"採用した本文")
-            paragraph(mut f,.Right,mut side,current.applied)
-        }
+    }
+    if !current.applied.is_empty() {
+        caption(mut f,.Right,mut side,"採用した本文")
+        paragraph(mut f,.Right,mut side,current.applied)
     }
     caption(mut f,.Right,mut side,"指示")
     paragraph(mut f,.Right,mut side,current.prompt)

@@ -76,6 +76,20 @@ priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         let chapter = s.project.chapters[target]
         heading(mut f,.Overlay,mut y,chapter_heading(target,chapter.title))
         caption(mut f,.Overlay,mut y,"${run.record.model}    ·    ${run.record.tokens} tokens")
+        if run.whole && chapter.body != run.source {
+            paragraph(mut f,.Overlay,mut y,"生成後に本文が変わりました。この案では置き換えられません。現在の原稿から生成し直してください。")
+            caption(mut f,.Overlay,mut y,"現在の原稿")
+            paragraph(mut f,.Overlay,mut y,chapter.body)
+            caption(mut f,.Overlay,mut y,"生成案")
+            paragraph(mut f,.Overlay,mut y,run.record.output)
+            button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
+            if !chapter.body.is_empty() { button(mut f,.Overlay,mut y,"現在の原稿の末尾に追加","append",false) }
+            return
+        }
+        if run.whole && !run.source.is_empty() {
+            revisions_view(mut f,run,mut y)
+            return
+        }
         paragraph(mut f,.Overlay,mut y,run.record.output)
         let existing = !chapter.body.is_empty()
         if run.record.operation == "選択範囲を書き直す" {
