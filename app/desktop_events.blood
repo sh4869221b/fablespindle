@@ -106,6 +106,48 @@ test "a manuscript click retires only the IME context at the old caret" {
     }
 }
 
+test "clicks and drags in a scrolled input follow the rendered Japanese text" {
+    provide {std.sys.Host,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,app.paint.Cairo,app.wire.Unix,app.keys.Xkb} {
+        let c = app.wire.open(-1)?
+        defer app.wire.close(c)
+        let w = app.wire.Window {base:1,shm:2,surface:3,shell:4,top:5,seat:6,cursor_manager:7,input:8,
+            data:9,manager:10,viewport:11,fractional:12,width:1000,height:720}
+        let pixels = app.wire.buffer(w)?
+        defer app.wire.release(pixels)
+        let b = Book {doc:app.editor.new("本文"),field:app.editor.new("")}
+        b.work.enabled = true
+        let ctl = Controls {focus:true}
+        let l = app.layout.Layout {}
+        let click = app.wire.Event {id:w.pointer,opcode:3,data:app.wire.words([1,0,272,1]).into_vec()}
+        input(mut b,"章題","edit_draft",0,"出発")
+        arrange(mut b,w)
+        let end = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+        app.editor.navigate(mut b.field,.Start,false)
+        let home = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+        let suffix = end.x-home.x
+        let prefix = ""
+        for _ in 0..10 { prefix.push("Wi 路地と港の話　") }
+        for start in ["第一章　",prefix] {
+            input(mut b,"章題","edit_draft",0,"${start}出発")
+            arrange(mut b,w)
+            let point = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+            ctl.pointer = app.layout.Point {x:point.x-suffix,y:point.y+9.0}
+            assert desktop_pointer(c,w,mut ctl,mut b,mut l,click)?
+            assert b.field.cursor == start.len() && b.field.anchor == start.len()
+            let moved = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+            assert std.f64.abs(moved.x-ctl.pointer.x) < 2.0
+            let drag = app.wire.Event {id:w.pointer,opcode:2,data:app.wire.words([2,(point.x*256.0).to_u32(),(ctl.pointer.y*256.0).to_u32()]).into_vec()}
+            assert desktop_pointer(c,w,mut ctl,mut b,mut l,drag)?
+            assert app.editor.selected(b.field) == "出発"
+            ctl.pointer.x = moved.x
+            assert desktop_pointer(c,w,mut ctl,mut b,mut l,click)?
+            assert desktop_key(mut b,mut l,0,'補',false,false)
+            assert desktop_key(mut b,mut l,0,'足',false,false)
+            assert b.field.body == "${start}補足出発" && b.doc.body == "本文"
+        }
+    }
+}
+
 priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ctrl: bool, shift: bool) -> bool {
     if b.work.quitting || b.work.opening { return true }
     let composing = if b.mode == .Body { !b.doc.preedit.is_empty() } else { !b.field.preedit.is_empty() }
@@ -217,6 +259,12 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
             app.ui.split(mut b.work.frame,ctl.pointer.x)
             return true
         }
+        if ctl.drag && b.mode == .Form {
+            if app.layout.field_hit(l.field,ctl.pointer.x) is .Some(at) {
+                if pointer_place(mut b.field,at,true) { b.focus_changed = true }
+            }
+            return true
+        }
         if ctl.drag && manuscript(b) && !l.rows.is_empty() {
             if pointer_place(mut b.doc,app.layout.hit(l,ctl.pointer.x,ctl.pointer.y),true) { b.focus_changed = true }
             return true
@@ -236,7 +284,12 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
         b.work.frame.show_focus = false
         let role = b.work.frame.items[n].role
         if old != text_target(b) { b.focus_changed = true; app.editor.cancel(mut b.doc) }
-        if role == .Split { b.work.frame.resize = true }
+        if role == .Entry && b.mode == .Form && b.work.frame.items[n].action == "edit" {
+            if ctl.pointer.y >= app.ui.bounds(b.work.frame,n).y+24.0 && app.layout.field_hit(l.field,ctl.pointer.x) is .Some(at) {
+                if pointer_place(mut b.field,at,false) { b.focus_changed = true }
+                ctl.drag = true
+            }
+        } else if role == .Split { b.work.frame.resize = true }
         else if role == .Paper && !l.rows.is_empty() {
             let pos = app.layout.hit(l,ctl.pointer.x,ctl.pointer.y)
             if pointer_place(mut b.doc,pos,false) { b.focus_changed = true }

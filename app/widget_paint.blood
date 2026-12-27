@@ -92,7 +92,34 @@ priv fn emblem(cr: u64, r: app.ui.Rect, p: Palette) needs { Cairo } {
     box(cr,r.x+r.w/2.0-0.75,r.y+d*0.14,1.5,d*0.72,p.gold)
 }
 
-priv fn entry(cr: u64, r: app.ui.Rect, item: app.ui.Item, book: app.Book, p: Palette, active: bool, hover: bool, focused: bool, ctl: app.Controls) -> app.layout.Point needs { Cairo, std.mem.Arena } fails { std.Malformed } {
+// Use the active Cairo font and scale. Keep only visible grapheme boundaries,
+// and keep the viewport still while the caret is already inside it.
+priv fn field_positions(cr:u64,mut line:app.layout.FieldLine,editor:app.editor.Editor,text:str,left:f64,right:f64)
+    -> (f64,f64) needs {Cairo,std.mem.Arena} fails {std.Malformed} {
+    let at = app.layout.caret(editor)
+    let ahead = width(cr,text[..at])?
+    let total = if at == text.len() { ahead } else { width(cr,text)? }
+    let space = std.num.max(0.0,right-left)
+    line.scroll = std.num.clamp(line.scroll,std.num.max(0.0,ahead-space),std.num.min(ahead,std.num.max(0.0,total-space)))
+    let origin = left-line.scroll
+    let x = origin+ahead
+    while at > 0 && x > left {
+        let prev = text.prev_grapheme(at)
+        x -= width(cr,text[prev..at])?
+        at = prev
+    }
+    line.stops.clear()
+    loop {
+        line.stops.push(app.layout.FieldStop {x,at:app.layout.field_position(editor,at)})
+        if at == text.len() || x >= right { break }
+        let next = text.next_grapheme(at)
+        x += width(cr,text[at..next])?
+        at = next
+    }
+    (origin,origin+ahead)
+}
+
+priv fn entry(cr: u64, r: app.ui.Rect, item: app.ui.Item, book: app.Book, p: Palette, active: bool, hover: bool, focused: bool, ctl: app.Controls,mut line:app.layout.FieldLine) -> app.layout.Point needs { Cairo, std.mem.Arena } fails { std.Malformed } {
     font_ui(cr,12.0,true)
     fitted(cr,r.x+1.0,r.y+15.0,r.w-2.0,item.name,p.muted)?
     let field = app.ui.rect(r.x,r.y+24.0,r.w,r.h-24.0)
@@ -104,11 +131,9 @@ priv fn entry(cr: u64, r: app.ui.Rect, item: app.ui.Item, book: app.Book, p: Pal
     }
 
     let text = app.layout.display(book.field)
-    let pos = app.layout.caret(book.field)
-    let ahead = width(cr,text[..pos])?
-    let origin = std.num.min(field.x+10.0,field.x+field.w-10.0-ahead)
+    let (origin,caret) = field_positions(cr,mut line,book.field,text,field.x+10.0,field.x+field.w-10.0)?
     let baseline = field.y+field.h/2.0+5.0
-    let result = app.layout.Point { x: origin+ahead, y: field.y+7.0 }
+    let result = app.layout.Point { x: caret, y: field.y+7.0 }
     let lo = app.editor.start(book.field)
     let hi = if book.field.preedit.is_empty() { app.editor.end(book.field) } else { lo+book.field.preedit.len() }
     clip_region(cr,app.ui.rect(field.x+8.0,field.y+2.0,field.w-16.0,field.h-4.0))
@@ -281,7 +306,7 @@ priv fn draw_region(cr: u64, f: app.ui.Frame, area: app.ui.Region, book: app.Boo
         let focused = f.show_focus && f.focus == i && (area == .Overlay) == f.modal
         if item.role == .Entry {
             let active = item.selected && (area == .Overlay) == f.modal
-            let cursor = entry(cr,r,item,book,p,active,hover,focused,ctl)?
+            let cursor = entry(cr,r,item,book,p,active,hover,focused,ctl,mut l.field)?
             if active { point = cursor }
         } else if item.role == .Paper {
             let cursor = paper(cr,r,book,mut l,ctl,f.light)?
