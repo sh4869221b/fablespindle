@@ -26,7 +26,7 @@ priv fn analysis_policy(s:AppState) -> str {
 priv fn analysis_visible(s:AppState,index:u64) -> bool {
     if index >= s.project.facts.len() { return false }
     let f = s.project.facts[index]
-    if s.analysis.updates_only && (studio.analysis.entity_kind(f.category).is_empty() || f.decision != "未確認") { return false }
+    if s.analysis.updates_only && (f.superseded || studio.analysis.entity_kind(f.category).is_empty() || f.decision != "未確認") { return false }
     (s.analysis.category.is_empty() || f.category == s.analysis.category) &&
         (s.analysis.run.is_empty() || f.run_id == s.analysis.run)
 }
@@ -188,7 +188,7 @@ priv fn analysis_bulk_indices(s:AppState,selected:bool) -> Vec<u64> {
     for d in differences {
         let i = d.fact_index
         let f = s.project.facts[i]
-        if !analysis_visible(s,i) || f.decision != "未確認" || (selected && !s.analysis.checked.contains(i)) { continue }
+        if !analysis_visible(s,i) || f.superseded || f.decision != "未確認" || (selected && !s.analysis.checked.contains(i)) { continue }
         if selected { results.push(i) }
         else if d.status == "New" || d.status == "Match" || d.status == "Updated" {
             if evidence_current(s.project,f) { results.push(i) }
@@ -324,7 +324,7 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         if !analysis_visible(b.work,cmd.index) { return true }
         b.work.analysis.selected = cmd.index
         if cmd.id == "analysis-check" {
-            if b.work.project.facts[cmd.index].decision != "未確認" { return true }
+            if b.work.project.facts[cmd.index].superseded || b.work.project.facts[cmd.index].decision != "未確認" { return true }
             if b.work.analysis.checked.contains(cmd.index) { b.work.analysis.checked.retain({ i => i != cmd.index }) }
             else { b.work.analysis.checked.push(cmd.index) }
         } else {

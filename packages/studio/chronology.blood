@@ -86,7 +86,7 @@ pub fn find_source(p:studio.Project,s:Source) -> u64 {
 }
 
 pub fn active(f:studio.Fact) -> bool {
-    f.decision != "却下" && f.decision != "修正済み"
+    !f.superseded && f.decision != "却下" && f.decision != "修正済み"
 }
 
 pub fn scene_types() -> Vec<str> {

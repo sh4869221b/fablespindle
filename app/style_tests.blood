@@ -188,6 +188,7 @@ test "writing style and advanced reconstruction import review and reanalyze only
                 if fact.category == "Character" && fact.key == "年齢" && fact.value == "21歳" { second_age = i }
             }
             assert second_age < b.work.project.facts.len()
+            assert studio.chronology.setting_candidates(b.work.project).is_empty()
             assert studio.analysis.difference(b.work.project,second_age,75,"Review").status == "Conflict"
             let updated = b.work.project.clone()
             b.work.jobs.push(changed.clone())
@@ -211,6 +212,9 @@ test "writing style and advanced reconstruction import review and reanalyze only
         assert reopened.style_profiles.len() == 1 && reopened.style_draft.is_some() && studio.style.field(reopened,"人称") == "一人称"
         assert reopened.foreshadowing[0].sources.len() == 1
         assert reopened.facts[age].value == "20歳" && reopened.facts[age].decision == "採用"
+        assert reopened.facts[age].superseded && !reopened.facts[first_relation].superseded
+        assert studio.chronology.setting_issues(reopened).is_empty()
+        for finding in studio.checks.inspect(reopened) { assert finding.type != "Setting" }
         let mira = studio.analysis.entities_named(reopened,"Character","澪")
         assert studio.get(reopened.entities[mira[0]].fields,"年齢") == "21歳"
         assert std.sys.Fs.read_text(path)? == original

@@ -16,6 +16,7 @@ pub struct Fact {
     pub model:str
     pub created:i64
     pub decision:str = "未確認"
+    pub superseded:bool = false
     pub entity_id:str = ""
     pub relation_target_id:str = ""
 }

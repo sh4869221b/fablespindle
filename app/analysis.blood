@@ -110,13 +110,14 @@ priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         if !analysis_visible(s,i) { continue }
         let fact = s.project.facts[i]
         let badge = if fact.decision == "未確認" { d.status.clone() } else { fact.decision.clone() }
+        if fact.superseded { badge = "以前の解析 · $badge" }
         let row = card_item(.Item,"${fact.name} · ${fact.key}",
             "$badge / ${fact.classification} ${fact.confidence}% / ${fact.value}","analysis-select",i)
         row.selected = selected == i
         app.ui.put(mut f,.Center,app.ui.rect(list_x,list_y,list_w-44.0,62.0),move row)
         let checked = s.analysis.checked.contains(i)
         let check = card_item(.Button,if checked { "✓" } else { "□" },"",
-            if fact.decision == "未確認" { "analysis-check" } else { "" },i)
+            if !fact.superseded && fact.decision == "未確認" { "analysis-check" } else { "" },i)
         check.selected = checked
         app.ui.put(mut f,.Center,app.ui.rect(list_x+list_w-36.0,list_y+10.0,36.0,36.0),move check)
         list_y += 70.0
@@ -175,6 +176,10 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     } else { paragraph(mut f,.Right,mut side,"元の章が見つかりません。") }
     caption(mut f,.Right,mut side,"解析の出所")
     paragraph(mut f,.Right,mut side,"モデル  ${fact.model}\n${library_full_date(fact.created)}\n実行ID  ${fact.run_id}")
+    if fact.superseded {
+        caption(mut f,.Right,mut side,"再解析前の記録です。現在の設定差分には含まれません。")
+        return
+    }
     if fact.decision == "採用" || fact.decision == "修正済み" { return }
     heading(mut f,.Right,mut side,"候補の反映")
     button(mut f,.Right,mut side,"この内容を採用","analysis-accept",true)
