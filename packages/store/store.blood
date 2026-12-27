@@ -195,6 +195,7 @@ priv fn decode_project(row:ProjectRow, chapters:[ChapterRow], with_body:bool) ->
         let chapter = std.json.decode<studio.Chapter>(entry.data)?
         if chapter.id != entry.id { fail Error { message: "章のIDが一致しません: ${entry.id}" } }
         if with_body { chapter.body = std.sys.Fs.read_text(chapter_path(row.directory, entry.file))? }
+        studio.normalize_chapter_title(mut chapter)
         project.chapters.push(chapter)
     }
     project
@@ -308,6 +309,7 @@ priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generatio
         let _ = tx.exec(sql"DELETE FROM chapters WHERE project_id=$id")?
         for i in 0..p.chapters.len() {
             let chapter = p.chapters[i].clone()
+            studio.normalize_chapter_title(mut chapter)
             chapter.body = ""
             let chapter_data = std.json.encode(chapter)
             let file = filenames[i].clone()

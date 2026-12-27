@@ -288,11 +288,8 @@ priv fn library_action(mut b: Book,disk: app.disk.Bus,cmd: Action) -> bool
             b.work.project.title = value.clone()
             modified(mut b.work)
         } else if key == "library_meta_edit" && has_project(b.work) {
-            let keys = library_meta_keys()
-            if b.work.nav.index < keys.len() {
-                studio.set(mut b.work.project.meta,keys[b.work.nav.index],value)
-                modified(mut b.work)
-            }
+            studio.set(mut b.work.project.meta,b.work.nav.title,value)
+            modified(mut b.work)
         } else { return false }
         dismiss(mut b)
     } else { return false }

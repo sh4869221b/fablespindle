@@ -56,6 +56,18 @@ pub struct Chapter {
     pub updated: i64 = 0
 }
 
+pub fn rename_chapter(mut c:Chapter,title:str) {
+    c.title = title.clone()
+    studio.set(mut c.outline,"タイトル",title)
+}
+
+// Earlier versions could preserve an outdated duplicate of the chapter title.
+pub fn normalize_chapter_title(mut c:Chapter) {
+    for f in mut c.outline {
+        if f.key == "タイトル" { f.value = c.title.clone() }
+    }
+}
+
 // A revised chapter keeps the reviewed values on display. Individual
 // fields can be confirmed again independently in the analysis view.
 pub fn current_summary(c:Chapter) -> Vec<Field> {
@@ -78,7 +90,7 @@ pub fn revised_chapter(mut p:Project,n:u64) {
     for f in p.chapters[n].summary { p.chapters[n].stale_summary.push(f.key.clone()) }
     for f in p.chapters[n].state { p.chapters[n].stale_state.push(f.key.clone()) }
     for f in mut p.facts {
-        if f.chapter_id == id && (f.category == "Summary" || f.category == "State") { f.superseded = true }
+        if f.chapter_id == id && (f.category == "Summary" || f.category == "State" || f.category == "Foreshadowing") { f.superseded = true }
     }
 }
 

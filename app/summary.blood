@@ -17,7 +17,8 @@ priv fn summary_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         if fields.is_empty() { caption(mut f,.Center,mut y,"まだ承認済みの情報がありません") }
         for field in fields {
             let stale = if summary { chapter.stale_summary.contains(field.key) } else { chapter.stale_state.contains(field.key) }
-            caption(mut f,.Center,mut y,if stale { "${field.key}  ·  本文変更前の値（要再確認）" } else { field.key.clone() })
+            if stale { caption(mut f,.Center,mut y,"本文変更前の値（要再確認）") }
+            row(mut f,.Center,mut y,36.0,card_item(.Button,field.key,"編集",if summary { "summary_edit" } else { "state_edit" },n))
             paragraph(mut f,.Center,mut y,field.value)
         }
     }
@@ -31,4 +32,46 @@ priv fn summary_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     }
     row(mut f,.Right,mut side,36.0,card_item(.Button,"本文を編集","","page",page_index(.Manuscript)))
     row(mut f,.Right,mut side,36.0,card_item(.Button,"生成履歴を確認","","page",page_index(.History)))
+}
+
+priv fn summary_input(mut b:Book,c:studio.Chapter,key:str,value:str,summary:bool) {
+    b.choices = [c.id.clone(),key.clone()]
+    let stale = if summary { c.stale_summary.contains(key) } else { c.stale_state.contains(key) }
+    let title = if stale { "$key（要再確認）" } else { key.clone() }
+    input(mut b,title,if summary { "summary_edit_value" } else { "state_edit_value" },b.work.nav.chapter,value)
+}
+
+priv fn summary_action(mut b:Book,cmd:Action) -> bool needs {std.sys.Clock} fails {store.Error} {
+    if cmd.id == "summary_edit" || cmd.id == "state_edit" {
+        if cmd.index >= b.work.project.chapters.len() { return true }
+        let c = b.work.project.chapters[cmd.index].clone()
+        let summary = cmd.id == "summary_edit"
+        let value = studio.get(if summary { c.summary.view_of() } else { c.state.view_of() },cmd.name)
+        summary_input(mut b,c,cmd.name,value,summary)
+        return true
+    }
+    let summary = b.work.nav.key == "summary_edit_value"
+    if cmd.id != "apply" || (!summary && b.work.nav.key != "state_edit_value") { return false }
+    outline_mutable(b)?
+    if b.choices.len() != 2 { fail store.Error { message:"編集対象が見つかりません" } }
+    let n = outline_find(b.work.project,b.choices[0])
+    if n >= b.work.project.chapters.len() { fail store.Error { message:"編集対象の章が見つかりません" } }
+    let key = b.choices[1].clone()
+    let value = b.field.body.trim()
+    if summary {
+        studio.set(mut b.work.project.chapters[n].summary,key,value)
+        b.work.project.chapters[n].stale_summary.retain({ k => k != key })
+    } else {
+        studio.set(mut b.work.project.chapters[n].state,key,value)
+        b.work.project.chapters[n].stale_state.retain({ k => k != key })
+    }
+    let category = if summary { "Summary" } else { "State" }
+    let id = b.work.project.chapters[n].id.clone()
+    for f in mut b.work.project.facts {
+        if f.chapter_id == id && studio.analysis.target_category(f) == category && f.key == key && f.value != value { f.superseded = true }
+    }
+    b.work.project.chapters[n].updated = std.sys.Clock.wall().ns
+    dismiss(mut b)
+    modified(mut b.work)
+    true
 }
