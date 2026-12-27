@@ -50,6 +50,7 @@ pub const ROLE_BUTTON: u32 = 43
 pub const ROLE_SEPARATOR: u32 = 50
 pub const ROLE_SPLIT_PANE: u32 = 53
 pub const ROLE_TEXT: u32 = 61
+pub const ROLE_PARAGRAPH: u32 = 73
 pub const ROLE_ENTRY: u32 = 79
 
 priv fn role_name(role: u32) -> str {
@@ -61,6 +62,7 @@ priv fn role_name(role: u32) -> str {
         ROLE_SEPARATOR => "separator",
         ROLE_SPLIT_PANE => "split pane",
         ROLE_TEXT => "text",
+        ROLE_PARAGRAPH => "paragraph",
         ROLE_ENTRY => "entry",
         _ => "unknown",
     }

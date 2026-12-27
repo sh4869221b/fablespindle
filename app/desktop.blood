@@ -153,8 +153,7 @@ pub fn dismiss(mut b: Book) {
     if b.work.nav.dialog == "rescue" { b.work.recovery = .None }
     b.work.nav.dialog = ""
     b.work.nav.key = ""
-    b.work.frame.focus = std.u64.MAX
-    b.work.frame.show_focus = false
+    app.ui.clear_focus(mut b.work.frame,false)
     b.focus_changed = true
     b.mode = .Body
     b.field = app.editor.new("")
@@ -168,7 +167,7 @@ pub fn dialog(mut b: Book, kind: str, title: str, key: str, index: u64) {
     b.work.nav.key = key.clone()
     b.work.nav.title = title.clone()
     b.work.nav.index = index
-    b.work.frame.focus = std.u64.MAX
+    app.ui.clear_focus(mut b.work.frame,true)
     app.ui.scroll(mut b.work.frame,.Overlay,-1.0e9)
 }
 
@@ -180,7 +179,8 @@ pub fn input(mut b: Book, title: str, key: str, index: u64, value: str) {
 }
 
 pub fn activate(mut s: AppState, n: u64) {
-    if !app.ui.selectable(s.frame,n) { return }
+    if !app.ui.selectable(s.frame,n) || !app.ui.visible(s.frame,n) { return }
     let item = s.frame.items[n]
+    if item.action.is_empty() { return }
     s.action = Action { id:item.action.clone(), index:item.index, name:item.name.clone() }
 }

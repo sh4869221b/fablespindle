@@ -176,6 +176,7 @@ priv fn appearing_chapters(mut f:app.ui.Frame,s:AppState,mut side:f64,e:studio.E
         let referenced = ids.contains(c.id)
         let item = card_item(.Button,if referenced { "✓ ${c.title}" } else { c.title },"","planning-chapter-toggle",i)
         item.selected = referenced
+        item.stable_action = true
         row(mut f,.Right,mut side,36.0,move item)
         if referenced {
             row(mut f,.Right,mut side,36.0,card_item(.Button,"章本文を読む","","planning-chapter-open",i))

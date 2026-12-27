@@ -14,6 +14,11 @@ priv fn request_quit(mut b:Book) {
     b.work.quitting = true
 }
 
+pub fn can_paste(b:Book,ime:app.ime.Input) -> bool {
+    let p = ime.pending
+    text_target(b) && !composing(b) && p.preedit.is_empty() && p.commit.is_none() && p.before == 0 && p.after == 0
+}
+
 priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.wire.Clipboard, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event) -> bool needs { app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, std.sys.Fs, std.os.Libc } fails { app.wire.Protocol, std.os.Errno } {
     let state = ctl.keyboard
     if e.opcode == 0 {
@@ -60,7 +65,7 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
                 return true
             }
             if key == 118 {
-                app.wire.paste(c,mut board)?
+                if can_paste(b,ctl.ime) { app.wire.paste(c,mut board)? }
                 return true
             }
         }
@@ -179,8 +184,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
                 } else if e.id == w.pointer {
                     if pointer(c,w,mut ctl,mut b,mut l,e)? {
                         w.dirty = true
-                        if e.opcode == 4 { ctl.ime.notify = true }
-                        else { changed = e.opcode != 2 || ctl.drag }
+                        if e.opcode != 4 { changed = e.opcode != 2 || ctl.drag }
                     }
                 } else if e.id == w.input {
                     let editable = text_target(b)
@@ -194,7 +198,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
             },
             .Paste(text) => {
                 if text.contains("\0") { b.notice = "貼り付けできない文字が含まれています" }
-                else if !text.is_empty() && text_target(b) {
+                else if !text.is_empty() && can_paste(b,ctl.ime) {
                     if b.mode == .Body { app.editor.insert(mut b.doc,text) }
                     else { app.editor.insert(mut b.field,text) }
                     l.reveal = true
@@ -227,7 +231,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
         // A layout change can hide the editor without a keyboard focus event.
         let refocus = b.focus_changed || (ctl.ime.entered && ctl.ime.active != editable)
         // A pipe may deliver the paste several input events after Ctrl+V.
-        if refocus || !editable || (focused && !ctl.focus) || selection(b) != range {
+        if refocus || !can_paste(b,ctl.ime) || (focused && !ctl.focus) || selection(b) != range {
             app.wire.cancel_paste(mut board)
         }
         if refocus {

@@ -40,7 +40,8 @@ priv fn saved_step(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,j:studio
     }
     if b.work.project.id == j.project_id {
         let n = b.work.nav.chapter
-        let refresh = n < p.chapters.len() && (n >= b.work.project.chapters.len() || b.work.project.chapters[n].body != p.chapters[n].body)
+        let refresh = n < p.chapters.len() && (n >= b.work.project.chapters.len() ||
+            b.work.project.chapters[n].id != p.chapters[n].id || b.work.project.chapters[n].body != p.chapters[n].body)
         b.work.project = move p
         if refresh { editor_for(mut b,mut l,n) }
         for g in runs { show_history(mut b.work,g) }

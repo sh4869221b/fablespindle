@@ -13,7 +13,7 @@ priv fn pump(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.di
 }
 
 test "serial manuscript generation pauses after one saved body and resumes with its summary" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,app.wire.Unix } {
         let tmp = std.test.TempDir.with_prefix("spindle-novel")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -40,6 +40,13 @@ test "serial manuscript generation pauses after one saved body and resumes with 
             idle_disk(mut b,mut l,disk)?
             action(mut b,mut l,models,disk,Action {id:"open_project"})?
             idle_disk(mut b,mut l,disk)?
+            go(mut b,.Manuscript)
+            app.editor.place(mut b.doc,3,false)
+            let c = app.wire.open(-1)?
+            defer app.wire.close(c)
+            let ime = app.ime.Input {entered:true,active:true,serial:1}
+            let done = app.wire.Event {id:8,opcode:5,data:app.wire.words([1]).into_vec()}
+            assert text_target(b)
             assert app.model.submit(models,mut b.work.model,.Load {device:0,backend:"fake",path:""})
             app.model.answer(models,mut engine,"")?
             let _ = tick(mut b,mut l,models,disk)
@@ -47,6 +54,10 @@ test "serial manuscript generation pauses after one saved body and resumes with 
             action(mut b,mut l,models,disk,Action {id:"confirm"})?
             pump(mut b,mut l,models,disk)?
             assert b.work.workers.len() == 1 && b.work.workers[0].record.chapter_id == "morning"
+            assert !text_target(b)
+            ime.pending = app.ime.Pending {before:3,commit:.Some("誤")}
+            assert !app.ime.event(c,mut ime,mut b.doc,done,text_target(b))?
+            assert b.doc.body == "守るべき完成原稿" && b.doc.edits == 0 && store.recovery(s,p.id)?.is_none()
             app.model.answer(models,mut engine,"配達員は灯台へ向かった。")?
             let _ = tick(mut b,mut l,models,disk)
             pump(mut b,mut l,models,disk)?
@@ -56,6 +67,13 @@ test "serial manuscript generation pauses after one saved body and resumes with 
             let _ = tick(mut b,mut l,models,disk)
             idle_disk(mut b,mut l,disk)?
             assert b.work.jobs[0].status == "Paused"
+            assert text_target(b)
+            editor_for(mut b,mut l,1)
+            ime.pending = app.ime.Pending {commit:.Some("朝、")}
+            assert app.ime.event(c,mut ime,mut b.doc,done,text_target(b))?
+            edited_chapter(mut b)
+            save(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
             b = Book {doc:app.editor.new(""),field:app.editor.new("")}
             b.work.enabled = true
             send_disk(mut b.work,disk,.Start)
@@ -63,7 +81,7 @@ test "serial manuscript generation pauses after one saved body and resumes with 
             assert b.work.jobs[0].stage == "章要約"
             action(mut b,mut l,models,disk,Action {id:"open_project"})?
             idle_disk(mut b,mut l,disk)?
-            assert b.work.project.chapters[1].body == "配達員は灯台へ向かった。"
+            assert b.work.project.chapters[1].body == "朝、配達員は灯台へ向かった。"
             assert app.model.submit(models,mut b.work.model,.Load {device:0,backend:"fake",path:""})
             app.model.answer(models,mut engine,"")?
             let _ = tick(mut b,mut l,models,disk)
@@ -82,7 +100,7 @@ test "serial manuscript generation pauses after one saved body and resumes with 
             pump(mut b,mut l,models,disk)?
             assert b.work.jobs[0].status == "Completed" && b.work.jobs[0].cursor == 2
             assert b.work.project.chapters[0].body == "守るべき完成原稿"
-            assert b.work.project.chapters[1].body == "配達員は灯台へ向かった。"
+            assert b.work.project.chapters[1].body == "朝、配達員は灯台へ向かった。"
             assert b.work.project.chapters[2].body == "港には灯りが戻った。"
             assert b.work.project.chapters[1].state.is_empty() && b.work.project.facts.len() >= 4
             let body_runs = 0u64

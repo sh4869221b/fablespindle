@@ -154,8 +154,14 @@ pub fn field_position(e:app.editor.Editor,at:u64) -> u64 {
 
 pub fn hit(l: Layout, x: f64, y: f64) -> u64 {
     let dy = std.num.max(0.0, y - l.top)
-    let row = std.num.min(l.rows.len()-1,l.first+(dy/l.step).to_u64())
-    body_position(l,column_at(l,row,x))
+    let last = std.num.min(l.rows.len(),l.first+l.visible)-1
+    let row = std.num.min(last,l.first+(dy/l.step).to_u64())
+    let at = column_at(l,row,x)
+    // A wrapped row shares its end offset with the start of the next one.
+    if row == last && row+1 < l.rows.len() && at == l.rows[row+1].start && at > l.rows[row].start {
+        return body_position(l,l.text.prev_grapheme(at))
+    }
+    body_position(l,at)
 }
 
 pub fn vertical(l: Layout, doc: app.editor.Editor, up: bool) -> u64 {
@@ -244,6 +250,27 @@ test "caret and pointer agree across wrapped Japanese text, tabs, zoom and scrol
         assert l.first > 0
         assert hit(l,l.cursor.x,l.cursor.y+1.0) == doc.cursor
     }
+}
+
+test "pointer hits stay on painted lines in the bottom margin of a scrolled manuscript" {
+    let doc = app.editor.new("朝の灯台と手紙。\n昼の船。\n夕暮れの旅。\n夜。\n波。\n港。\n終。")
+    let l = Layout {}
+    for spacing in [135u32,180u32] {
+        page(mut l,doc,app.ui.rect(0.0,0.0,160.0,134.0),studio.Settings {size:18,line_height:spacing})
+        scroll(mut l,-999)
+        scroll(mut l,1)
+        let last = l.first+l.visible-1
+        assert last+1 < l.rows.len()
+        assert hit(l,l.left,133.0) == l.rows[last].start
+        assert hit(l,250.0,350.0) < l.rows[last+1].start
+        scroll(mut l,999)
+        assert hit(l,250.0,350.0) == doc.body.len()
+    }
+    let wrapped = app.editor.new("長い本文を折り返して表示する。")
+    page(mut l,wrapped,app.ui.rect(0.0,0.0,150.0,55.0),studio.Settings {})
+    scroll(mut l,-999)
+    assert l.visible == 1 && l.rows[0].end == l.rows[1].start
+    assert hit(l,150.0,54.0) < l.rows[1].start
 }
 
 test "click and drag use the displayed preedit until the next frame" {

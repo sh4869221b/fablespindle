@@ -36,7 +36,20 @@ test "a partial AI diff edits only the selected text, keeps the rejected change 
             app.model.answer(models,mut engine,"赤い海。黒い花。")?
             let _ = tick(mut b,mut l,models,disk)
             assert b.doc.body == original && b.work.nav.dialog == "proposal"
-            action(mut b,mut l,models,disk,Action {id:"revision-toggle",index:1})?
+            let w = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+                input:0,data:0,manager:0,viewport:0,fractional:0,width:1200,height:800}
+            arrange(mut b,w)
+            for i in 0..b.work.frame.items.len() {
+                let item = b.work.frame.items[i]
+                if item.action == "revision-toggle" && item.index == 1 { app.ui.focus(mut b.work.frame,i); break }
+            }
+            for key in [65293u32,32u32,65293u32] {
+                assert desktop_key(mut b,mut l,key,0,false,false)
+                let cmd = std.mem.replace(mut b.work.action,Action {})
+                assert cmd.id == "revision-toggle" && cmd.index == 1
+                action(mut b,mut l,models,disk,cmd)?
+                arrange(mut b,w)
+            }
             action(mut b,mut l,models,disk,Action {id:"accept-selected"})?
             assert b.doc.body == "序。赤い海。白い花。結。"
             assert b.work.history[0].before == "青い海。白い花。"

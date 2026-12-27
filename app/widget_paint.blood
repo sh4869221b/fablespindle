@@ -123,7 +123,8 @@ priv fn entry(cr: u64, r: app.ui.Rect, item: app.ui.Item, book: app.Book, p: Pal
     font_ui(cr,12.0,true)
     fitted(cr,r.x+1.0,r.y+15.0,r.w-2.0,item.name,p.muted)?
     let field = app.ui.rect(r.x,r.y+24.0,r.w,r.h-24.0)
-    outlined(cr,field,6.0,if hover && !active { p.hover } else { p.card },if active || focused { p.focus } else { p.border })
+    let editing = active && app.text_target(book)
+    outlined(cr,field,6.0,if hover && !editing { p.hover } else { p.card },if editing || focused { p.focus } else { p.border })
     font_ui(cr,14.0,false)
     if !active {
         fitted(cr,field.x+10.0,field.y+field.h/2.0+5.0,field.w-20.0,item.value,p.ink)?
@@ -144,7 +145,7 @@ priv fn entry(cr: u64, r: app.ui.Rect, item: app.ui.Item, book: app.Book, p: Pal
         if !book.field.preedit.is_empty() { box(cr,sx,baseline+4.0,sw,1.5,p.gold) }
     }
     label(cr,origin,baseline,text,p.ink)?
-    if ctl.focus && !ctl.ime.hidden { box(cr,result.x,result.y,1.5,field.h-14.0,p.accent) }
+    if ctl.focus && editing && !ctl.ime.hidden { box(cr,result.x,result.y,1.5,field.h-14.0,p.accent) }
     Cairo.restore(cr)
     result
 }
@@ -254,6 +255,7 @@ priv fn item_paint(cr: u64, r: app.ui.Rect, item: app.ui.Item, p: Palette, hover
             }
         },
         .Paragraph => {
+            if focused { box(cr,r.x,r.y,2.0,r.h,p.focus) }
             font_ui(cr,14.0,false)
             let rows = app.layout.wrap(item.name,std.num.max(1u64,(std.num.max(0.0,r.w-8.0)/7.0).to_u64()))
             for k in 0..rows.len() {

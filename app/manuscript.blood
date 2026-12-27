@@ -102,8 +102,9 @@ priv fn chapter_menu(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     }
 }
 
-priv fn find_text(mut b:Book,mut l: app.layout.Layout) -> bool {
-    let found = app.editor.find_next(mut b.doc,b.work.find)
+priv fn find_text(mut b:Book,mut l: app.layout.Layout,keep_selected:bool) -> bool {
+    let found = (keep_selected && !b.work.find.is_empty() && app.editor.selected(b.doc) == b.work.find) ||
+        app.editor.find_next(mut b.doc,b.work.find)
     if !found { notice(mut b.work,"一致する文字列がありません",true) }
     else {
         l.reveal = true
@@ -167,7 +168,7 @@ priv fn chapter_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
     } else if cmd.id == "apply" && (key == "find" || key == "find_replace") {
         b.work.find = b.field.body.clone()
         dismiss(mut b)
-        if find_text(mut b,mut l) && key == "find_replace" {
+        if find_text(mut b,mut l,key == "find_replace") && key == "find_replace" {
             input(mut b,"選択した箇所の置換後の文字列","replacement",0,"")
         }
     } else if cmd.id == "apply" && key == "replacement" {
@@ -176,7 +177,7 @@ priv fn chapter_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
             edited_chapter(mut b)
         }
         dismiss(mut b)
-    } else if cmd.id == "repeat_search" { let _ = find_text(mut b,mut l) }
+    } else if cmd.id == "repeat_search" { let _ = find_text(mut b,mut l,false) }
     else { return false }
     true
 }

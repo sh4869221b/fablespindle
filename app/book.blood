@@ -12,6 +12,8 @@ pub struct Book {
     pub chapters: Vec<Chapter> = []
     pub current: u64 = 0
     pub doc: app.editor.Editor
+    pub editor_project: str = ""
+    pub editor_chapter: str = ""
     pub field: app.editor.Editor
     pub mode: Mode = .Body
     pub focus_changed: bool = false

@@ -26,6 +26,7 @@ pub struct Item {
     pub action: str = ""
     pub index: u64 = 0
     pub selected: bool = false
+    pub stable_action: bool = false
     pub area: Region = .Center
     pub bounds: Rect = Rect {}
 }
@@ -37,10 +38,17 @@ pub struct Pane {
     pub height: f64 = 0.0
 }
 
+pub struct FocusKey {
+    area: Region, action: str, index: u64, name: str, visible: bool
+    occurrence: u64 = 0
+}
+
 pub struct Frame {
     pub items: Vec<Item> = []
     pub panes: [Pane;5] = [Pane {};5]
     pub focus: u64 = std.u64.MAX
+    pub saved_focus: Option<FocusKey> = .None
+    pub initial_focus: bool = false
     pub hover: u64 = std.u64.MAX
     pub modal: bool = false
     pub resize: bool = false
@@ -59,10 +67,16 @@ priv fn slot(r: Region) -> u64 {
 
 pub fn pane(f: Frame, r: Region) -> Pane { f.panes[slot(r)] }
 
-pub fn reset(mut f: Frame) {
+pub fn clear_focus(mut f: Frame, initialize_modal: bool) {
     f.focus = std.u64.MAX
-    f.hover = std.u64.MAX
+    f.saved_focus = .None
+    f.initial_focus = initialize_modal
     f.show_focus = false
+}
+
+pub fn reset(mut f: Frame) {
+    clear_focus(mut f,false)
+    f.hover = std.u64.MAX
     for p in mut f.panes { p.scroll = 0.0 }
 }
 
@@ -73,7 +87,25 @@ pub fn inspector_only(f:Frame) -> bool {
     f.width < 900.0 && f.narrow_right
 }
 
+priv fn focus_matches(item:Item,key:FocusKey) -> bool {
+    item.area == key.area && item.action == key.action && item.index == key.index &&
+        (if item.stable_action { key.name.is_empty() } else { item.name == key.name })
+}
+
 pub fn begin(mut f: Frame, width: f64, height: f64, display: Display) {
+    f.saved_focus = .None
+    if f.modal == display.modal && selectable(f,f.focus) {
+        let item = f.items[f.focus]
+        let key = FocusKey {area:item.area,action:item.action.clone(),index:item.index,
+            name:if item.stable_action { "" } else { item.name.clone() },visible:visible(f,f.focus)}
+        // Separate controls can dispatch the same command, e.g. the two import buttons.
+        for i in 0..f.focus {
+            if selectable(f,i) && focus_matches(f.items[i],key) { key.occurrence += 1 }
+        }
+        f.saved_focus = .Some(move key)
+    }
+    f.initial_focus = f.initial_focus || (!f.modal && display.modal)
+    f.focus = std.u64.MAX
     f.items.clear()
     f.width = width
     f.height = height
@@ -123,7 +155,14 @@ pub fn scroll(mut f: Frame, r: Region, dy: f64) {
 pub fn selectable(f: Frame, n: u64) -> bool {
     if n >= f.items.len() { return false }
     let item = f.items[n]
-    (item.area == .Overlay) == f.modal && !item.action.is_empty()
+    (item.area == .Overlay) == f.modal &&
+        (!item.action.is_empty() || (item.role == .Paragraph && (item.area == .Overlay || item.area == .Right)))
+}
+
+pub fn visible(f: Frame, n: u64) -> bool {
+    let r = bounds(f,n)
+    let c = pane(f,f.items[n].area).clip
+    r.x < c.x+c.w && r.x+r.w > c.x && r.y < c.y+c.h && r.y+r.h > c.y
 }
 
 pub fn at(f: Frame, point: app.layout.Point) -> u64 {
@@ -142,7 +181,7 @@ pub fn focus(mut f: Frame, n: u64) {
     let area = f.items[n].area
     let p = pane(f,area)
     let r = f.items[n].bounds
-    if r.y < p.scroll { scroll(mut f,area,r.y-p.scroll-8.0) }
+    if r.h >= p.clip.h || r.y < p.scroll { scroll(mut f,area,r.y-p.scroll-8.0) }
     else if r.y+r.h > p.scroll+p.clip.h { scroll(mut f,area,r.y+r.h-p.scroll-p.clip.h+8.0) }
 }
 
@@ -162,18 +201,32 @@ pub fn finish(mut f: Frame) {
         f.panes[4].clip.y = (f.height-h)/2.0
     }
     for area in [Region.Left, Region.Center, Region.Right, Region.Overlay] { scroll(mut f,area,0.0) }
-    if !selectable(f,f.focus) {
-        f.focus = std.u64.MAX
-        if f.modal {
-            for n in 0..f.items.len() {
-                if selectable(f,n) {
-                    let item = f.items[n]
-                    if item.bounds.y+item.bounds.h <= pane(f,.Overlay).clip.h { focus(mut f,n) }
-                    break
+    if f.saved_focus is .Some(key) {
+        let skip = key.occurrence
+        for n in 0..f.items.len() {
+            let item = f.items[n]
+            if selectable(f,n) && focus_matches(item,key) {
+                if skip > 0 { skip -= 1; continue }
+                f.focus = n
+                if key.visible && !visible(f,n) {
+                    let shown = f.show_focus
+                    focus(mut f,n)
+                    f.show_focus = shown
                 }
+                break
+            }
+        }
+    } else if f.modal && f.initial_focus {
+        for n in 0..f.items.len() {
+            if selectable(f,n) {
+                if f.items[n].bounds.y < pane(f,.Overlay).clip.h { focus(mut f,n) }
+                break
             }
         }
     }
+    f.saved_focus = .None
+    f.initial_focus = false
+    if f.focus == std.u64.MAX { f.show_focus = false }
 }
 
 pub fn split(mut f: Frame, x: f64) {
