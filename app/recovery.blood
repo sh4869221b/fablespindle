@@ -120,6 +120,10 @@ priv fn recovery_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd
 priv fn snapshot_required(s:AppState,cmd:Action) -> bool {
     let key = s.nav.key
     let plot = !s.project.plot.is_empty()
+    if s.nav.dialog == "plan-review" && (cmd.id == "plan-keep" || cmd.id == "plan-accept") {
+        let i = studio.job_index(s.jobs,key)
+        return plot && i < s.jobs.len() && s.jobs[i].stage == "プロット"
+    }
     let outline = !s.project.chapters.is_empty()
     if cmd.id == "plot_template" || cmd.id == "map-set-plot" { return plot }
     if cmd.id == "outline_up" || cmd.id == "outline_down" { return outline }

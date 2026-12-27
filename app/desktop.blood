@@ -38,6 +38,7 @@ pub struct AppState {
     pub history: Vec<studio.Generation> = []
     pub jobs: Vec<studio.Job> = []
     pub selected_job: str = ""
+    pub opening_plan: str = ""
     pub running: str = ""
     pub working: Vec<Work> = []
     pub locked: Vec<str> = []

@@ -145,6 +145,9 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     instruction = "$system\n$instruction"
     let brief = studio.get(j.options,"制作条件")
     if !brief.is_empty() { instruction.push("\n制作条件\n$brief") }
+    if j.kind == "Batch" && studio.get(j.options,"候補の確認") == "確認済み" {
+        instruction.push("\n共通の制作条件と異なる場合は、この作品の企画とプロットを優先してください。")
+    }
     if j.kind == "Series" || j.kind == "Batch" {
         if j.stage == "本文" || j.stage == "章構成" {
             let part = if j.stage == "本文" { j.cursor } else { j.chapters.len() }
