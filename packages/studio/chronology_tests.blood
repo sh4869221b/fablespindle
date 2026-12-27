@@ -137,23 +137,25 @@ test "chronology relationship graph preserves chapter boundaries, direction and 
     p.facts[0].relation_target_id = "b"
     p.facts[1].classification = "Inferred"
     let first = relationship_graph(p,0)
-    assert first.people.len() == 2 && first.edges.len() == 1
-    assert first.edges[0].kind == "警戒" && first.people[first.edges[0].left].name == "澪"
+    assert first.people.len() == 2 && first.edges.len() == 2
+    assert first.edges[0].kind == "信頼" && first.people[first.edges[0].left].name == "葵"
+    assert first.edges[1].kind == "警戒" && first.people[first.edges[1].left].name == "澪"
     let second = relationship_graph(p,1)
-    assert second.edges.len() == 3
-    assert second.edges[1].status == "未確認" && second.edges[1].classification == "Inferred"
-    assert second.people[second.edges[2].left].name == "葵" && second.edges[2].kind == "疑念"
+    assert second.edges.len() == 4
+    assert second.edges[2].status == "未確認" && second.edges[2].classification == "Inferred"
+    assert second.people[second.edges[3].left].name == "葵" && second.edges[3].kind == "疑念"
     let end = relationship_graph(p,2)
-    assert end.people.len() == 3 && end.edges.len() == 2
-    assert end.edges[0].kind == "信頼" && end.edges[0].status == "採用"
-    assert end.edges[1].kind == "疑念"
+    assert end.people.len() == 3 && end.edges.len() == 3
+    assert end.edges[0].kind == "信頼" && end.edges[0].status == "設定"
+    assert end.edges[1].kind == "信頼" && end.edges[1].status == "採用"
+    assert end.edges[2].kind == "疑念"
     assert relationship_changes(p,2).len() == 4
     p.entities.push(timeline_example("e1","会話","c1","2","第2日","通常"))
     p.entities.push(timeline_example("e2","回想","c2","1","第1日","回想"))
     let story = relationship_story_changes(p,1)
     assert story.len() == 3 && story[0] == 1 && story[2] == 0
     let chronological = relationship_graph(p,1,true)
-    assert chronological.edges.len() == 2
+    assert chronological.edges.len() == 3
     assert (for edge in chronological.edges { if edge.kind == "警戒" && edge.status == "採用" { break true } } else { false })
-    assert !(for edge in chronological.edges { if edge.kind == "信頼" { break true } } else { false })
+    assert !(for edge in chronological.edges { if edge.kind == "信頼" && chronological.people[edge.left].name == "澪" { break true } } else { false })
 }

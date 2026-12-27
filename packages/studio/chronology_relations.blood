@@ -24,10 +24,8 @@ pub fn directional_relation(kind:str) -> bool {
     kind == "信頼" || kind == "警戒" || kind == "疑念"
 }
 
-priv fn named_character(p:studio.Project,id:str,name:str) -> u64 {
-    let index = entity_index(p,id)
-    if index < p.entities.len() && p.entities[index].kind == "Character" { return index }
-    let named = studio.analysis.entities_named(p,"Character",name)
+pub fn relationship_participant(p:studio.Project,f:studio.Fact,partner:bool=false) -> u64 {
+    let named = studio.analysis.registered(p,f,partner)
     if named.len() == 1 { return named[0] }
     std.u64.MAX
 }
@@ -45,8 +43,15 @@ priv fn graph_person(mut g:RelationGraph,p:studio.Project,entity:u64,name:str) -
     g.people.len()-1
 }
 
-priv fn pair_id(left:u64,right:u64) -> str {
-    "${std.num.min(left,right)}:${std.num.max(left,right)}"
+priv fn link_id(left:u64,right:u64,kind:str) -> str {
+    if directional_relation(kind) || kind == "上司" { return "$left:$right:$kind" }
+    if kind == "部下" { return "$right:$left:上司" }
+    "${std.num.min(left,right)}:${std.num.max(left,right)}:$kind"
+}
+
+// A change of feeling replaces the earlier feeling in that direction only.
+priv fn relation_series(left:u64,right:u64,kind:str) -> str {
+    if directional_relation(kind) { "$left:$right:感情" } else { link_id(left,right,kind) }
 }
 
 priv fn appears_by(p:studio.Project,e:studio.Entity,cutoff:u64) -> bool {
@@ -68,11 +73,11 @@ priv fn appears_by(p:studio.Project,e:studio.Entity,cutoff:u64) -> bool {
     !valid
 }
 
-pub fn relationship_changes(p:studio.Project,cutoff:u64) -> Vec<u64> {
+pub fn relationship_changes(p:studio.Project,cutoff:u64,include_history:bool=false) -> Vec<u64> {
     let ordered = Vec.new<u64>()
     for i in 0..p.facts.len() {
         let f = p.facts[i]
-        if f.category != "Relationship" || !active(f) { continue }
+        if f.category != "Relationship" || !f.detached_from.is_empty() || (!include_history && !active(f)) { continue }
         let chapter = chapter_index(p,f.chapter_id)
         if chapter < p.chapters.len() && chapter <= cutoff { ordered.push(i) }
     }
@@ -114,8 +119,8 @@ pub fn relationship_event(p:studio.Project,f:studio.Fact) -> u64 {
     if count == 1 { only } else if ambiguous { std.u64.MAX } else { best }
 }
 
-pub fn relationship_story_changes(p:studio.Project,cutoff:u64) -> Vec<u64> {
-    let by_text = relationship_changes(p,cutoff)
+pub fn relationship_story_changes(p:studio.Project,cutoff:u64,include_history:bool=false) -> Vec<u64> {
+    let by_text = relationship_changes(p,cutoff,include_history)
     let ranks = Map.new<u64,u64>()
     let sorted_events = events(p,"Story","","")
     for i in 0..sorted_events.len() {
@@ -143,13 +148,15 @@ pub fn relationship_story_changes(p:studio.Project,cutoff:u64) -> Vec<u64> {
 pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> RelationGraph {
     let graph = RelationGraph {}
     let sourced = Set.new<str>()
+    let retained = Set.new<str>()
     for f in p.facts {
         // Global Story Bible links from a later accepted fact must not be
         // exposed in the graph for an earlier chapter.
-        if f.category != "Relationship" || f.decision != "採用" { continue }
-        let from = named_character(p,f.entity_id,f.name)
-        let to = named_character(p,f.relation_target_id,f.value)
-        if from < p.entities.len() && to < p.entities.len() { let _ = sourced.insert(pair_id(from,to)) }
+        if f.category != "Relationship" || f.decision != "採用" || !f.detached_from.is_empty() ||
+            chapter_index(p,f.chapter_id) >= p.chapters.len() { continue }
+        let from = relationship_participant(p,f)
+        let to = relationship_participant(p,f,true)
+        if from < p.entities.len() && to < p.entities.len() { let _ = sourced.insert(link_id(from,to,f.key)) }
     }
     for i in 0..p.entities.len() {
         let e = p.entities[i]
@@ -162,7 +169,12 @@ pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> Relat
         for link in e.links {
             let target = entity_index(p,link.target)
             if target >= p.entities.len() || target == i || p.entities[target].kind != "Character" ||
-                sourced.contains(pair_id(i,target)) || !appears_by(p,p.entities[target],cutoff) { continue }
+                !appears_by(p,p.entities[target],cutoff) { continue }
+            let key = link_id(i,target,link.kind)
+            if !link.configured && sourced.contains(key) {
+                let _ = retained.insert(key)
+                continue
+            }
             if target < i && !directional_relation(link.kind) {
                 // Reciprocal links are normally stored at both endpoints.
                 // Retain legacy one-sided links if the reciprocal is missing.
@@ -179,23 +191,33 @@ pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> Relat
     }
     let accepted = Map.new<str,u64>()
     let proposals = Map.new<str,u64>()
-    let history = if story { relationship_story_changes(p,cutoff) } else { relationship_changes(p,cutoff) }
+    let history = if story { relationship_story_changes(p,cutoff,true) } else { relationship_changes(p,cutoff,true) }
     let ordered = Map.new<u64,u64>()
     for n in 0..history.len() {
         let i = history[n]
         ordered.insert(i,n)
         let f = p.facts[i]
-        let a = graph_person(mut graph,p,named_character(p,f.entity_id,f.name),f.name)
-        let b = graph_person(mut graph,p,named_character(p,f.relation_target_id,f.value),f.value)
-        if a == b { continue }
-        let id = "$a:$b"
         let confirmed = f.decision == "採用"
+        if !confirmed && !active(f) { continue }
+        let from = relationship_participant(p,f)
+        let to = relationship_participant(p,f,true)
+        // Reanalysis retires the quote, not the accepted setting. An unlinked
+        // setting survives only in the history of the original analysis.
+        if f.superseded && !retained.contains(link_id(from,to,f.key)) { continue }
+        let a = graph_person(mut graph,p,from,f.name)
+        let b = graph_person(mut graph,p,to,f.value)
+        if a == b { continue }
+        let id = relation_series(a,b,f.key)
         let edge = Relation {left:a,right:b,kind:f.key.clone(),
-            status:if confirmed { "採用" } else { "未確認" },classification:f.classification.clone(),
+            status:if f.superseded { "設定" } else if confirmed { "採用" } else { "未確認" },classification:f.classification.clone(),
             confidence:f.confidence,fact_index:i}
         if confirmed {
             let previous = accepted.lookup(id) ?? graph.edges.len()
-            if previous < graph.edges.len() { graph.edges[previous] = edge }
+            if previous < graph.edges.len() {
+                let prior = p.facts[graph.edges[previous].fact_index]
+                if f.superseded && !prior.superseded && f.chapter_id == prior.chapter_id { continue }
+                graph.edges[previous] = edge
+            }
             else { accepted.insert(id,graph.edges.len()); graph.edges.push(move edge) }
         } else {
             let previous = proposals.lookup(id) ?? graph.edges.len()
@@ -204,13 +226,13 @@ pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> Relat
         }
     }
     // Keep the latest unconfirmed candidate visible only when it follows
-    // the accepted observation for the same pair.
+    // the current accepted observation in the same series.
     let edges = std.mem.replace(mut graph.edges,[])
     for edge in edges {
         let include = if edge.status != "未確認" { true }
         else {
-            let found = accepted.lookup("${edge.left}:${edge.right}") ?? std.u64.MAX
-            if found >= edges.len() { true }
+            let found = accepted.lookup(relation_series(edge.left,edge.right,edge.kind)) ?? std.u64.MAX
+            if found >= edges.len() || edges[found].status == "設定" { true }
             else {
                 let confirmed = ordered.lookup(edges[found].fact_index) ?? 0u64
                 let proposal = ordered.lookup(edge.fact_index) ?? 0u64

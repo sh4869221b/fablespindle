@@ -129,10 +129,38 @@ priv fn register_appearance(mut p:studio.Project,index:u64,chapter_id:str,genera
     }
 }
 
+priv fn register_relation_appearance(mut p:studio.Project,index:u64,chapter_id:str) {
+    if outline_find(p,chapter_id) >= p.chapters.len() { return }
+    let e = p.entities[index]
+    if studio.get(e.fields,"初登場章").is_empty() {
+        let ids = chapter_refs(p,studio.get(e.fields,"登場章"))
+        if !ids.is_empty() {
+            // Preserve earlier appearances even when there is no explicit first chapter.
+            if !ids.contains(chapter_id) { ids.push(chapter_id.clone()) }
+            studio.set(mut p.entities[index].fields,"登場章",std.text.join(ids,"、"))
+            return
+        }
+        // A previously visible, undated link must stay visible in earlier chapters.
+        for link in e.links {
+            let other = entity_index(p,link.target)
+            if other < p.entities.len() && p.entities[other].kind == "Character" { return }
+        }
+        for other in p.entities {
+            if other.kind != "Character" { continue }
+            for link in other.links { if link.target == e.id { return } }
+        }
+    }
+    register_appearance(mut p,index,chapter_id)
+}
+
 priv fn apply_analysis_fact(mut p:studio.Project,index:u64,_threshold:u32,existing_id:str,create:bool,partner_id:str="")
     needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
     if index >= p.facts.len() { fail store.Error { message:"解析候補が見つかりません" } }
     let f = p.facts[index].clone()
+    if f.category == "Event" {
+        let message = studio.chronology.event_field_error(f.key,f.value)
+        if !message.is_empty() { fail store.Error {message} }
+    }
     if f.superseded || !f.detached_from.is_empty() {
         fail store.Error { message:"以前の原稿の候補です。現在の本文から作り直してください" }
     }
@@ -157,9 +185,10 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,_threshold:u32,existi
             if target >= p.entities.len() || other >= p.entities.len() || p.entities[other].kind != "Character" || other == target {
                 fail store.Error { message:"関係する2人をStory Bibleで確定してから、人物関係を採用してください" }
             }
-            add_link(mut p.entities,target,other,f.key,now)
+            register_relation_appearance(mut p,target,f.chapter_id)
+            register_relation_appearance(mut p,other,f.chapter_id)
+            add_link(mut p.entities,target,other,f.key,now,true)
             p.facts[index].relation_target_id = p.entities[other].id.clone()
-            register_appearance(mut p,other,f.chapter_id)
         } else {
             let creating = target >= p.entities.len()
             if creating {
@@ -176,8 +205,8 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,_threshold:u32,existi
             }
             if creating && f.key != "名前" { resolve_incoming(mut p,target,now) }
             p.entities[target].updated = now
+            register_appearance(mut p,target,f.chapter_id)
         }
-        register_appearance(mut p,target,f.chapter_id)
         p.facts[index].entity_id = p.entities[target].id.clone()
     } else if f.category == "Metadata" {
         if f.key == "タイトル" { p.title = f.value.clone() }
@@ -338,6 +367,10 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
             fail store.Error { message:"採用する内容を入力してください" }
         }
         let edited = b.work.project.facts[i].clone()
+        if edited.category == "Event" {
+            let message = studio.chronology.event_field_error(edited.key,value)
+            if !message.is_empty() { fail store.Error {message} }
+        }
         if edited.decision == "採用" { fail store.Error { message:"採用済みの情報は既存設定で編集してください" } }
         b.work.project.facts[i].decision = "修正済み"
         b.work.analysis.checked.retain({ n => n != i })

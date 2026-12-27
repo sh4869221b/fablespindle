@@ -314,7 +314,7 @@ priv fn draw_region(cr: u64, f: app.ui.Frame, area: app.ui.Region, book: app.Boo
             let cursor = paper(cr,r,book,mut l,ctl,f.light)?
             if !f.modal { point = cursor }
         } else if item.role == .RelationsCanvas {
-            relations_draw(cr,r,book.work,scale)?
+            relations_draw(cr,r,item,p,hover,focused,app.relations_stacked(f))?
         } else if item.role == .MapCanvas {
             let graph = book.work
             app.mapgfx.draw(cr,r,graph.project.map,app.map_camera(graph,r),graph.map.renderer,f.light,graph.map.selected,app.map_selection_rect(graph,r),scale)?

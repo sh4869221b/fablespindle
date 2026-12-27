@@ -38,36 +38,90 @@ pub fn relations_graph(s:AppState) -> studio.chronology.RelationGraph {
     filtered
 }
 
-pub fn relation_columns(width:f64) -> u64 {
-    if width >= 740.0 { 3u64 } else if width >= 390.0 { 2u64 } else { 1u64 }
+priv fn relation_arrow(kind:str) -> str {
+    if studio.chronology.directional_relation(kind) || kind == "上司" || kind == "部下" { "→" } else { "↔" }
 }
 
-pub fn relations_map(graph:studio.chronology.RelationGraph,width:f64) -> studio.MindMap {
-    let m = studio.MindMap {}
-    let columns = relation_columns(width)
-    for i in 0..graph.people.len() {
-        let p = graph.people[i]
-        m.nodes.push(studio.MapNode {id:"person-$i",title:p.name.clone(),
-            kind:if p.entity == std.u64.MAX { "人物候補" } else { "Character" },
-            tags:if p.entity == std.u64.MAX { "未確定" } else { "世界設定" },
-            x:(i%columns*264).to_i64(),y:(i/columns*154).to_i64()})
+priv fn relation_origin(s:AppState,e:studio.chronology.Relation) -> str {
+    if e.fact_index >= s.project.facts.len() { return "設定" }
+    let fact = s.project.facts[e.fact_index]
+    let chapter = outline_find(s.project,fact.chapter_id)
+    let source = if fact.superseded { "設定・旧根拠" } else if e.status == "未確認" { "候補 ${e.confidence}%" } else { "採用" }
+    "$source · 第${chapter+1}章"
+}
+
+pub fn relation_lines(text:str,width:f64) -> Vec<app.layout.Row> {
+    app.layout.wrap(text,std.num.max(1.0,(width-16.0)/8.0).to_u64())
+}
+
+pub fn relations_stacked(f:app.ui.Frame) -> bool { content_width(f,.Center) < 420.0 }
+
+priv fn relation_card_height(item:app.ui.Item,width:f64) -> f64 {
+    let lines = relation_lines(item.name,width).len()
+    if !item.value.is_empty() { lines += relation_lines(item.value,width).len() }
+    std.num.max(48.0,lines.to_f64()*20.0+14.0)
+}
+
+priv fn relation_person(p:studio.chronology.Person,duplicate:bool) -> app.ui.Item {
+    let candidate = p.entity == std.u64.MAX
+    let name = if candidate { "${p.name}（候補）" }
+        else if duplicate { "${p.name} #${p.entity+1}" } else { p.name.clone() }
+    card_item(.RelationsCanvas,name,"",if candidate { "" } else { "relations-person" },p.entity)
+}
+
+// Keep a separate connector for each kind and source. Scrolling the pane
+// reveals more branches without shrinking labels or crossing other names.
+priv fn relation_diagram(mut f:app.ui.Frame,s:AppState,g:studio.chronology.RelationGraph,mut y:f64) {
+    if g.people.is_empty() {
+        caption(mut f,.Center,mut y,"この章までに表示できる人物がいません")
+        return
     }
-    let grouped = Map.new<str,u64>()
-    for e in graph.edges {
-        let lo = std.num.min(e.left,e.right)
-        let hi = std.num.max(e.left,e.right)
-        let key = "$lo:$hi"
-        let previous = grouped.lookup(key) ?? m.edges.len()
-        let arrow = if previous >= m.edges.len() || m.edges[previous].from_id == "person-${e.left}" { "→" } else { "←" }
-        let text = if e.status == "未確認" { "候補:$arrow${e.kind} ${e.confidence}%" }
-            else if e.status == "採用" { "採用:$arrow${e.kind}" } else { "設定:$arrow${e.kind}" }
-        if previous < m.edges.len() { m.edges[previous].relation.push(" / $text") }
-        else {
-            grouped.insert(key,m.edges.len())
-            m.edges.push(studio.MapEdge {from_id:"person-${e.left}",to_id:"person-${e.right}",relation:text})
+    let width = content_width(f,.Center)
+    let stacked = relations_stacked(f)
+    let connector = if stacked { width } else { 180.0 }
+    let node = if stacked { width } else { (width-connector)/2.0 }
+    let seen = Set.new<str>()
+    let duplicates = Set.new<str>()
+    for person in s.project.entities {
+        if person.kind == "Character" && !seen.insert(person.name.clone()) { let _ = duplicates.insert(person.name.clone()) }
+    }
+    let connected = Vec.filled<bool>(g.people.len(),false)
+    for e in g.edges {
+        connected[e.left] = true
+        connected[e.right] = true
+        let a = g.people[e.left]
+        let b = g.people[e.right]
+        let first = relation_person(a,duplicates.contains(a.name))
+        let last = relation_person(b,duplicates.contains(b.name))
+        let arrow = relation_arrow(e.kind)
+        if stacked { arrow = if arrow == "→" { "↓" } else { "↕" } }
+        let action = if e.fact_index >= s.project.facts.len() { "" }
+            else if evidence_current(s.project,s.project.facts[e.fact_index]) { "relations-evidence" }
+            else { "relations-source" }
+        let edge = card_item(.RelationsCanvas,"$arrow ${e.kind} $arrow",relation_origin(s,e),action,e.fact_index)
+        let top = relation_card_height(first,node)
+        let middle = relation_card_height(edge,connector)
+        let bottom = relation_card_height(last,node)
+        if stacked {
+            app.ui.put(mut f,.Center,app.ui.rect(20.0,y,node,top),move first)
+            app.ui.put(mut f,.Center,app.ui.rect(20.0,y+top,connector,middle),move edge)
+            app.ui.put(mut f,.Center,app.ui.rect(20.0,y+top+middle,node,bottom),move last)
+            y += top+middle+bottom+16.0
+        } else {
+            let h = std.num.max(middle,std.num.max(top,bottom))
+            app.ui.put(mut f,.Center,app.ui.rect(20.0,y,node,h),move first)
+            app.ui.put(mut f,.Center,app.ui.rect(20.0+node,y,connector,h),move edge)
+            app.ui.put(mut f,.Center,app.ui.rect(20.0+node+connector,y,node,h),move last)
+            y += h+10.0
         }
     }
-    m
+    for i in 0..g.people.len() {
+        if connected[i] { continue }
+        let person = g.people[i]
+        let item = relation_person(person,duplicates.contains(person.name))
+        let h = relation_card_height(item,width)
+        row(mut f,.Center,mut y,h,move item)
+    }
 }
 
 pub fn relations_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
@@ -82,26 +136,24 @@ pub fn relations_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     button(mut f,.Center,mut y,if s.chronology.relation_story { "物語内順（本文順に切替）" } else { "本文順（物語内順に切替）" },"relations-order",false)
     button(mut f,.Center,mut y,"関係の変遷を本文から抽出","relations-extract",false)
     let graph = relations_graph(s)
-    let width = content_width(f,.Center)
-    let rows = (graph.people.len()+relation_columns(width)-1)/relation_columns(width)
-    let height = std.num.clamp(rows.to_f64()*144.0+50.0,250.0,620.0)
-    app.ui.put(mut f,.Center,app.ui.rect(20.0,y,width,height),card_item(.RelationsCanvas,"人物相関図","","",0))
-    y += height+8.0
-    caption(mut f,.Center,mut y,"設定＝登録済み関係 / 採用＝確認した関係 / 候補＝未確認の解析結果")
+    heading(mut f,.Center,mut y,"人物 ${graph.people.len()}人 · 関係 ${graph.edges.len()}件")
+    paragraph(mut f,.Center,mut y,"人物名から設定へ、採用・候補の関係から本文の根拠へ移動できます。原文を照合できない場合は解析履歴を開きます。")
+    relation_diagram(mut f,s,graph,mut y)
     heading(mut f,.Center,mut y,"章までの関係の変遷")
-    let history = if s.chronology.relation_story { studio.chronology.relationship_story_changes(s.project,cutoff) }
-        else { studio.chronology.relationship_changes(s.project,cutoff) }
+    let history = if s.chronology.relation_story { studio.chronology.relationship_story_changes(s.project,cutoff,true) }
+        else { studio.chronology.relationship_changes(s.project,cutoff,true) }
     for i in history {
         let fact = s.project.facts[i]
         let chapter = outline_find(s.project,fact.chapter_id)
         let filter = std.text.lower(s.chronology.relation_filter)
-        let first = entity_index(s.project,fact.entity_id)
-        let second = entity_index(s.project,fact.relation_target_id)
+        let first = studio.chronology.relationship_participant(s.project,fact)
+        let second = studio.chronology.relationship_participant(s.project,fact,true)
         let first_name = if first < s.project.entities.len() { s.project.entities[first].name.clone() } else { fact.name.clone() }
         let second_name = if second < s.project.entities.len() { s.project.entities[second].name.clone() } else { fact.value.clone() }
         if !filter.is_empty() && !std.text.lower(fact.name).contains(filter) && !std.text.lower(fact.value).contains(filter) &&
             !std.text.lower(first_name).contains(filter) && !std.text.lower(second_name).contains(filter) { continue }
-        let detail = "第${chapter+1}章 · ${fact.key} · ${fact.decision} · ${fact.classification} ${fact.confidence}%"
+        let state = if fact.superseded { "過去の解析（${fact.decision}）" } else { fact.decision.clone() }
+        let detail = "第${chapter+1}章 · ${fact.key} · $state · ${fact.classification} ${fact.confidence}%"
         if s.chronology.relation_story {
             let event = studio.chronology.relationship_event(s.project,fact)
             if event < s.project.entities.len() {
@@ -109,7 +161,7 @@ pub fn relations_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
                 detail.push(" · ${e.name} / ${studio.get(e.fields,"順序")} ${studio.get(e.fields,"日時")}")
             } else { detail.push(" · 物語内の時点未特定") }
         }
-        row(mut f,.Center,mut y,58.0,card_item(.Item,"$first_name → $second_name",detail,"relations-source",i))
+        row(mut f,.Center,mut y,58.0,card_item(.Item,"$first_name ${relation_arrow(fact.key)} $second_name",detail,"relations-source",i))
     }
     heading(mut f,.Right,mut side,"人物の詳細")
     if graph.people.is_empty() { caption(mut f,.Right,mut side,"表示対象の人物がいません") }
@@ -122,8 +174,8 @@ pub fn relations_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     for e in graph.edges {
         let first = graph.people[e.left].name
         let second = graph.people[e.right].name
-        caption(mut f,.Right,mut side,"$first → $second")
-        paragraph(mut f,.Right,mut side,"${e.kind} · ${e.status}")
+        caption(mut f,.Right,mut side,"$first ${relation_arrow(e.kind)} $second")
+        paragraph(mut f,.Right,mut side,"${e.kind} · ${relation_origin(s,e)}")
         if e.fact_index < s.project.facts.len() {
             chronology_fact(mut f,s,mut side,e.fact_index)
             row(mut f,.Right,mut side,36.0,card_item(.Button,"関係の確認画面へ","","relations-source",e.fact_index))
@@ -171,9 +223,17 @@ priv fn relations_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool 
             if cmd.index < b.work.project.entities.len() {
                 go(mut b,.Characters)
                 b.work.nav.entity = cmd.index
+                b.work.frame.initial_focus = true
             }
         },
-        "relations-source" => chronology_open_fact(mut b,cmd.index),
+        "relations-evidence" => {
+            if cmd.index < b.work.project.facts.len() { open_fact_source(mut b,mut l,cmd.index,.Manuscript)? }
+        },
+        "relations-source" => {
+            chronology_open_fact(mut b,cmd.index)
+            b.work.analysis.updates_only = false
+            if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true }
+        },
         "relations-extract" => { b.work.action = Action {id:"analyze",name:"Relationship Changes",index:0} },
         _ => return false
     }
