@@ -23,6 +23,10 @@ test "entity references bind the same approved owner in either adoption order an
             assert studio.get(p.entities[owner].fields,"所持品").is_empty()
             assert p.entities[item].links.len() == 2 && p.entities[item].links[1].target == p.entities[2].id
             assert studio.get(p.entities[item].fields,"所有者") == "乙" && p.entities[2].links[0].kind == "所持品"
+            set_entity_field(mut p,owner,"所持品","鍵",3)
+            assert studio.get(p.entities[item].fields,"所有者") == "甲"
+            assert studio.get(p.entities[2].fields,"所持品").is_empty() && p.entities[2].links.is_empty()
+            assert p.entities[item].links.len() == 2 && p.entities[item].links[1].target == p.entities[owner].id
         }
     }
 }

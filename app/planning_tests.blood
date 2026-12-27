@@ -15,6 +15,13 @@ test "relationship prompts and grammar include another character before newer un
         assert !options.grammar.contains("location-id") && !options.grammar.contains("subject-id")
         s.project.entities.retain({ e => e.id != "friend-id" })
         assert (try prepare_run(s,.Some(.Relationship),j.operation,j)).is_err()
+        studio.set(mut s.project.entities[0].fields,"経歴","元船長")
+        for i in 0..10 {
+            s.project.entities.push(studio.Entity {id:"other-$i",name:"船員$i",kind:"Character",updated:20})
+        }
+        let (crowded,request) = prepare_run(s,.Some(.Relationship),j.operation,j)?
+        assert crowded.record.context.contains("元船長") && crowded.record.context.contains("ID=other-")
+        assert request.grammar.contains("other-") && !request.grammar.contains("subject-id")
     }
 }
 

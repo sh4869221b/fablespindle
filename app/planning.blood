@@ -403,15 +403,8 @@ priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sy
                 if b.work.project.entities[selected].kind == "Character" && b.work.project.entities[n].kind == "Character" && !studio.ai.relations().contains(value) {
                     fail store.Error { message:"${std.text.join(studio.ai.relations(),"・")}から入力してください" }
                 }
-                let source_kind = b.work.project.entities[selected].kind.clone()
-                let target_kind = b.work.project.entities[n].kind.clone()
-                let role = relation_role(source_kind,value)
-                if relation_field(source_kind,role,target_kind) == "所有者" {
-                    set_entity_field(mut b.work.project,selected,"所有者","",now)
-                } else if relation_field(target_kind,reverse_relation(role,source_kind,target_kind),source_kind) == "所有者" {
-                    set_entity_field(mut b.work.project,n,"所有者","",now)
-                }
-                add_link(mut b.work.project.entities,selected,n,role,now)
+                let role = relation_role(b.work.project.entities[selected].kind,value)
+                bind_reference(mut b.work.project,selected,n,role,now)
             },
             _ => return false
         }

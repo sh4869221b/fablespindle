@@ -161,9 +161,10 @@ fn entity_scores(p: studio.Project, chapter: u64, instruction: str, analysis: bo
         if field_mentions(p.plot,entity) { score += 25 }
         if tag_match(entity,focus) || tag_match(entity,recent) { score += 15 }
         if operation == "人物を生成" && entity.kind == "Character" { score += 6 }
-        // The subject is named in the instruction. Reserve the first place
-        // in a small context for a possible counterpart.
-        if operation == "関係を生成" && entity.kind == "Character" && entity.id != subject { score += 512 }
+        // Preserve the subject's own background as well as possible counterparts.
+        if operation == "関係を生成" && entity.kind == "Character" {
+            score += if entity.id == subject { 1024 } else { 512 }
+        }
         scores[i] = score
     }
     // Include only direct relationships to the entities selected by references.

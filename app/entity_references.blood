@@ -70,6 +70,17 @@ priv fn reflect_link(mut entities:Vec<studio.Entity>,source:u64,target:u64,role:
     replace_reference(mut entities[source].fields,key,old,name)
 }
 
+priv fn bind_reference(mut p:studio.Project,source:u64,target:u64,role:str,now:i64) {
+    let from = p.entities[source].kind.clone()
+    let to = p.entities[target].kind.clone()
+    if relation_field(from,role,to) == "所有者" {
+        set_entity_field(mut p,source,"所有者","",now)
+    } else if relation_field(to,reverse_relation(role,from,to),from) == "所有者" {
+        set_entity_field(mut p,target,"所有者","",now)
+    }
+    add_link(mut p.entities,source,target,role,now)
+}
+
 // A confirmed ID takes precedence over names, including later namesakes.
 priv fn resolve_reference(mut p:studio.Project,index:u64,key:str,name:str,now:i64) {
     let kind = p.entities[index].kind.clone()
@@ -82,7 +93,7 @@ priv fn resolve_reference(mut p:studio.Project,index:u64,key:str,name:str,now:i6
     if targets.len() != 1 || targets[0] == index { return }
     // Canonicalize a matched alias before both sides start tracking the ID.
     if p.entities[targets[0]].name != name { replace_reference(mut p.entities[index].fields,key,name,"") }
-    add_link(mut p.entities,index,targets[0],role,now)
+    bind_reference(mut p,index,targets[0],role,now)
 }
 
 priv fn resolve_incoming(mut p:studio.Project,target:u64,now:i64) {
