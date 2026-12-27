@@ -48,7 +48,14 @@ test "fake inference is deterministic across cancellation and reuse" {
         let short = Options { max_tokens: 1, fake_text: ["澪", "は"] }
         assert generate(mut engine,"章",short)? == "澪"
         assert stats(engine).limited
-        assert generate_structured(mut engine,"章",Options { grammar: "root ::= \"{}\"", fake_text: ["{}"] })? == "{}"
+        let request = Options { grammar: "root ::= \"{}\"", max_tokens:1,context:2,fake_text:["{","}"] }
+        let .Err(input) = try generate_structured(mut engine,"二章",request) else { assert false; return }
+        assert input.kind == .Context
+        let .Err(output) = try generate_structured(mut engine,"章",request) else { assert false; return }
+        assert output.kind == .OutputLimit && stats(engine).limited
+        request.context = 8
+        request.max_tokens = 4
+        assert generate_structured(mut engine,"章",request)? == "{}"
         unload_model(mut engine)
         assert capabilities(engine).is_none()
     }

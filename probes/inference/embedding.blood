@@ -7,6 +7,7 @@ struct Embedding {
     context:Context
     batch:Batch
     key:str
+    path:str
     dimensions:u64
     limit:u32
 }
@@ -18,6 +19,15 @@ fn close_embedding(mut engine:Engine) needs {Native} {
         Llama.free_model(e.model)
     }
     engine.embedding = .None
+}
+
+pub fn embedding_path(engine:Engine) -> str {
+    if engine.embedding is .Some(e) { e.path.clone() } else { "" }
+}
+
+pub fn unload_embedding(mut engine:Engine) needs {Native} fails {Error} {
+    if any_active(engine) { fail Error {kind:.Busy,message:"生成が完了してから埋め込みモデルを解放してください"} }
+    close_embedding(mut engine)
 }
 
 pub fn prepare_embedding(mut engine:Engine,path:str) -> str needs {Native,std.sys.Fs,std.sys.Stdio} fails {Error} {
@@ -87,7 +97,7 @@ pub fn prepare_embedding(mut engine:Engine,path:str) -> str needs {Native,std.sy
         defer if !retained {Llama.free_batch(batch)}
         let dimensions = Llama.model_embedding_out(model)
         if dimensions<=0 || dimensions>4096 {fail Error {kind:.Unsupported,message:"埋め込みの次元数が未対応です"}}
-        engine.embedding=.Some(Embedding {model,context,batch,key:key.clone(),dimensions:dimensions.to_u64(),limit})
+        engine.embedding=.Some(Embedding {model,context,batch,key:key.clone(),path:full.clone(),dimensions:dimensions.to_u64(),limit})
         retained=true
         key
     } catch {

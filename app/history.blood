@@ -91,7 +91,7 @@ priv fn show_history(mut s:AppState,run:studio.Generation) {
 
 priv fn failure_reason(kind:inference.ErrorKind) -> str {
     match kind {
-        .Memory => "メモリ不足", .Context => "文脈超過", .Timeout => "タイムアウト",
+        .Memory => "メモリ不足", .Context => "文脈超過", .OutputLimit => "トークン上限", .Timeout => "タイムアウト",
         .Settings => "生成条件エラー", .Busy => "処理中", _ => "モデルエラー"
     }
 }

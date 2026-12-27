@@ -98,6 +98,11 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
         let replacement = if selected { selected_text(run.source,run.revisions)? }
             else if run.continuation { "${run.source}${run.record.output}" }
             else { run.record.output.clone() }
+        if extension && selected {
+            try { studio.plugins.validate_output(replacement)? } catch {
+                studio.plugins.Invalid {message} => fail store.Error {message}
+            }
+        }
         if i != b.work.nav.chapter { editor_for(mut b,mut l,i) }
         if run.rewrite || run.record.operation == "選択範囲を書き直す" {
             if (run.whole && b.doc.body != run.source) || run.end > b.doc.body.len() || run.start >= run.end || b.doc.body.floor_char_boundary(run.start) != run.start ||

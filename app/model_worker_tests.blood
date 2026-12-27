@@ -25,8 +25,14 @@ test "the engine worker streams to the UI and rejects a concurrent request" {
             let params = inference.Options { fake_text: ["海の","灯。"] }
             assert submit(b,mut m,.Generate { prompt: "一章", options: move params })
             assert !submit(b,mut m,.Unload)
+            assert !submit(b,mut m,.UnloadEmbedding)
             drain(b,mut m)?
             assert m.output == "海の灯。" && m.stats.generated_tokens == 2
+            assert b.updates.try_send(.Embedding("意味検索.gguf")).is_ok()
+            assert poll(b,mut m) && m.embedding_path == "意味検索.gguf"
+            assert submit(b,mut m,.UnloadEmbedding)
+            drain(b,mut m)?
+            assert m.embedding_path.is_empty() && m.loaded.is_some() && m.status == .Ready
             assert submit(b,mut m,.Unload)
             drain(b,mut m)?
             assert m.loaded.is_none() && m.status == .Empty

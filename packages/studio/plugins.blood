@@ -58,8 +58,14 @@ pub fn apply(op:Operation,source:str) -> str fails {Invalid} {
         text.push(result[cursor..])
         result = move text
     }
-    if result.trim().is_empty() { fail Invalid {message:"空の出力では原稿を置換できません"} }
+    validate_output(result)?
     result
+}
+
+pub fn validate_output(result:str) fails {Invalid} {
+    if result.len()>1024u64*1024 { fail Invalid {message:"拡張の出力が1 MiBを超えます"} }
+    for c in result.chars() { if !std.text.is_whitespace(c) { return } }
+    fail Invalid {message:"空の出力では原稿を置換できません"}
 }
 
 test "local extension registration refuses invalid rules and output expansion without changing source" {
@@ -70,5 +76,6 @@ test "local extension registration refuses invalid rules and output expansion wi
     assert apply(ops[0],"待って・・・まだ...")? == "待って……まだ……"
     let op = Operation {version:1,name:"増幅",rules:Vec.filled<Rule>(22,Rule {find:"a",replace:"aa"})}
     assert (try apply(op,"a")).is_err()
+    assert (try validate_output("　\n")).is_err()
     assert ops.len()==1
 }

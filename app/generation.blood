@@ -266,6 +266,7 @@ priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project,j:
             [Revision {start:run.source.len(),end:run.source.len(),replacement:run.record.output.clone()}]
         } else { changes(run.source,run.record.output) }
     } else if std.text.grapheme_count(model.output.trim()) < 4 { run.record.status = "出力が短すぎます" }
+    else if studio.ai.repeated_manuscript(model.output) { run.record.status = "本文全体が同じ内容の反復です" }
     []
 }
 
