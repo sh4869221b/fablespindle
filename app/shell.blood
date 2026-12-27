@@ -139,7 +139,10 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
         let input = card_item(.Entry,nav.title,b.field.body,"edit",0)
         input.selected = true
         row(mut f,.Overlay,mut y,62.0,move input)
+        if !file_picker_kind(nav).is_empty() { button(mut f,.Overlay,mut y,"参照…","file-browse",false) }
         button(mut f,.Overlay,mut y,"決定    Enter","apply",true)
+    } else if nav.dialog == "file-picker" {
+        file_picker_view(mut f,b,mut y)
     } else if nav.dialog == "batch-templates" {
         template_list(mut f,b.work.settings,mut y)
     } else if nav.dialog == "batch-world" {

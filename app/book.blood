@@ -20,6 +20,9 @@ pub struct Book {
     pub notice: str = ""
     pub choices: Vec<str> = []
     pub choice: u64 = 0
+    pub browse_dir: str = ""
+    pub browse_dirs: Vec<str> = []
+    pub browse_files: Vec<str> = []
 }
 
 priv fn sample(mut b: Book, name: str, body: str) {

@@ -1,0 +1,54 @@
+namespace app
+
+test "file picker navigates folders with keyboard and filters manuscript and image formats" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("fablespindle-file-picker")?
+        defer std.test.TempDir.close(move tmp)?
+        let dir = std.path.join(tmp.path(),"資料 集")
+        std.sys.Fs.make_dir_all(dir)?
+        for file in ["本文 A.TXT","本文 B.md","本文 C.markdown","本文 D.epub","作品 E.fspkg","表紙 F.PNG","口絵 G.jpg","人物 H.JPEG","その他.dat"] {
+            std.sys.Fs.write(std.path.join(dir,file),[])?
+        }
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled = true
+        let l = app.layout.Layout {}
+        let w = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+            input:0,data:0,manager:0,viewport:0,fractional:0,width:1000,height:800}
+        input(mut b,"原稿のパス","import_text",0,tmp.path())
+        arrange(mut b,w)
+        assert desktop_key(mut b,mut l,65289,0,false,false)
+        assert desktop_key(mut b,mut l,65293,0,false,false)
+        assert b.work.action.id == "file-browse"
+        let cmd = b.work.action.clone()
+        assert file_picker_action(mut b,cmd)?
+        assert b.browse_dirs.len() == 1 && b.browse_files.is_empty()
+        assert file_picker_action(mut b,Action {id:"file-dir"})?
+        assert b.browse_dir == dir && b.browse_files.len() == 5
+        arrange(mut b,w)
+        for _ in 0..5 {
+            if b.work.frame.items[b.work.frame.focus].action == "file-pick" { break }
+            assert desktop_key(mut b,mut l,65364,0,false,false)
+        }
+        assert desktop_key(mut b,mut l,65364,0,false,false)
+        assert desktop_key(mut b,mut l,65293,0,false,false)
+        assert b.work.action.id == "file-pick"
+        let pick = b.work.action.clone()
+        assert file_picker_action(mut b,pick)?
+        assert b.field.body == std.path.join(dir,"本文 A.TXT") && b.mode == .Form
+        assert file_picker_action(mut b,Action {id:"file-browse"})?
+        assert file_picker_action(mut b,Action {id:"file-parent"})?
+        assert b.browse_dir == tmp.path()
+        assert desktop_key(mut b,mut l,65307,0,false,false)
+        assert b.work.nav.dialog.is_empty() && !b.work.dirty
+        for index in [6u64,7u64] {
+            assert publishing_action(mut b,Action {id:"publish-edit",index})?
+            b.field.body = dir.clone()
+            assert file_picker_action(mut b,Action {id:"file-browse"})?
+            assert b.browse_files.len() == 3
+            assert file_picker_action(mut b,Action {id:"file-pick"})?
+            assert publishing_action(mut b,Action {id:"apply"})?
+            let path = studio.get(b.work.project.meta,"EPUB ${epub_fields()[index]}")
+            assert path == std.path.join(dir,"人物 H.JPEG")
+        }
+    }
+}

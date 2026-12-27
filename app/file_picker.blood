@@ -1,0 +1,87 @@
+namespace app
+
+priv fn file_picker_kind(nav:NavigationState) -> str {
+    if nav.key == "import_text" { return "manuscript" }
+    if nav.key == "vision-image-path" || (nav.key == "publish-field" && nav.index < epub_fields().len() &&
+        (epub_fields()[nav.index] == "表紙" || epub_fields()[nav.index] == "口絵")) { return "image" }
+    ""
+}
+
+priv fn file_picker_matches(kind:str,name:str) -> bool {
+    let ext = (try std.path.extension(name)).ok() ?? ""
+    let ext = std.text.lower(ext)
+    if kind == "manuscript" { return (ext == "txt" || ext == "md" || ext == "markdown" || ext == "epub" || ext == "fspkg") }
+    if kind == "image" { return (ext == "png" || ext == "jpg" || ext == "jpeg") }
+    false
+}
+
+priv fn file_picker_list(mut b:Book,dir:str) needs {std.sys.Fs} fails {store.Error} {
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        _ => fail store.Error {message:"フォルダーを開けません: $dir"}
+    }
+    let folders = Vec.new<str>()
+    let files = Vec.new<str>()
+    let kind = file_picker_kind(b.work.nav)
+    for entry in entries {
+        if entry.name.starts_with(".") { continue }
+        if entry.kind == .Dir { folders.push(entry.name.clone()) }
+        else if entry.kind == .File && file_picker_matches(kind,entry.name) { files.push(entry.name.clone()) }
+    }
+    folders.sort()
+    files.sort()
+    b.browse_dir = dir.clone()
+    b.browse_dirs = move folders
+    b.browse_files = move files
+    dialog(mut b,"file-picker",b.work.nav.title.clone(),b.work.nav.key.clone(),b.work.nav.index)
+}
+
+priv fn file_picker_start(b:Book) -> str needs {std.sys.Fs} fails {store.Error} {
+    let path = b.field.body.trim()
+    let full = if path.is_empty() { "" } else { (try std.sys.Fs.resolve(path)).ok() ?? "" }
+    if !full.is_empty() {
+        if (try std.sys.Fs.stat(full)).ok() is .Some(info) {
+            if info.kind == .Dir { return full }
+        }
+        let parent = std.path.parent_in(std.path.host_flavor(),full) ?? ""
+        if !parent.is_empty() { return parent }
+    }
+    try { std.sys.Fs.resolve(".")? } catch { _ => fail store.Error {message:"現在のフォルダーを取得できません"} }
+}
+
+priv fn file_picker_view(mut f:app.ui.Frame,b:Book,mut y:f64) {
+    paragraph(mut f,.Overlay,mut y,b.browse_dir)
+    button(mut f,.Overlay,mut y,"パスを直接入力…","file-path",false)
+    let parent = std.path.parent_in(std.path.host_flavor(),b.browse_dir) ?? b.browse_dir.clone()
+    if parent != b.browse_dir && !parent.is_empty() {
+        button(mut f,.Overlay,mut y,"上のフォルダーへ","file-parent",false)
+    }
+    for i in 0..b.browse_dirs.len() {
+        row(mut f,.Overlay,mut y,38.0,card_item(.Menu,b.browse_dirs[i],"フォルダー","file-dir",i))
+    }
+    if b.browse_files.is_empty() { caption(mut f,.Overlay,mut y,"対応するファイルがありません") }
+    for i in 0..b.browse_files.len() {
+        row(mut f,.Overlay,mut y,38.0,card_item(.Menu,b.browse_files[i],"","file-pick",i))
+    }
+}
+
+priv fn file_picker_action(mut b:Book,cmd:Action) -> bool needs {std.sys.Fs} fails {store.Error} {
+    if cmd.id == "file-browse" && b.mode == .Form && !file_picker_kind(b.work.nav).is_empty() {
+        let dir = file_picker_start(b)?
+        file_picker_list(mut b,dir)?
+        return true
+    }
+    if b.work.nav.dialog != "file-picker" { return false }
+    if cmd.id == "file-parent" {
+        let parent = std.path.parent_in(std.path.host_flavor(),b.browse_dir) ?? b.browse_dir.clone()
+        file_picker_list(mut b,parent)?
+    } else if cmd.id == "file-dir" && cmd.index < b.browse_dirs.len() {
+        let dir = std.path.join(b.browse_dir,b.browse_dirs[cmd.index])
+        file_picker_list(mut b,dir)?
+    } else if cmd.id == "file-pick" && cmd.index < b.browse_files.len() {
+        let path = std.path.join(b.browse_dir,b.browse_files[cmd.index])
+        input(mut b,b.work.nav.title.clone(),b.work.nav.key.clone(),b.work.nav.index,path)
+    } else if cmd.id == "file-path" {
+        input(mut b,b.work.nav.title.clone(),b.work.nav.key.clone(),b.work.nav.index,b.field.body.clone())
+    } else { return false }
+    true
+}
