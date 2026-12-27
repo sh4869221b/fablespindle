@@ -45,7 +45,7 @@ priv fn probability(key:str,value:str) -> f32 fails { store.Error } {
 }
 
 priv fn sampling(s:AppState, context:u32) -> inference.Options fails { store.Error } {
-    let seed = pref_number(generation_value(s,2),0,std.u32.MAX,"Seed は 0〜4294967295 の整数です")?
+    let seed = pref_number(generation_value(s,2),0,studio.batch.MAX_SEED,"Seed は 0〜4294967294 の整数です")?
     let max_tokens = pref_number(generation_value(s,3),1,4096,"Max Tokens は 1〜4096 の整数です")?
     inference.Options {
         temperature:probability("Temperature",generation_value(s,0))?,
@@ -266,7 +266,7 @@ priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
     } else if j.status == "Pending" {
         run.record.status = "一時停止"
     } else if b.work.quitting || j.status == "Paused" {
-        j.status = "Paused"
+        if j.status == "Running" { let _ = studio.job_change(mut j,"pause") }
         run.record.status = "一時停止"
     } else if b.work.model.stats.cancelled || j.status == "Cancelled" {
         j.status = "Cancelled"
@@ -278,7 +278,7 @@ priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
         j.cursor += 1
         j.status = if j.cursor < j.total { "Pending" } else { "Completed" }
         if j.kind == "Variant" && j.status == "Pending" {
-            j.seed = if j.seed == std.u32.MAX { 0 } else { j.seed+1 }
+            j.seed = if j.seed == studio.batch.MAX_SEED { 0 } else { j.seed+1 }
             j.attempts = 0
         }
     }

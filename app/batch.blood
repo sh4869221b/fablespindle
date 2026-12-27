@@ -65,6 +65,7 @@ priv fn batch_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     let selected = s.jobs.len()
     let total = 0u64
     let progress = 0u64
+    let checked = 0u64
     for i in 0..s.jobs.len() {
         let j = s.jobs[i]
         if j.batch_id.is_empty() { continue }
@@ -75,6 +76,7 @@ priv fn batch_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         }
         if j.batch_id != id { continue }
         if j.id == s.selected_job || selected == s.jobs.len() { selected = i }
+        if j.status == "Failed" && s.retry_selection.contains(j.id) { checked += 1 }
         for k in 0u64..6u64 { if j.status == states[k] { totals[k] += 1 } }
         total += 1
         progress += batch_percent(j)
@@ -89,6 +91,7 @@ priv fn batch_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     }
     pair(mut f,.Center,mut y,("開始・一括再開","batch-resume"),("すべて一時停止","batch-pause"))
     pair(mut f,.Center,mut y,("失敗分を再試行","batch-retry"),("すべて取り消す…","batch-cancel"))
+    if checked > 0 { button(mut f,.Center,mut y,"選択した失敗作品を再試行（$checked 件）","batch-retry-selected",true) }
     button(mut f,.Center,mut y,"待機中のジョブを削除…","batch-delete",false)
     for i in job_order(s) {
         let j = s.jobs[i]
@@ -97,10 +100,18 @@ priv fn batch_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         let number = studio.batch.label(j.ordinal)
         let name = if title == "${j.batch_name} $number" { title } else { "$number  $title" }
         let label = "$name  ·  ${job_label(j.status)}"
-        let status = "${j.stage}  ·  ${j.cursor}/${j.total}  ·  ${batch_percent(j)}%  ·  ${job_rate(s,j)} tok/s  ${j.error}"
+        let status = "${job_stage_label(j)}  ·  ${batch_percent(j)}%  ·  ${job_rate(s,j)} tok/s  ${j.error}"
         let item = card_item(.Item,label,status,"job-select",i)
         item.selected = selected == i
-        row(mut f,.Center,mut y,58.0,move item)
+        if j.status == "Failed" {
+            let w = content_width(f,.Center)
+            app.ui.put(mut f,.Center,app.ui.rect(20.0,y,w-98.0,58.0),move item)
+            let retry = card_item(.Button,if s.retry_selection.contains(j.id) { "✓ 選択済み" } else { "再試行対象" },"","batch-check",i)
+            retry.selected = s.retry_selection.contains(j.id)
+            retry.stable_action = true
+            app.ui.put(mut f,.Center,app.ui.rect(20.0+w-90.0,y+9.0,90.0,40.0),move retry)
+            y += 66.0
+        } else { row(mut f,.Center,mut y,58.0,move item) }
     }
     let job = s.jobs[selected]
     heading(mut f,.Right,mut side,job_title(s,job))
@@ -158,13 +169,14 @@ priv fn batch_percent(j:studio.Job) -> u64 {
     std.num.min(99u64,done*100/total)
 }
 
-priv fn batch_control(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,operation:str) {
+priv fn batch_control(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,operation:str,selected_only:bool = false) {
     let id = batch_id(s)
     if id.is_empty() { return }
     let changes = Vec.new<studio.Job>()
     let remove = Vec.new<str>()
     for j in mut s.jobs {
         if j.batch_id != id { continue }
+        if selected_only && !s.retry_selection.contains(j.id) { continue }
         if j.stage == "一括出力" && j.status == "Running" { continue }
         if operation == "delete" && j.status == "Pending" && !s.locked.contains(j.project_id) { remove.push(j.id.clone()); continue }
         if studio.job_change(mut j,operation) {
@@ -173,7 +185,8 @@ priv fn batch_control(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,oper
             if !s.committing.contains(j.id) { changes.push(j.clone()) }
         }
     }
-    if operation == "resume" || operation == "retry" { s.queue_active = true }
+    if operation == "retry" { s.retry_selection.clear() }
+    if operation == "resume" || (operation == "retry" && !changes.is_empty()) { s.queue_active = true }
     s.jobs.retain({ job => !remove.contains(job.id) })
     if !changes.is_empty() || !remove.is_empty() {
         send_disk(mut s,disk,.UpdateJobs { changed:move changes,removed:move remove })
@@ -208,6 +221,15 @@ priv fn batch_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Actio
     if !applying && !confirm && !cmd.id.starts_with("batch-") { return false }
     let id = if confirm { b.work.nav.key.clone() } else { cmd.id.clone() }
     if confirm { dismiss(mut b) }
+    if id == "batch-check" {
+        if cmd.index >= b.work.jobs.len() { return true }
+        let job = b.work.jobs[cmd.index]
+        if job.batch_id != batch_id(b.work) || job.status != "Failed" { return true }
+        if b.work.retry_selection.contains(job.id) { b.work.retry_selection.retain({ key => key != job.id }) }
+        else { b.work.retry_selection.push(job.id.clone()) }
+        return true
+    }
+    if id == "batch-retry-selected" { batch_control(mut b.work,models,disk,"retry",true); return true }
     if id == "batch-pause" || id == "batch-resume" || id == "batch-retry" || id == "batch-cancel" || id == "batch-delete" {
         if !confirm && (id == "batch-cancel" || id == "batch-delete") {
             b.work.confirm_text = if id == "batch-cancel" { "この一括制作の未完了のジョブを取り消します。保存済み作品は残ります。" }
@@ -218,6 +240,7 @@ priv fn batch_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Actio
     }
     let selected = selected_batch(b.work)
     if id == "batch-select" && cmd.index < b.work.jobs.len() {
+        if batch_id(b.work) != b.work.jobs[cmd.index].batch_id { b.work.retry_selection.clear() }
         b.work.batch_id = b.work.jobs[cmd.index].batch_id.clone()
         b.work.selected_job = b.work.jobs[cmd.index].id.clone()
         return true
@@ -233,6 +256,7 @@ priv fn batch_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Actio
     }
     if id == "batch-back" { b.work.batch_config = false; return true }
     if id == "batch-new" || id == "batch-copy" {
+        b.work.retry_selection.clear()
         go(mut b,.Batch)
         b.work.batch_config = true
         b.work.batch_fields.clear()

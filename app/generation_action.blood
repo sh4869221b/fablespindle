@@ -182,7 +182,7 @@ priv fn generation_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bu
         let key = generation_keys()[i].clone()
         let value = b.field.body.trim()
         if i < 2 { let _ = probability(key,value)? }
-        if i == 2 { let _ = pref_number(value,0,std.u32.MAX,"Seed は 0〜4294967295 の整数です")? }
+        if i == 2 { let _ = pref_number(value,0,studio.batch.MAX_SEED,"Seed は 0〜4294967294 の整数です")? }
         if i == 3 { let _ = pref_number(value,1,4096,"Max Tokens は 1〜4096 の整数です")? }
         if i == 4 {
             let _ = pref_number(value,1,std.u32.MAX,"目標文字数は正の整数です")?

@@ -53,6 +53,27 @@ test "image appearance drafts require checked fields and persist only the select
             action(mut b,mut l,models,disk,Action {id:"vision-image"})?
             app.editor.insert(mut b.field,image)
             action(mut b,mut l,models,disk,Action {id:"apply"})?
+            app.model.answer(models,mut engine,"not an image analysis")?
+            assert tick(mut b,mut l,models,disk)
+            assert b.work.jobs[0].status=="Failed" && b.work.generation.review.is_none()
+            let failed = b.work.history[0].clone()
+            assert failed.parameters.contains("temperature=${0.0f32}  top_p=${0.95f32}")
+            assert failed.parameters.contains("backend=fake  device=0") && failed.model=="決定的偽推論"
+            assert failed.parameters.contains("projector=$projector  max_tokens=1024  context=8192") && failed.seed==0
+            notice(mut b.work,"",false)
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Jobs)
+            action(mut b,mut l,models,disk,Action {id:"job-edit",index:1,name:"Temperature"})?
+            b.field.body="0.5"
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            action(mut b,mut l,models,disk,Action {id:"job-retry"})?
+            pump(mut b,mut l,models,disk)?
+            let .Some(retried) = b.work.generation.current else {assert false;return}
+            assert retried.record.id!=failed.id && retried.record.job_id==failed.job_id
+            assert retried.record.parameters.contains("temperature=${0.5f32}  top_p=${0.95f32}")
+            assert retried.record.parameters.contains("backend=fake  device=0") && retried.record.model==failed.model
+            assert retried.record.parameters.contains("projector=$projector  max_tokens=1024  context=8192") && retried.record.seed==failed.seed
+            let retry_record = retried.record.clone()
             let raw = r#"{"髪":"黒","目":"青","服装":"赤い上着","体格":"不明","推定年代":"不明","外見的特徴":"短髪","印象":"穏やかそう"}"#
             app.model.answer(models,mut engine,raw)?
             assert tick(mut b,mut l,models,disk)
@@ -68,11 +89,26 @@ test "image appearance drafts require checked fields and persist only the select
             assert b.work.generation.review.is_none()
             action(mut b,mut l,models,disk,Action {id:"save"})?
             idle_disk(mut b,mut l,disk)?
-            go(mut b,.Library)
-            action(mut b,mut l,models,disk,Action {id:"open_project",index:0})?
+            let project = b.work.project.id.clone()
+            go(mut b,.Jobs)
+            action(mut b,mut l,models,disk,Action {id:"job-delete"})?
+            idle_disk(mut b,mut l,disk)?
+            b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            b.work.enabled = true
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            send_disk(mut b.work,disk,.Open(project))
             idle_disk(mut b,mut l,disk)?
             assert studio.get(b.work.project.entities[0].fields,"服装") == "赤い上着"
             assert studio.get(b.work.project.entities[0].fields,"髪").is_empty()
+            assert b.work.jobs.is_empty() && b.work.history.len()==2
+            for expected in [failed,retry_record] {
+                assert (for g in b.work.history {
+                    if g.id==expected.id {
+                        break g.parameters==expected.parameters && g.model==expected.model && g.seed==expected.seed
+                    }
+                } else {false})
+            }
         }
     }
 }

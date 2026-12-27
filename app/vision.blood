@@ -131,7 +131,7 @@ priv fn prepare_vision(s:AppState,j:studio.Job) -> (Run,inference.Options)
         id:store.new_id()?,project_id:s.project.id.clone(),job_id:j.id.clone(),
         operation:VISION_OPERATION,model:info.model_name.clone(),quantization:info.quantization.clone(),
         prompt,context:"画像：${j.source}\n対象人物：${s.project.entities[index].name}",
-        parameters:"backend=${info.backend}  device=${info.device_index}  projector=$projector  max_tokens=${opts.max_tokens}  context=${opts.context}",
+        parameters:"試行 ${j.attempts}  backend=${info.backend}  device=${info.device_index}  model=${s.loaded_path}  temperature=${opts.temperature}  top_p=${opts.top_p}  projector=${opts.projector_path}  max_tokens=${opts.max_tokens}  context=${opts.context}  grammar=${!opts.grammar.is_empty()}",
         status:"生成中",seed:opts.seed,created:std.sys.Clock.wall().ns
     }
     (Run {record,entity_id:j.target.clone(),source:j.source.clone(),limit:opts.max_tokens},move opts)

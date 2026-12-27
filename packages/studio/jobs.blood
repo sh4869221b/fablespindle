@@ -45,7 +45,11 @@ pub fn pending_plan(j: Job) -> bool {
 }
 
 pub fn job_change(mut j: Job, action: str) -> bool {
-    if action == "pause" && (j.status == "Pending" || j.status == "Running") { j.status = "Paused" }
+    if action == "pause" && (j.status == "Pending" || j.status == "Running") {
+        // Running includes the in-flight attempt. An interruption is not a failure.
+        if j.status == "Running" && j.attempts > 0 { j.attempts -= 1 }
+        j.status = "Paused"
+    }
     else if action == "resume" && j.status == "Paused" && !pending_plan(j) { j.status = "Pending" }
     else if action == "start" && j.status == "Pending" { j.status = "Running" }
     else if action == "cancel" && (j.status == "Pending" || j.status == "Running" || j.status == "Paused") {

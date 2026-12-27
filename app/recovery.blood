@@ -46,8 +46,8 @@ priv fn archive_view(mut f: app.ui.Frame,s: AppState,mut y:f64) {
     }
 }
 
-priv fn safe_switch(mut s:AppState) -> bool {
-    if s.opening || s.pending > 0 || app.model.busy(s.model) {
+priv fn safe_switch(mut s:AppState, viewing_worker:bool = false) -> bool {
+    if s.opening || s.pending > 0 || (app.model.busy(s.model) && !viewing_worker) {
         notice(mut s,"進行中の処理が終わってから切り替えてください",true)
         return false
     }

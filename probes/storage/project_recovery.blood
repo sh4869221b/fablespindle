@@ -109,13 +109,15 @@ priv fn recover_project(root:str) needs { std.sys.Fs, std.sys.Clock, std.sys.Std
     let stored = store.jobs(s)?
     if stored.len() != 3 || (stored[0].status != "Running" && stored[0].status != "Paused") ||
         stored[0].id != "batch-running" { fail sql.Error.Internal }
+    // The second attempt was interrupted. Only the earlier failure counts on resume.
+    if stored[0].status == "Running" && stored[0].attempts != 2 { fail sql.Error.Internal }
     let queue = store.recover_jobs(s)?
     if queue.len() != 3 || queue[0].status != "Paused" || queue[0].kind != "Batch" ||
         queue[0].batch_id != "test-batch" || queue[0].stage != "本文" || queue[0].cursor != 1 ||
         queue[0].total != 2 || queue[0].chapter_id != "two" || queue[0].chapters.len() != 2 ||
-        queue[0].chapters[queue[0].cursor] != "two" || queue[0].attempts != 2 || queue[0].seed != 42 ||
+        queue[0].chapters[queue[0].cursor] != "two" || queue[0].attempts != 1 || queue[0].seed != 42 ||
         queue[1].id != "pending-analysis" || queue[1].status != "Pending" ||
-        queue[2].id != "failed-analysis" || queue[2].status != "Failed" || queue[2].error != "メモリ不足" {
+        queue[2].id != "failed-analysis" || queue[2].status != "Failed" || queue[2].attempts != 1 || queue[2].error != "メモリ不足" {
         fail sql.Error.Internal
     }
     if store.jobs(s)?[0].status != "Paused" || studio.next_job(queue) != 1 { fail sql.Error.Internal }

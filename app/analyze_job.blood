@@ -91,7 +91,7 @@ priv fn analysis_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,infer
     let record = studio.Generation { id:store.new_id()?, project_id:p.id.clone(), job_id:j.id.clone(),
         batch_id:j.batch_id.clone(), chapter_id:j.chapter_id.clone(),operation:studio.analysis.mode_label(mode),
         model:info.model_name.clone(),quantization:info.quantization.clone(),prompt,context:text,
-        parameters:"backend=${info.backend}  device=${info.device_index}  model=${s.loaded_path}  ${opts.context} ctx  ${opts.max_tokens} tokens  temperature=${opts.temperature}  試行 ${j.attempts}  範囲 $start〜$end",
+        parameters:"backend=${info.backend}  device=${info.device_index}  model=${s.loaded_path}  ${opts.context} ctx  ${opts.max_tokens} tokens  temperature=${opts.temperature}  top_p=${opts.top_p}  試行 ${j.attempts}  範囲 $start〜$end",
         seed:opts.seed,status:"生成中",created:std.sys.Clock.wall().ns }
     (Run { record,selected_key:mode.clone(),start,end,limit:opts.max_tokens },opts)
 }
@@ -182,7 +182,7 @@ priv fn post_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inference
     if text.is_empty() { fail store.Error {message:"作品全体の要点を参照できません"} }
     let record = studio.Generation {id:store.new_id()?,project_id:p.id.clone(),job_id:j.id.clone(),batch_id:j.batch_id.clone(),
         operation:"作品全体の要約と書誌候補",model:info.model_name.clone(),quantization:info.quantization.clone(),
-        prompt,context:text,parameters:"${info.backend}  ${opts.context} ctx  ${opts.max_tokens} tokens  temperature=${opts.temperature}  試行 ${j.attempts}",
+        prompt,context:text,parameters:"${info.backend}  ${opts.context} ctx  ${opts.max_tokens} tokens  temperature=${opts.temperature}  top_p=${opts.top_p}  試行 ${j.attempts}",
         seed:opts.seed,status:"生成中",created:std.sys.Clock.wall().ns}
     (Run {record,selected_key:"Postprocess",limit:opts.max_tokens},opts)
 }

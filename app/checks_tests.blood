@@ -64,11 +64,23 @@ test "normal consistency and detailed review retain manuscripts on failure and p
             assert b.work.jobs[1].status=="Failed"
             assert b.work.project.chapters[0].body==doc
             assert b.work.project.findings.len()==1
+            let failed = b.work.history[0].clone()
+            assert failed.parameters.contains("temperature=${0.0f32}  top_p=${0.95f32}")
+            assert failed.parameters.contains("backend=fake  device=0") && failed.model=="決定的偽推論"
+            assert failed.parameters.contains("max_tokens=1536  context=12288") && failed.seed==0
             notice(mut b.work,"",false)
             idle_disk(mut b,mut l,disk)?
             go(mut b,.Jobs)
+            action(mut b,mut l,models,disk,Action {id:"job-edit",index:1,name:"Temperature"})?
+            b.field.body="0.5"
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
             action(mut b,mut l,models,disk,Action {id:"job-retry"})?
             pump(mut b,mut l,models,disk)?
+            let retried = b.work.workers[0].record.clone()
+            assert retried.id!=failed.id && retried.job_id==failed.job_id
+            assert retried.parameters.contains("temperature=${0.5f32}  top_p=${0.95f32}")
+            assert retried.parameters.contains("backend=fake  device=0") && retried.model==failed.model
+            assert retried.parameters.contains("max_tokens=1536  context=12288") && retried.seed==failed.seed
             app.model.answer(models,mut engine,grammar)?
             let _ = tick(mut b,mut l,models,disk)
             pump(mut b,mut l,models,disk)?
@@ -112,6 +124,25 @@ test "normal consistency and detailed review retain manuscripts on failure and p
             assert saved.findings[1].evidence=="澪は走るた。"
             assert !saved.findings[0].previous && saved.findings[1].previous
             assert studio.checks.active_count(saved)==1
+
+            go(mut b,.Jobs)
+            action(mut b,mut l,models,disk,Action {id:"job-select",index:1})?
+            action(mut b,mut l,models,disk,Action {id:"job-delete"})?
+            idle_disk(mut b,mut l,disk)?
+            b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            b.work.enabled = true
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            send_disk(mut b.work,disk,.Open(p.id.clone()))
+            idle_disk(mut b,mut l,disk)?
+            assert studio.job_index(b.work.jobs,failed.job_id)==b.work.jobs.len()
+            for expected in [failed,retried] {
+                assert (for g in b.work.history {
+                    if g.id==expected.id {
+                        break g.parameters==expected.parameters && g.model==expected.model && g.seed==expected.seed
+                    }
+                } else {false})
+            }
         }
     }
 }

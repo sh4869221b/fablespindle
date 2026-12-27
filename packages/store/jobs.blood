@@ -41,7 +41,7 @@ pub fn recover_jobs(s:ProjectStore) -> Vec<studio.Job> needs { std.sys.Fs,std.sy
     let changed = Vec.new<studio.Job>()
     for j in mut queue {
         if j.status == "Running" {
-            j.status = "Paused"
+            let _ = studio.job_change(mut j,"pause")
             j.error = "前回の実行が中断されました。保存済みの段階から再開できます"
             changed.push(j.clone())
         }
@@ -81,7 +81,7 @@ test "a chapter and its queued continuation share a checkpoint and survive a res
             studio.Chapter { id:"c2",title:"島" }
         ] }
         let j = studio.Job { id:"j",kind:"Batch",batch_id:"group",operation:"一括制作",project_id:p.id.clone(),
-            stage:"本文",chapter_id:"c2",cursor:1,total:2,status:"Running" }
+            stage:"本文",chapter_id:"c2",cursor:1,total:2,status:"Running",attempts:2,retries:2 }
         let g = studio.Generation { id:"g",project_id:p.id.clone(),job_id:"j",operation:"単章生成",status:"採用" }
         checkpoint(s,p,j,[g])?
         let waiting = studio.Job { id:"other",operation:"解析",project_id:p.id.clone(),position:2 }
@@ -90,6 +90,7 @@ test "a chapter and its queued continuation share a checkpoint and survive a res
         let queue = recover_jobs(open(tmp.path())?)?
         assert history(s,p.id)?[1].status == "中断"
         assert queue[0].status == "Paused" && queue[0].cursor == 1 && queue[0].chapter_id == "c2"
+        assert queue[0].attempts == 1 && recover_jobs(s)?[0].attempts == 1
         assert studio.next_job(queue) == 1
         assert studio.job_change(mut queue[0],"resume")
         assert studio.next_job(queue) == 0
