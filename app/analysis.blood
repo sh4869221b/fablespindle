@@ -120,6 +120,7 @@ priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         let check = card_item(.Button,if checked { "✓" } else { "□" },"",
             if !fact.superseded && fact.decision == "未確認" { "analysis-check" } else { "" },i)
         check.selected = checked
+        check.stable_action = true
         app.ui.put(mut f,.Center,app.ui.rect(list_x+list_w-36.0,list_y+10.0,36.0,36.0),move check)
         list_y += 70.0
     }

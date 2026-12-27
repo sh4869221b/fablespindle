@@ -170,6 +170,7 @@ priv fn revisions_view(mut f:app.ui.Frame,run:Run,mut y:f64) {
         let label = if change.selected { "✓ 採用する" } else { "元のまま" }
         let item = card_item(.Button,"変更 ${i+1}   ·   $label","","revision-toggle",i)
         item.selected = change.selected
+        item.stable_action = true
         row(mut f,.Overlay,mut y,36.0,move item)
         if !prior.is_empty() { paragraph(mut f,.Overlay,mut y,"− $prior") }
         if !change.replacement.is_empty() { paragraph(mut f,.Overlay,mut y,"＋ ${change.replacement}") }
