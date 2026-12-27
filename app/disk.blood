@@ -5,6 +5,8 @@ pub enum Request {
     Search(str),
     Import(str),
     AnalyzeStyle {project_id:str,chapter_id:str},
+    AnalyzeResult {project:studio.Project,job:studio.Job,run:app.Run,prefs:studio.Settings},
+    Compare {project:studio.Project,prefs:studio.Settings},
     UpdateJobs { changed:Vec<studio.Job>,removed:Vec<str> },
     BeginJob(studio.Job),
     CreateBatch(studio.batch.Plan),
@@ -32,7 +34,9 @@ pub enum Reply {
     StyleAnalyzed {project_id:str,draft:studio.style.Profile},
     Found { query:str,hits:Vec<studio.Hit> },
     JobReady { project:studio.Project, job:studio.Job },
-    JobSaved { job:studio.Job, project:studio.Project, runs:Vec<studio.Generation> },
+    JobSaved { job:studio.Job, project:studio.Project, runs:Vec<studio.Generation>, comparison:app.AnalysisComparison },
+    InvalidAnalysis {job:studio.Job,record:studio.Generation,message:str},
+    Compared(app.AnalysisComparison),
     BatchCreated { id:str,jobs:Vec<studio.Job>,works:Vec<studio.Project> },
     JobError { id:str, message:str, runs:Vec<studio.Generation> },
     Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project>, warning:str },
@@ -92,6 +96,18 @@ priv fn open_work(s: store.ProjectStore, move project: studio.Project) -> Reply
 priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, std.mem.Arena } fails { store.Error } {
     match cmd {
+        .Compare {project,prefs} => .Compared(app.compare_analysis(project,prefs)),
+        .AnalyzeResult {project,job,run,prefs} => {
+            let updated = project.clone()
+            let next = job.clone()
+            let comparison = try { app.advance_work(mut updated,mut next,run,prefs)? } catch {
+                store.Error {message} => return .InvalidAnalysis {job:job.clone(),record:run.record.clone(),message}
+            }
+            let record = run.record.clone()
+            record.status = "解析候補を保存"
+            store.checkpoint(s,updated,next,[record.clone()])?
+            .JobSaved {job:move next,project:move updated,runs:[record],comparison}
+        },
         .Search(query) => .Found { query:query.clone(),hits:store.search(s,query)? },
         .AnalyzeStyle {project_id,chapter_id} => {
             let p = store.load(s,project_id)?
@@ -129,17 +145,12 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
                     next.chapter_id = next.chapters[0].clone()
                 }
                 store.checkpoint(s,project,next,[])?
-                .JobSaved { job:move next,project:move project,runs:[] }
+                .JobSaved { job:move next,project:move project,runs:[],comparison:.{} }
             } else { .JobReady { project,job:job.clone() } }
         },
         .Checkpoint { project,job,runs } => {
-            let updated = project.clone()
-            if job.target == "Reconstruct Project" && job.stage != "本文解析" && !runs.is_empty() &&
-                runs[0].operation == studio.analysis.mode_label("Foreshadowing Details") {
-                updated.style_draft = .Some(studio.style.analyze(updated,""))
-            }
-            store.checkpoint(s,updated,job,runs)?
-            .JobSaved { job:job.clone(), project:move updated, runs:runs.clone() }
+            store.checkpoint(s,project,job,runs)?
+            .JobSaved { job:job.clone(), project:project.clone(), runs:runs.clone(),comparison:.{} }
         },
         .Start => .Started { jobs:store.recover_jobs(s)?,root:root.clone(), prefs:store.settings(s)?, works:store.list(s)?,warning:s.startup_warning.clone() },
         .Derive {parent,relation,plot,state,record} => {
@@ -245,6 +256,7 @@ pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random,
                     store.Error { message } => match command {
                         .BeginJob(j) | .Publish(j) | .BatchExport(j) => Reply.JobError { id:j.id.clone(),message,runs:[] },
                         .Checkpoint { job,runs,.. } => checkpoint_failed(s,job,runs,message),
+                        .AnalyzeResult {job,run,..} => checkpoint_failed(s,job,[run.record.clone()],message),
                         _ => Reply.Failed { message, saving:command is .Save { .. } | .Archive { .. } | .Draft(_) }
                     }
                 }

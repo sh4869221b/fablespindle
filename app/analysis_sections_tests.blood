@@ -22,6 +22,7 @@ test "repeated passes share an event and a split chapter keeps each source navig
         assert p.facts[4].detached_from == "first"
         b.work.project = move p
         b.work.analysis.selected = 4
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
         let frame = app.ui.Frame {}
         app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
         let side = 20.0

@@ -39,6 +39,7 @@ priv fn saved_step(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,j:studio
         }
     }
     if b.work.project.id == j.project_id {
+        invalidate_comparison(mut b.work)
         let n = b.work.nav.chapter
         let refresh = n < p.chapters.len() && (n >= b.work.project.chapters.len() ||
             b.work.project.chapters[n].id != p.chapters[n].id || b.work.project.chapters[n].body != p.chapters[n].body)
@@ -102,15 +103,16 @@ priv fn step_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inference
     else { writing_request(s,p,j)? }
 }
 
-priv fn advance_work(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:studio.Settings)
-    needs {std.sys.Random,std.sys.Clock} fails {store.Error} {
+pub fn advance_work(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:studio.Settings)
+    -> AnalysisComparison needs {std.sys.Random,std.sys.Clock} fails {store.Error} {
+    let comparison = AnalysisComparison {}
     j.status = "Pending"
     j.error = ""
     j.rate = run.record.tokens_sec
     if j.stage == "詳細レビュー" { checks_result(mut p,mut j,run)? }
     else if j.stage == "作品情報" { post_result(mut p,mut j,run)? }
     else if j.stage == "本文解析" {
-        analysis_result(mut p,mut j,run,prefs)?
+        comparison = analysis_result(mut p,mut j,run,prefs)?
         if j.status == "Completed" && j.kind == "Batch" {
             j.status = "Pending"
             if j.target == "Reconstruct Project" && studio.batch.enabled(j.options,"基本レビュー") {
@@ -124,6 +126,29 @@ priv fn advance_work(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:studio.
     if j.stage == "一括出力" { p.status = "Review" }
     j.attempts = 0
     studio.set(mut j.options,"JSON修復","")
+    comparison
+}
+
+priv fn failed_attempt(mut s:AppState,disk:app.disk.Bus,job:studio.Job,record:studio.Generation,message:str) {
+    let i = studio.job_index(s.jobs,job.id)
+    if i == s.jobs.len() { unlock(mut s,job); return }
+    let current = s.jobs[i].status.clone()
+    let previous = job.clone()
+    let result = record.clone()
+    if current != "Running" || s.quitting || message == "停止" {
+        let _ = studio.job_change(mut previous,"pause")
+        previous.status = if current == "Cancelled" { "Cancelled" } else if current == "Pending" { "Pending" }
+            else if current == "Paused" || s.quitting { "Paused" } else { "Cancelled" }
+        result.status = if previous.status == "Pending" { "一時停止" } else { job_label(previous.status) }
+    } else {
+        previous.status = if previous.attempts <= previous.retries { "Pending" } else { "Failed" }
+        previous.error = message.clone()
+        result.status = message.clone()
+        notice(mut s,message,true)
+    }
+    unlock(mut s,previous)
+    record_run(mut s,disk,result)
+    remember_job(mut s,disk,previous)
 }
 
 priv fn checkpoint_work(mut s:AppState,disk:app.disk.Bus,w:Work,completed:Run) needs {std.sys.Clock,std.sys.Random} {
@@ -137,32 +162,23 @@ priv fn checkpoint_work(mut s:AppState,disk:app.disk.Bus,w:Work,completed:Run) n
     let failed = run.record.status != "生成完了"
     let message = run.record.status.clone()
     if !halted && !failed {
-        try { advance_work(mut p,mut j,run,s.settings)? } catch {
+        if j.stage == "本文解析" {
+            s.committing.push(j.id.clone())
+            send_disk(mut s,disk,.AnalyzeResult {project:move p,job:move j,run:move run,prefs:s.settings.clone()})
+            return
+        }
+        try { let _ = advance_work(mut p,mut j,run,s.settings)? } catch {
             store.Error {message:reason} => { failed = true; message = reason }
         }
     }
     if halted || failed {
-        let previous = w.job.clone()
-        if halted || message == "停止" {
-            let _ = studio.job_change(mut previous,"pause")
-            previous.status = if current == "Cancelled" { "Cancelled" } else if current == "Pending" { "Pending" }
-                else if current == "Paused" || s.quitting { "Paused" } else { "Cancelled" }
-            run.record.status = if previous.status == "Pending" { "一時停止" } else { job_label(previous.status) }
-        } else {
-            previous.status = if previous.attempts <= previous.retries { "Pending" } else { "Failed" }
-            previous.error = message.clone()
-            run.record.status = message.clone()
-            notice(mut s,message,true)
-        }
-        unlock(mut s,previous)
-        record_run(mut s,disk,run.record)
-        remember_job(mut s,disk,previous)
+        failed_attempt(mut s,disk,w.job,run.record,message)
         return
     }
     run.record.status = if studio.pending_plan(j) { "手編集との比較待ち" }
         else if j.partial.is_some() { "区間の候補を保存" }
         else if w.job.stage == "詳細レビュー" { "指摘候補を保存" }
-        else if w.job.stage == "本文解析" || w.job.stage == "作品情報" { "解析候補を保存" } else { "下書きに保存" }
+        else if w.job.stage == "作品情報" { "解析候補を保存" } else { "下書きに保存" }
     s.committing.push(j.id.clone())
     send_disk(mut s,disk,.Checkpoint { project:move p,job:move j,runs:[run.record.clone()] })
 }
