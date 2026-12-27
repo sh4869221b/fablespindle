@@ -12,6 +12,9 @@ priv fn checks_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inferen
     let c = p.chapters[n]
     let pass = review_pass(j)
     if pass>1 {fail store.Error {message:"レビュー段階が不正です"}}
+    if (analysis_in_progress(j) || !j.source.is_empty()) && j.source != c.body {
+        fail store.Error {message:"レビュー対象の本文が変更されました"}
+    }
     let opts = inference.Options {context:std.num.min(12288u32,info.context),max_tokens:1536,temperature:0.0,
         seed:j.seed,vram_policy:pref_option(s.settings,"VRAM Policy")}
     if info.structured {opts.grammar = studio.checks.grammar(pass)}
@@ -68,6 +71,7 @@ priv fn checks_result(mut p:studio.Project,mut j:studio.Job,run:Run) fails {stor
         studio.checks.validate(pass,run.record.output,run.source,run.start,run.record.chapter_id,run.record.id,run.record.model)?
     } catch {studio.checks.Invalid {message}=>fail store.Error {message}}
     studio.checks.collect(mut p.findings,findings)
+    j.source = body.clone()
     if run.end<body.len() {j.offset=run.end;return}
     j.offset=0
     if pass==0 {
@@ -75,6 +79,7 @@ priv fn checks_result(mut p:studio.Project,mut j:studio.Job,run:Run) fails {stor
         return
     }
     studio.set(mut j.options,"レビュー段階","0")
+    j.source = ""
     j.cursor+=1
     if j.cursor<j.chapters.len() {j.chapter_id=j.chapters[j.cursor].clone();return}
     studio.set(mut j.options,"全体結果","詳細レビュー完了：${j.total}章 ・ 指摘候補${studio.checks.active_count(p)}件")

@@ -66,6 +66,9 @@ priv fn analysis_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,infer
     let pass = std.num.parse_u64(which) ?? 0u64
     if pass >= modes.len() { fail store.Error {message:"解析段階が不正です"} }
     let mode = modes[pass]
+    if j.end == 0 && (analysis_in_progress(j) || !j.source.is_empty()) && j.source != c.body {
+        fail store.Error {message:"解析対象の原文が変更されました"}
+    }
     let opts = inference.Options { context:std.num.min(12288u32,info.context),max_tokens:2048,temperature:0.0,seed:j.seed }
     if info.structured { opts.grammar = studio.analysis.grammar(mode) }
     opts.vram_policy = pref_option(s.settings,"VRAM Policy")
@@ -106,16 +109,19 @@ priv fn analysis_result(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:stud
     let n = outline_find(p,g.chapter_id)
     if n >= p.chapters.len() { fail store.Error { message:"解析元の章がありません" } }
     let final_offset = if j.end > 0 { j.end } else { p.chapters[n].body.len() }
-    for fact in facts {
+    if j.end == 0 { j.source = p.chapters[n].body.clone() }
+    for fact in mut facts {
         if j.kind == "Batch" && fact.category == "Metadata" { continue }
         if j.kind == "Batch" && run.selected_key == "Review Novel" && fact.category == "Summary" &&
             studio.batch.enabled(j.options,"最終設定再構築") { continue }
+        if run.start > j.start || run.end < final_offset { fact.segment_start = run.start }
         p.facts.push(fact.clone())
     }
     if run.end < final_offset { j.offset = run.end; return }
     j.offset = j.start
     let pass = (std.num.parse_u64(studio.get(j.options,"抽出段階")) ?? 0u64)+1
     if pass < analysis_modes(j).len() { studio.set(mut j.options,"抽出段階","$pass"); return }
+    studio.analysis.consolidate_chapter(mut p,j.id,g.chapter_id)
     // Replace observations only after all passes for this chapter succeed.
     // A partial extraction must leave unrelated chapters, fields and ranges intact.
     let covered = studio.analysis.permitted(j.target)
@@ -129,6 +135,7 @@ priv fn analysis_result(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:stud
         p.chapters[n].analyzed = true
     }
     studio.set(mut j.options,"抽出段階","0")
+    if j.end == 0 { j.source = "" }
     j.cursor += 1
     if j.cursor < j.chapters.len() { j.chapter_id = j.chapters[j.cursor].clone(); return }
     let threshold = std.num.parse_u32(studio.get(prefs.options,"Confidence Threshold")) ?? 75u32
@@ -168,7 +175,7 @@ priv fn post_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inference
         let summary = studio.get(c.summary,"要約")
         if summary.is_empty() {
             for f in p.facts {
-                if f.run_id == j.id && f.chapter_id == c.id && f.category == "Summary" && f.key == "要約" && f.decision != "却下" {
+                if f.run_id == j.id && f.chapter_id == c.id && f.category == "Summary" && f.key == "要約" && f.decision != "却下" && !f.superseded {
                     summary = f.value.clone()
                     break
                 }

@@ -258,6 +258,11 @@ priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
             send_disk(mut s,disk,.Checkpoint {project:w.project.clone(),job:w.job.clone(),runs:[]})
             continue
         }
+        if reset_changed_analysis(mut w) {
+            s.committing.push(w.job.id.clone())
+            send_disk(mut s,disk,.Checkpoint {project:w.project.clone(),job:w.job.clone(),runs:[]})
+            continue
+        }
         let (run,opts) = try { step_request(s,w.project,w.job)? } catch {
             store.Error {message} => { fail_job(mut s,disk,w.job,message); continue }
         }
