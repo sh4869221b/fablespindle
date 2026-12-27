@@ -128,6 +128,13 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.opening = false
                 notice(mut b.work,"ローカル  ·  準備完了",false)
             },
+            .Rescue { project,message } => {
+                b.work.opening = false
+                b.work.search_jump = .None
+                b.work.confirm_text = move message
+                b.work.recovery = .Some(move project)
+                dialog(mut b,"rescue","読み取れる原稿を復旧","",0)
+            },
             .Opened { project,directory,history,recovery,works } => {
                 b.work.directory = move directory
                 b.work.history = move history

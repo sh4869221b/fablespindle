@@ -149,6 +149,7 @@ pub fn go(mut b: Book, page: Page) {
 }
 
 pub fn dismiss(mut b: Book) {
+    if b.work.nav.dialog == "rescue" { b.work.recovery = .None }
     b.work.nav.dialog = ""
     b.work.nav.key = ""
     b.work.frame.focus = std.u64.MAX

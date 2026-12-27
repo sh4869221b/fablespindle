@@ -57,6 +57,56 @@ priv fn response(kind:studio.ai.Kind) -> str {
     "{${std.text.join(fields,",")}}"
 }
 
+test "a missing saved chapter can be rescued from a draft without overwriting the original" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-rescue")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let s = store.open(root)?
+        let p = studio.Project {id:store.new_id()?,title:"灯台",chapters:[
+            studio.Chapter {id:"first",title:"海",body:"出港した。",status:"Completed"}
+        ]}
+        store.save(s,p)?
+        p.chapters.push(studio.Chapter {id:"next",title:"岸",body:"帰港した。"})
+        studio.set(mut p.chapters[1].state,"現在地","港")
+        store.draft(s,p)?
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled = true
+        let l = app.layout.Layout {}
+        scope {
+            let files = fork { provide {std.mem.Arena} { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            let folder = std.path.join(store.project_dir(s,p.id)?,"manuscript")
+            let file = std.path.join(folder,std.sys.Fs.list(folder)?[0].name)
+            std.sys.Fs.rename(file,std.path.join(root,"saved.md"))?
+            send_disk(mut b.work,disk,.Open(p.id.clone()))
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog == "rescue" && !has_project(b.work)
+            dismiss(mut b)
+            assert store.list(s)?.len() == 1 && b.work.recovery.is_none()
+            send_disk(mut b.work,disk,.Open(p.id.clone()))
+            idle_disk(mut b,mut l,disk)?
+            assert recovery_action(mut b,mut l,disk,Action {id:"rescue_copy"})
+            idle_disk(mut b,mut l,disk)?
+            let saved = store.load(s,b.work.project.id)?
+            assert saved.id != p.id && std.json.encode(saved.chapters) == std.json.encode(p.chapters)
+            assert !std.sys.Fs.exists(file)? && (try store.load(s,p.id)).is_err()
+            assert std.json.encode(store.recovery(s,p.id)?) == std.json.encode(Option.Some(p.clone()))
+            std.sys.Fs.rename(std.path.join(root,"saved.md"),file)?
+            send_disk(mut b.work,disk,.Open(p.id.clone()))
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog == "recovery" && b.work.project.chapters.len() == 1
+            assert recovery_action(mut b,mut l,disk,Action {id:"recover"})
+            assert b.work.project.id == p.id && b.work.project.chapters.len() == 2
+        }
+    }
+}
+
 test "offline novel from idea to a reviewed draft, durable reopen and two exports" {
     provide { std.sys.Host, std.tasks.PoolTasks, inference.Llama, std.Unsafe, std.mem.Arena, app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
         let tmp = std.test.TempDir.with_prefix("fablespindle-novel")?

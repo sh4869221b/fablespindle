@@ -230,3 +230,12 @@ pub fn restore(s: ProjectStore, path: str) -> studio.Project needs { std.sys.Fs,
 pub fn duplicate(s: ProjectStore, id: str) -> studio.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
     import_copy(s, load(s, id)?, history(s, id)?, project_dir(s, id)?)?
 }
+
+// Saving against the original ID would read the damaged chapter or clear its draft.
+pub fn rescue_copy(s:ProjectStore,p:studio.Project) -> studio.Project needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {Error} {
+    let copy = p.clone()
+    copy.title.push("（復旧）")
+    copy.created = std.sys.Clock.wall().ns
+    copy.updated = copy.created
+    import_copy(s,copy,history(s,p.id)?,project_dir(s,p.id)?)?
+}
