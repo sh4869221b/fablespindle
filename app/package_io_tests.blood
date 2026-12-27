@@ -34,7 +34,11 @@ test "Project Package uses the normal export job and Library import workflow" {
             let archive = b.work.published.clone()
             go(mut b,.Library)
             action(mut b,mut l,models,disk,Action {id:"import_text"})?
-            b.field.body = archive
+            b.field.body = archive.clone()
+            action(mut b,mut l,models,disk,Action {id:"file-browse"})?
+            assert b.work.nav.dialog == "file-picker" && b.browse_files.len() == 1
+            action(mut b,mut l,models,disk,Action {id:"file-pick"})?
+            assert b.field.body == archive
             action(mut b,mut l,models,disk,Action {id:"apply"})?
             idle_disk(mut b,mut l,disk)?
             assert b.work.nav.page == .Outline && b.work.project.id != p.id

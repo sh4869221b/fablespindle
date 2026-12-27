@@ -316,6 +316,7 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         if b.work.nav.dialog == "plan-review" { resolve_plan(mut b,disk,cmd.id)? }
         return
     }
+    if file_picker_action(mut b,cmd)? { return }
     if publishing_action(mut b,cmd)? { return }
     if recovery_action(mut b,mut l,disk,cmd) { return }
     if vision_accept(mut b,disk,cmd)? { return }
