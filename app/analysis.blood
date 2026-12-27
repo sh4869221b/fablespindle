@@ -80,6 +80,10 @@ priv fn category_items(mut f:app.ui.Frame,s:AppState,mut y:f64,width:f64,columns
 }
 
 priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    if !compared(s) {
+        paragraph(mut f,.Center,mut y,"抽出候補と作品設定の差分を照合中です…")
+        return
+    }
     let width = content_width(f,.Center)
     let split = width >= 510.0
     let category_width = if split { 156.0 } else { width }
@@ -92,7 +96,7 @@ priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     let list_y = if split { start } else { category_y+8.0 }
     let list_x = if split { 20.0+category_width+12.0 } else { 20.0 }
     let list_w = if split { width-category_width-12.0 } else { width }
-    let differences = studio.analysis.reconcile(s.project,s.analysis.run,analysis_threshold(s),analysis_policy(s))
+    let differences = s.analysis.comparison.items
     let count = 0u64
     for d in differences {
         if analysis_visible(s,d.fact_index) { count += 1 }
@@ -144,7 +148,10 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     heading(mut f,.Right,mut side,fact.name)
     caption(mut f,.Right,mut side,"${studio.analysis.category_label(fact.category)} · ${fact.key}")
     paragraph(mut f,.Right,mut side,fact.value)
-    let difference = studio.analysis.difference(s.project,i,analysis_threshold(s),analysis_policy(s))
+    let .Some(difference) = comparison_for(s,i) else {
+        caption(mut f,.Right,mut side,"設定との差分を照合中です…")
+        return
+    }
     caption(mut f,.Right,mut side,"${difference.status} · ${fact.decision}")
     let class = match fact.classification { "Explicit" => "本文で明記", "Inferred" => "推定", _ => "判断不能" }
     caption(mut f,.Right,mut side,"$class · 確度 ${fact.confidence}%")

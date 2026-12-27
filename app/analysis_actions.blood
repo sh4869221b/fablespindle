@@ -11,16 +11,66 @@ pub struct AnalysisState {
     pub updates_only:bool = false
     pub show_checks:bool = false
     pub finding:u64 = std.u64.MAX
+    pub comparison:AnalysisComparison = .{}
+    pub comparing:bool = false
 }
 
-priv fn analysis_threshold(s:AppState) -> u32 {
-    let value = studio.get(s.settings.options,"Confidence Threshold")
+pub struct AnalysisComparison {
+    pub project_id:str = ""
+    pub threshold:u32 = 0
+    pub policy:str = ""
+    pub items:Vec<studio.analysis.Difference> = []
+}
+
+priv fn confidence_threshold(prefs:studio.Settings) -> u32 {
+    let value = studio.get(prefs.options,"Confidence Threshold")
     std.num.min(100u32,std.num.parse_u32(value) ?? 75u32)
 }
 
-priv fn analysis_policy(s:AppState) -> str {
-    let value = studio.get(s.settings.options,"Merge Policy")
+priv fn merge_policy(prefs:studio.Settings) -> str {
+    let value = studio.get(prefs.options,"Merge Policy")
     if value == "High Confidence" { value } else { "Review" }
+}
+
+priv fn analysis_threshold(s:AppState) -> u32 { confidence_threshold(s.settings) }
+priv fn analysis_policy(s:AppState) -> str { merge_policy(s.settings) }
+
+pub fn compare_analysis(p:studio.Project,prefs:studio.Settings) -> AnalysisComparison {
+    let threshold = confidence_threshold(prefs)
+    let policy = merge_policy(prefs)
+    AnalysisComparison {project_id:p.id.clone(),threshold,policy:policy.clone(),
+        items:studio.analysis.reconcile(p,"",threshold,policy)}
+}
+
+priv fn compared(s:AppState) -> bool {
+    let c = s.analysis.comparison
+    c.project_id == s.project.id && c.threshold == analysis_threshold(s) && c.policy == analysis_policy(s)
+}
+
+priv fn invalidate_comparison(mut s:AppState) {
+    s.analysis.comparison = AnalysisComparison {}
+    s.analysis.comparing = false
+}
+
+priv fn request_comparison(mut s:AppState,disk:app.disk.Bus) -> bool {
+    if s.pending > 0 || s.quitting || s.opening || s.analysis.comparing || s.project.facts.is_empty() ||
+        s.locked.contains(s.project.id) ||
+        (s.nav.page != .Analyze && s.nav.page != .Review) || s.style.visible ||
+        (s.nav.page == .Review && s.analysis.show_checks) || compared(s) { return false }
+    // Only one comparison can be outstanding. A change or an opened project
+    // clears comparing, so a reply for the previous contents is discarded.
+    send_disk(mut s,disk,.Compare {project:s.project.clone(),prefs:s.settings.clone()})
+    s.analysis.comparing = s.pending != 0
+    s.analysis.comparing
+}
+
+priv fn comparison_for(s:AppState,index:u64) -> Option<studio.analysis.Difference> {
+    if compared(s) {
+        for d in s.analysis.comparison.items {
+            if d.fact_index == index { return .Some(d.clone()) }
+        }
+    }
+    .None
 }
 
 priv fn analysis_visible(s:AppState,index:u64) -> bool {
@@ -202,8 +252,8 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
 
 priv fn analysis_bulk_indices(s:AppState,selected:bool) -> Vec<u64> {
     let results = Vec.new<u64>()
-    let differences = studio.analysis.reconcile(s.project,s.analysis.run,analysis_threshold(s),analysis_policy(s))
-    for d in differences {
+    if !compared(s) { return results }
+    for d in s.analysis.comparison.items {
         let i = d.fact_index
         let f = s.project.facts[i]
         if !analysis_visible(s,i) || f.superseded || f.decision != "未確認" || (selected && !s.analysis.checked.contains(i)) { continue }
@@ -217,6 +267,7 @@ priv fn analysis_bulk_indices(s:AppState,selected:bool) -> Vec<u64> {
 
 priv fn analysis_accept_many(mut b:Book,selected:bool) needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
     analysis_mutable(b.work)?
+    if !compared(b.work) { fail store.Error {message:"設定との差分を照合中です"} }
     let indices = analysis_bulk_indices(b.work,selected)
     let p = b.work.project.clone()
     let threshold = analysis_threshold(b.work)
@@ -375,8 +426,7 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         if i >= b.work.project.facts.len() { return true }
         let f = b.work.project.facts[i]
         if f.decision == "採用" || f.decision == "修正済み" { return true }
-        let threshold = analysis_threshold(b.work)
-        let difference = studio.analysis.difference(b.work.project,i,threshold,analysis_policy(b.work))
+        let .Some(difference) = comparison_for(b.work,i) else { fail store.Error {message:"設定との差分を照合中です"} }
         let destination = "作品設定"
         let previous = difference.previous.clone()
         b.choices.clear()
@@ -396,6 +446,7 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         b.work.confirm_text = "$destination の「${f.key}」に反映します。\n現在: $previous\n候補: ${f.value}\n分類: ${f.classification} / 確度: ${f.confidence}%$source"
         dialog(mut b,"confirm","候補を確認して採用",cmd.id,i)
     } else if cmd.id == "analysis-bulk" || cmd.id == "analysis-selected" {
+        if !compared(b.work) { fail store.Error {message:"設定との差分を照合中です"} }
         analysis_mutable(b.work)?
         let selected = cmd.id == "analysis-selected"
         let candidates = analysis_bulk_indices(b.work,selected)

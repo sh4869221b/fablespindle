@@ -6,6 +6,80 @@ priv fn fact_for_test(category:str,name:str,key:str,value:str,class:str) -> stud
         run_id:"r",model:"fake",created:0 }
 }
 
+test "analysis comparison rejects late replies after edits and switching works" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-compare")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let p = studio.Project {id:"one",title:"港",chapters:[studio.Chapter {id:"c1",title:"朝",body:"港のミナ"}],
+            facts:[fact_for_test("Metadata","作品","主題","再会","Explicit")]}
+        opened(mut b,mut l,p.clone())
+        go(mut b,.Analyze)
+        scope {
+            let files = fork { provide {std.mem.Arena} { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            assert request_comparison(mut b.work,disk)
+            studio.set(mut b.work.project.idea,"テーマ","旅")
+            modified(mut b.work)
+            assert !request_comparison(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+            assert !compared(b.work) && request_comparison(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+            let .Some(difference) = comparison_for(b.work,0) else { assert false; return }
+            assert difference.status == "Conflict" && difference.previous == "旅"
+            assert !request_comparison(mut b.work,disk)
+            assert analysis_action(mut b,mut l,Action {id:"analysis-accept"})?
+            assert analysis_action(mut b,mut l,Action {id:"confirm"})?
+            assert !compared(b.work) && request_comparison(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.analysis.comparison.items[0].status == "Match"
+            studio.set(mut b.work.settings.options,"Confidence Threshold","95")
+            assert !compared(b.work) && request_comparison(mut b.work,disk)
+            p.id = "two"
+            opened(mut b,mut l,move p)
+            go(mut b,.Analyze)
+            idle_disk(mut b,mut l,disk)?
+            assert !compared(b.work) && request_comparison(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+            assert compared(b.work) && b.work.analysis.comparison.items[0].status == "Uncertain"
+        }
+    }
+}
+
+test "full analysis replaces only the style proposal for the actual manuscript scope" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project = studio.Project {id:"work",title:"港",chapters:[
+            studio.Chapter {id:"a",title:"朝",body:"私は港へ歩いた。私は待った。",updated:1},
+            studio.Chapter {id:"b",title:"夜",body:"私は船に乗った。私は灯を見た。",updated:2}],
+            style_selected:"chosen",style_profiles:[studio.style.Profile {id:"chosen",
+                fields:[studio.Field {key:"人称",value:"三人称"}]}],
+            style_draft:.Some(studio.style.Profile {id:"prior",title:"前の原稿"})}
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:12288,quantization:""})
+        for index in [0u64,1u64,2u64] {
+            let mode = if index == 2 { "Character Only" } else { "Full Analysis" }
+            let j = analysis_job(b,mode,if index == 1 { 1 } else { 0 })?
+            while j.status != "Completed" {
+                let (run,_) = analysis_request(b.work,b.work.project,j)?
+                run.record.output = "[]"
+                let _ = advance_work(mut b.work.project,mut j,run,b.work.settings)?
+            }
+            let .Some(profile) = b.work.project.style_draft else { assert false; return }
+            assert profile.id != "prior" && studio.style.current(b.work.project,profile)
+            assert studio.style.field(b.work.project,"人称") == "三人称"
+            for key in ["人称","視点","文体"] { assert !studio.get(profile.fields,key).is_empty() }
+            if index == 0 { assert profile.sources.len() == 2 && profile.scope.is_empty() }
+            else { assert profile.sources.len() == 1 && profile.scope == "a" }
+        }
+    }
+}
+
 test "analysis review applies confirmed metadata and world-setting records and retains rejected candidates" {
     provide { std.sys.Clock.Live,std.sys.Random.Live } {
         let b = Book { doc:app.editor.new(""),field:app.editor.new("") }
@@ -20,6 +94,7 @@ test "analysis review applies confirmed metadata and world-setting records and r
         b.work.nav.page = .Analyze
         let layout = app.layout.Layout {}
         assert analysis_action(mut b,mut layout,Action { id:"analysis-select",index:0 })?
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
         assert analysis_action(mut b,mut layout,Action { id:"analysis-accept" })?
         assert b.work.project.entities.is_empty() && b.work.nav.dialog == "confirm"
         assert analysis_action(mut b,mut layout,Action { id:"confirm" })?
@@ -36,6 +111,7 @@ test "analysis review applies confirmed metadata and world-setting records and r
         assert b.work.project.facts[1].decision == "修正済み" && b.work.project.facts[1].value == "旅"
         assert b.work.project.facts[3].value == "再会" && b.work.project.facts[3].decision == "未確認"
         assert b.work.project.facts[3].classification == "Inferred" && b.work.project.facts[3].confidence == 0
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
         assert analysis_action(mut b,mut layout,Action { id:"analysis-accept" })?
         assert studio.get(b.work.project.idea,"テーマ").is_empty()
         assert analysis_action(mut b,mut layout,Action { id:"confirm" })?
@@ -60,6 +136,7 @@ test "explicitly checked inferred facts require confirmation and conflicting che
         b.work.nav.page = .Analyze
         let layout = app.layout.Layout {}
         assert analysis_action(mut b,mut layout,Action { id:"analysis-check",index:0 })?
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
         assert analysis_action(mut b,mut layout,Action { id:"analysis-check",index:1 })?
         assert (try analysis_action(mut b,mut layout,Action { id:"analysis-selected" })).is_err()
         assert studio.get(b.work.project.idea,"テーマ").is_empty()
@@ -90,6 +167,7 @@ test "analysis bulk adoption leaves inference and conflicts for individual revie
         ]
         b.work.nav.page = .Analyze
         let layout = app.layout.Layout {}
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
         assert analysis_action(mut b,mut layout,Action { id:"analysis-bulk" })?
         assert analysis_action(mut b,mut layout,Action { id:"confirm" })?
         assert b.work.project.facts[0].decision == "未確認"
@@ -99,6 +177,7 @@ test "analysis bulk adoption leaves inference and conflicts for individual revie
         assert studio.get(b.work.project.chapters[0].state,"未回収伏線") == "古い地図"
         assert studio.get(b.work.project.entities[0].fields,"年齢") == "20歳"
         assert studio.get(b.work.project.entities[0].fields,"職業") == "案内人"
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
         assert analysis_action(mut b,mut layout,Action { id:"analysis-select",index:1 })?
         let frame = app.ui.Frame {}
         app.ui.begin(mut frame,1280.0,800.0,.{ light:false,modal:false })

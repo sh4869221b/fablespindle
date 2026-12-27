@@ -41,6 +41,81 @@ priv fn long_work() -> studio.Project needs {std.sys.Random} fails {store.Error}
     p
 }
 
+test "long analysis responds to input during checkpoint and result list redraws" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,app.paint.Cairo,
+        app.wire.Unix,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-analysis-scale")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let p = long_work()?
+        opened(mut b,mut l,p.clone())
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:12288,quantization:""})
+        let job = analysis_job(b,"Story State Only",0)?
+        job.status = "Running"
+        job.cursor = job.chapters.len()-1
+        job.chapter_id = job.chapters[job.cursor].clone()
+        let body = p.chapters[job.cursor].body
+        job.offset = body.floor_char_boundary(body.len()-900)
+        job.source = body.clone()
+        for i in 0..p.chapters.len() {
+            for n in 0u64..12u64 {
+                let place = p.entities[i*10+n%10]
+                b.work.project.facts.push(studio.Fact {run_id:job.id.clone(),chapter_id:p.chapters[i].id.clone(),
+                    category:if n < 10 { "Location" } else { "State" },name:if n < 10 { place.name.clone() } else { "章" },
+                    key:if n < 10 { "説明" } else { "現在地" },value:place.name.clone(),classification:"Explicit",
+                    confidence:92,model:"fake",created:0})
+            }
+        }
+        let (run,_) = analysis_request(b.work,b.work.project,job)?
+        assert run.end == body.len()
+        b.work.running = job.id.clone()
+        b.work.locked = [job.project_id.clone()]
+        b.work.working = [Work {job:job.clone(),project:b.work.project.clone()}]
+        b.work.jobs = [job]
+        b.work.workers = [run]
+        b.work.model.output = "[]"
+        b.work.model.status = .Ready
+        let window = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+            input:0,data:0,manager:0,viewport:0,fractional:0,width:1280,height:800}
+        let pixels = app.wire.buffer(window)?
+        defer app.wire.release(pixels)
+        go(mut b,.Analyze)
+        arrange(mut b,window)
+        scope {
+            let files = fork { provide {std.mem.Arena} { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            let start = std.perf.now_ns()
+            assert tick(mut b,mut l,models,disk)
+            assert desktop_key(mut b,mut l,65289,0,false,false)
+            let response = std.perf.now_ns()-start
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.jobs[0].status == "Completed" && compared(b.work)
+            assert b.work.analysis.comparison.items.len() == 1200
+            let saved = std.perf.now_ns()-start
+            arrange(mut b,window)
+            let delta = 0u64
+            for _ in 0..3 {
+                let before = std.perf.now_ns()
+                assert desktop_key(mut b,mut l,65289,0,false,false)
+                app.ui.scroll(mut b.work.frame,.Center,70.0)
+                arrange(mut b,window)
+                let _ = app.paint.workspace(pixels,window,b.work.frame,b,mut l,app.Controls {})?
+                delta += std.perf.now_ns()-before
+            }
+            assert b.work.project.facts.len() == 1200 && b.work.frame.focus < b.work.frame.items.len()
+            std.sys.Stdio.eprintln("chapters=100 facts=1200 result_to_key_us=${response/1000} key_to_frame_us=${delta/3000} checkpoint_us=${saved/1000}")
+        }
+    }
+}
+
 test "large production corpus preserves a million Japanese characters, settings and map through editing and recovery" {
     provide {std.sys.Host,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,app.paint.Cairo,app.wire.Unix} {
         let tmp = std.test.TempDir.with_prefix("spindle-scale")?

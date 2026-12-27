@@ -15,6 +15,7 @@ priv fn analysis_job(b:Book,mode:str,scope_index:u64) -> studio.Job
     let j = new_job(s,"Analyze",studio.analysis.mode_label(kind))?
     j.stage = "本文解析"
     j.target = kind
+    if j.target == "Full Analysis" && scope_index == 1 { studio.set(mut j.options,"文体の対象","現在の章") }
     if scope_index == 4 { j.operation = "変更章の再解析" }
     let selected = s.nav.chapter
     if scope_index > 0 && selected >= s.project.chapters.len() { fail store.Error { message:"解析する章を選んでください" } }
@@ -100,7 +101,7 @@ priv fn analysis_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,infer
 }
 
 priv fn analysis_result(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:studio.Settings)
-    fails { store.Error } {
+    -> AnalysisComparison fails { store.Error } {
     let g = run.record
     let keep = studio.get(prefs.options,"Evidence") != "Off"
     let facts = try {
@@ -117,10 +118,10 @@ priv fn analysis_result(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:stud
         if run.start > j.start || run.end < final_offset { fact.segment_start = run.start }
         p.facts.push(fact.clone())
     }
-    if run.end < final_offset { j.offset = run.end; return }
+    if run.end < final_offset { j.offset = run.end; return .{} }
     j.offset = j.start
     let pass = (std.num.parse_u64(studio.get(j.options,"抽出段階")) ?? 0u64)+1
-    if pass < analysis_modes(j).len() { studio.set(mut j.options,"抽出段階","$pass"); return }
+    if pass < analysis_modes(j).len() { studio.set(mut j.options,"抽出段階","$pass"); return .{} }
     studio.analysis.consolidate_chapter(mut p,j.id,g.chapter_id)
     // Replace observations only after all passes for this chapter succeed.
     // A partial extraction must leave unrelated chapters, fields and ranges intact.
@@ -137,16 +138,25 @@ priv fn analysis_result(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:stud
     studio.set(mut j.options,"抽出段階","0")
     if j.end == 0 { j.source = "" }
     j.cursor += 1
-    if j.cursor < j.chapters.len() { j.chapter_id = j.chapters[j.cursor].clone(); return }
-    let threshold = std.num.parse_u32(studio.get(prefs.options,"Confidence Threshold")) ?? 75u32
-    let differences = studio.analysis.reconcile(p,j.id,threshold,studio.get(prefs.options,"Merge Policy"))
+    if j.cursor < j.chapters.len() { j.chapter_id = j.chapters[j.cursor].clone(); return .{} }
+    if j.end == 0 && (j.target == "Full Analysis" || j.target == "Reconstruct Project") {
+        let scope = if studio.get(j.options,"文体の対象") == "現在の章" { j.chapter_id.clone() } else { "" }
+        p.style_draft = .Some(studio.style.analyze(p,scope))
+    }
+    let comparison = compare_analysis(p,prefs)
+    let count = 0u64
     let review = 0u64
-    for d in differences { if d.status != "Match" { review += 1 } }
+    for d in comparison.items {
+        if p.facts[d.fact_index].run_id != j.id { continue }
+        count += 1
+        if d.status != "Match" { review += 1 }
+    }
     let label = if j.kind != "Batch" { "" } else if j.target == "Reconstruct Project" { "最終設定再構築完了  ·  " }
         else if studio.batch.enabled(j.options,"最終設定再構築") { "最終設定再構築・基本レビュー完了  ·  " } else { "基本レビュー完了  ·  " }
-    studio.set(mut j.options,"全体結果","${label}全${j.chapters.len()}章  ·  候補${differences.len()}件  ·  要確認$review 件")
+    studio.set(mut j.options,"全体結果","${label}全${j.chapters.len()}章  ·  候補${count}件  ·  要確認$review 件")
     j.stage = "全体結果"
     j.status = "Completed"
+    comparison
 }
 
 priv fn post_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inference.Options)
