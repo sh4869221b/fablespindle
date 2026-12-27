@@ -14,12 +14,15 @@ priv fn accessible(mut conn: app.a11y.Connection, focus: bool, b: Book) needs { 
             .File | .Card | .Item => app.a11y.ROLE_LIST_ITEM,
             .Entry => app.a11y.ROLE_ENTRY,
             .Paper => app.a11y.ROLE_TEXT,
+            .Paragraph => app.a11y.ROLE_PARAGRAPH,
             _ => app.a11y.ROLE_BUTTON
         }
-        if widget.role == .Entry && widget.selected {
+        if widget.role == .Entry && widget.selected && text_target(b) {
             app.a11y.control(mut conn,focus,role,widget.name,b.field.cursor,b.field.body)
-        } else if widget.role == .Paper {
+        } else if widget.role == .Paper && text_target(b) {
             app.a11y.process(mut conn,focus,b.doc.cursor,b.doc.body)
+        } else if widget.role == .Paragraph {
+            app.a11y.control(mut conn,focus,role,widget.name,0,widget.name)
         } else { app.a11y.control(mut conn,focus,role,widget.name,0,widget.value) }
     } else if manuscript(b) && text_target(b) {
         app.a11y.process(mut conn,focus,b.doc.cursor,b.doc.body)

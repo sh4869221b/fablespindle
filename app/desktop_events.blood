@@ -166,7 +166,7 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
         else {
             b.work.frame.narrow_left = false
             b.work.frame.narrow_right = false
-            b.work.frame.focus = std.u64.MAX
+            app.ui.clear_focus(mut b.work.frame,false)
             b.focus_changed = true
         }
         return true
@@ -184,7 +184,8 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
         return true
     }
     if !b.work.nav.dialog.is_empty() {
-        if key == 65362 || key == 65364 { move_focus(mut b,key == 65362) }
+        if key == 65365 || key == 65366 { page_scroll(mut b.work.frame,.Overlay,key == 65365) }
+        else if key == 65362 || key == 65364 { move_focus(mut b,key == 65362) }
         else if enter || key == 32 { activate(mut b.work,f.focus) }
         return true
     }
@@ -219,9 +220,16 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
     } else if enter || key == 32 {
         activate(mut b.work,f.focus)
     } else if key == 65365 || key == 65366 {
-        app.ui.scroll(mut b.work.frame,.Center,if key == 65365 { -360.0 } else { 360.0 })
+        let area = if selected && f.items[f.focus].area != .Window { f.items[f.focus].area }
+            else if app.ui.inspector_only(f) { app.ui.Region.Right } else { app.ui.Region.Center }
+        page_scroll(mut b.work.frame,area,key == 65365)
     }
     true
+}
+
+priv fn page_scroll(mut f: app.ui.Frame, area: app.ui.Region, up: bool) {
+    let distance = std.num.max(24.0,app.ui.pane(f,area).clip.h-48.0)
+    app.ui.scroll(mut f,area,if up { -distance } else { distance })
 }
 
 priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event)
@@ -279,9 +287,13 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
         if n == std.u64.MAX { return false }
         let old = text_target(b)
         b.work.frame.focus = n
-        b.work.frame.show_focus = false
         let role = b.work.frame.items[n].role
-        if old != text_target(b) { b.focus_changed = true; app.editor.cancel(mut b.doc) }
+        b.work.frame.show_focus = role == .Paragraph
+        if old != text_target(b) {
+            b.focus_changed = true
+            app.editor.cancel(mut b.doc)
+            app.editor.cancel(mut b.field)
+        }
         if role == .Entry && b.mode == .Form && b.work.frame.items[n].action == "edit" {
             if ctl.pointer.y >= app.ui.bounds(b.work.frame,n).y+24.0 && app.layout.field_hit(l.field,ctl.pointer.x) is .Some(at) {
                 if pointer_place(mut b.field,at,false) { b.focus_changed = true }
@@ -311,4 +323,126 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
         return true
     }
     false
+}
+
+test "keyboard focus keeps its action through generation progress and candidate updates" {
+    let b = Book {doc:app.editor.new("海と山。"),field:app.editor.new("")}
+    b.work.enabled = true
+    b.work.project = studio.Project {id:"p",title:"旅",chapters:[studio.Chapter {id:"a",title:"出発",body:"海と山。"}]}
+    let l = app.layout.Layout {}
+    let w = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+        input:0,data:0,manager:0,viewport:0,fractional:0,width:1200,height:800}
+    go(mut b,.Manuscript)
+    arrange(mut b,w)
+    for _ in 0..b.work.frame.items.len() {
+        assert desktop_key(mut b,mut l,65289,0,false,false)
+        if b.work.frame.items[b.work.frame.focus].action == "chapters" { break }
+    }
+    let original = b.work.frame.focus
+    assert b.work.frame.items[original].action == "chapters"
+    let run = Run {record:studio.Generation {id:"g",project_id:"p",chapter_id:"a",operation:"単章生成",status:"Generating"}}
+    b.work.generation.current = .Some(run.clone())
+    b.work.model.output = "生成中の文章。"
+    arrange(mut b,w)
+    assert b.work.frame.focus != original && b.work.frame.items[b.work.frame.focus].action == "chapters"
+    assert desktop_key(mut b,mut l,65293,0,false,false)
+    assert b.work.action.id == "chapters"
+    b.work.action = Action {}
+    b.work.generation.current = .None
+    b.work.generation.review = .Some(run)
+    arrange(mut b,w)
+    assert b.work.frame.items[b.work.frame.focus].action == "chapters"
+    assert desktop_key(mut b,mut l,65293,0,false,false)
+    assert b.work.action.id == "chapters"
+    b.work.action = Action {}
+    for _ in 0..b.work.frame.items.len() {
+        assert desktop_key(mut b,mut l,65289,0,false,false)
+        if b.work.frame.items[b.work.frame.focus].action == "review" { break }
+    }
+    assert b.work.frame.items[b.work.frame.focus].action == "review"
+    b.work.generation.review = .None
+    arrange(mut b,w)
+    assert b.work.frame.focus == std.u64.MAX
+    arrange(mut b,w)
+    assert b.work.frame.focus == std.u64.MAX
+    assert desktop_key(mut b,mut l,65293,0,false,false)
+    assert b.work.action.id.is_empty()
+}
+
+test "keyboard pages through confirmation and generation text before choosing an action" {
+    let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+    b.work.enabled = true
+    b.work.project = studio.Project {id:"p",title:"旅",chapters:[studio.Chapter {id:"a",title:"出発"}]}
+    let l = app.layout.Layout {}
+    let w = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+        input:0,data:0,manager:0,viewport:0,fractional:0,width:1200,height:600}
+    let text = ""
+    for i in 0..120 { text.push("確認する文章 ${i+1}。\n") }
+    text.push("末尾")
+    b.work.confirm_text = text.clone()
+    b.work.generation.review = .Some(Run {record:studio.Generation {id:"g",project_id:"p",chapter_id:"a",operation:"単章生成",status:"Draft",output:text.clone()}})
+    go(mut b,.Manuscript)
+    arrange(mut b,w)
+    for kind in ["confirm","proposal"] {
+        dialog(mut b,kind,"確認","",0)
+        arrange(mut b,w)
+        if b.work.frame.focus == std.u64.MAX {
+            assert desktop_key(mut b,mut l,65289,0,false,false)
+        }
+        let area = app.ui.Region.Overlay
+        let n = b.work.frame.focus
+        assert b.work.frame.items[n].role == .Paragraph && b.work.frame.items[n].name.ends_with("末尾")
+        assert desktop_key(mut b,mut l,65293,0,false,false)
+        assert b.work.action.id.is_empty()
+        let initial = app.ui.pane(b.work.frame,area).scroll
+        assert desktop_key(mut b,mut l,65366,0,false,false)
+        arrange(mut b,w)
+        let middle = app.ui.pane(b.work.frame,area)
+        assert middle.scroll > initial && middle.scroll+middle.clip.h < middle.height
+        for _ in 0..30 {
+            assert desktop_key(mut b,mut l,65366,0,false,false)
+            arrange(mut b,w)
+        }
+        let end = app.ui.pane(b.work.frame,area)
+        assert end.scroll+end.clip.h >= end.height
+        assert app.ui.bounds(b.work.frame,b.work.frame.focus).y+app.ui.bounds(b.work.frame,b.work.frame.focus).h <= end.clip.y+end.clip.h
+        assert desktop_key(mut b,mut l,65365,0,false,false)
+        arrange(mut b,w)
+        assert app.ui.pane(b.work.frame,area).scroll < end.scroll
+        assert desktop_key(mut b,mut l,65289,0,false,false)
+        assert desktop_key(mut b,mut l,65293,0,false,false)
+        assert b.work.action.id == if kind == "confirm" { "confirm" } else { "accept" }
+        b.work.action = Action {}
+        dismiss(mut b)
+    }
+}
+
+test "keyboard pages through inspector evidence without scrolling the manuscript" {
+    let text = ""
+    for i in 0..120 { text.push("根拠となる文章 ${i+1}。\n") }
+    text.push("末尾")
+    let b = Book {doc:app.editor.new("本文"),field:app.editor.new("")}
+    b.work.enabled = true
+    b.work.project = studio.Project {id:"p",title:"旅",chapters:[studio.Chapter {id:"a",title:"出発",body:"本文",outline:[studio.Field {key:"要約",value:text.clone()}]}]}
+    let l = app.layout.Layout {}
+    let w = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+        input:0,data:0,manager:0,viewport:0,fractional:0,width:1200,height:800}
+    go(mut b,.Manuscript)
+    arrange(mut b,w)
+    for _ in 0..b.work.frame.items.len() {
+        assert desktop_key(mut b,mut l,65289,0,false,false)
+        if b.work.frame.items[b.work.frame.focus].role == .Paragraph &&
+            b.work.frame.items[b.work.frame.focus].name == text { break }
+    }
+    assert b.work.frame.items[b.work.frame.focus].name == text && !text_target(b)
+    let center = app.ui.pane(b.work.frame,.Center).scroll
+    let right = app.ui.pane(b.work.frame,.Right).scroll
+    assert desktop_key(mut b,mut l,65366,0,false,false)
+    arrange(mut b,w)
+    assert app.ui.pane(b.work.frame,.Right).scroll > right
+    assert app.ui.pane(b.work.frame,.Center).scroll == center && l.first == 0
+    assert desktop_key(mut b,mut l,65365,0,false,false)
+    arrange(mut b,w)
+    assert app.ui.pane(b.work.frame,.Right).scroll == right
+    assert b.doc.body == "本文" && b.work.action.id.is_empty()
 }

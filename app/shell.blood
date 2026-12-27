@@ -30,7 +30,9 @@ priv fn paragraph(mut f: app.ui.Frame, area: app.ui.Region, mut y: f64, value: s
 }
 
 priv fn button(mut f: app.ui.Frame, area: app.ui.Region, mut y: f64, label: str, action: str, primary: bool) {
-    row(mut f,area,mut y,36.0,card_item(if primary { .Primary } else { .Button },label,"",action,0))
+    let item = card_item(if primary { .Primary } else { .Button },label,"",action,0)
+    item.stable_action = true
+    row(mut f,area,mut y,36.0,move item)
 }
 
 priv fn pair(mut f: app.ui.Frame, area: app.ui.Region, mut y: f64, first: (str,str), second: (str,str)) {
@@ -183,6 +185,7 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
 }
 
 priv fn arrange(mut b: Book, w: app.wire.Window) {
+    let previous = text_target(b)
     let f = std.mem.replace(mut b.work.frame,app.ui.Frame {})
     app.ui.begin(mut f,w.width.to_f64(),w.height.to_f64(),.{ light:light(b.work),modal:!b.work.nav.dialog.is_empty() })
     bar(mut f,b.work)
@@ -233,6 +236,11 @@ priv fn arrange(mut b: Book, w: app.wire.Window) {
         }
     }
     b.work.frame = move f
+    if previous != text_target(b) {
+        app.editor.cancel(mut b.doc)
+        app.editor.cancel(mut b.field)
+        b.focus_changed = true
+    }
 }
 
 priv fn commands(s: AppState) -> Vec<Action> {
