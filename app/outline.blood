@@ -268,8 +268,10 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
             outline_merge_fields(mut ch.state,other.state)
             ch.updated = std.sys.Clock.wall().ns
             needs_review = shift_references(mut b.work.project,n+1,ChapterChange {target:ch.id.clone(),offset}) || detached
+            let changed = ch.body != b.work.project.chapters[n].body || !other.summary.is_empty() || !other.state.is_empty()
             b.work.project.chapters[n] = move ch
             let _ = b.work.project.chapters.try_remove(n+1)
+            if changed { studio.revised_chapter(mut b.work.project,n) }
         } else {
             needs_review = shift_references(mut b.work.project,n,ChapterChange {})
             let _ = b.work.project.chapters.try_remove(n)
@@ -322,6 +324,7 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
                 tail.end = m.end-split
                 next.marks.push(move tail)
             }
+            if split < original.body.len() { studio.revised_chapter(mut b.work.project,n) }
             needs_review = shift_references(mut b.work.project,n,ChapterChange {target:next.id.clone(),split:.Some(split)})
             b.work.project.chapters[n].marks.retain({ m => m.start < split })
             for m in mut b.work.project.chapters[n].marks { m.end = std.num.min(m.end,split) }

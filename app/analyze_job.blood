@@ -172,7 +172,7 @@ priv fn post_request(s:AppState,p:studio.Project,j:studio.Job) -> (Run,inference
     for i in 0..count {
         let n = if count == 1 { 0u64 } else { i*(p.chapters.len()-1)/(count-1) }
         let c = p.chapters[n]
-        let summary = studio.get(c.summary,"要約")
+        let summary = studio.get(studio.current_summary(c),"要約")
         if summary.is_empty() {
             for f in p.facts {
                 if f.run_id == j.id && f.chapter_id == c.id && f.category == "Summary" && f.key == "要約" && f.decision != "却下" && !f.superseded {

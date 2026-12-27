@@ -103,6 +103,14 @@ priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
             if existing || run.record.operation == "続きを執筆" { button(mut f,.Overlay,mut y,"第${target+1}章の末尾に追加","append",false) }
         }
     } else if s.generation.candidate < candidates.len() {
+        if run.kind is .Some(.Summary) | .Some(.State) {
+            let n = outline_find(s.project,run.record.chapter_id)
+            if n >= s.project.chapters.len() || s.project.chapters[n].body != run.source {
+                paragraph(mut f,.Overlay,mut y,"生成後に対象の章が削除されたか、本文が変わりました。現在の原稿から生成し直してください。")
+                button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
+                return
+            }
+        }
         if candidates.len() == 2 {
             pair(mut f,.Overlay,mut y,("第1案","first_candidate"),("第2案","second_candidate"))
             caption(mut f,.Overlay,mut y,"選択中  ·  第${s.generation.candidate+1}案")

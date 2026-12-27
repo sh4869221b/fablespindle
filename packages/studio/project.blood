@@ -50,8 +50,36 @@ pub struct Chapter {
     pub outline: Vec<Field> = []
     pub summary: Vec<Field> = []
     pub state: Vec<Field> = []
+    pub stale_summary: Vec<str> = []
+    pub stale_state: Vec<str> = []
     pub created: i64 = 0
     pub updated: i64 = 0
+}
+
+// A revised chapter keeps the reviewed values on display. Individual
+// fields can be confirmed again independently in the analysis view.
+pub fn current_summary(c:Chapter) -> Vec<Field> {
+    let current = c.summary.clone()
+    current.retain({ f => !c.stale_summary.contains(f.key) })
+    current
+}
+
+pub fn current_state(c:Chapter) -> Vec<Field> {
+    let current = c.state.clone()
+    current.retain({ f => !c.stale_state.contains(f.key) })
+    current
+}
+
+pub fn revised_chapter(mut p:Project,n:u64) {
+    let id = p.chapters[n].id.clone()
+    p.chapters[n].analyzed = false
+    p.chapters[n].stale_summary.clear()
+    p.chapters[n].stale_state.clear()
+    for f in p.chapters[n].summary { p.chapters[n].stale_summary.push(f.key.clone()) }
+    for f in p.chapters[n].state { p.chapters[n].stale_state.push(f.key.clone()) }
+    for f in mut p.facts {
+        if f.chapter_id == id && (f.category == "Summary" || f.category == "State") { f.superseded = true }
+    }
 }
 
 @derive(std.Json)

@@ -16,7 +16,8 @@ priv fn summary_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         let fields = if summary { chapter.summary.view_of() } else { chapter.state.view_of() }
         if fields.is_empty() { caption(mut f,.Center,mut y,"まだ承認済みの情報がありません") }
         for field in fields {
-            caption(mut f,.Center,mut y,field.key)
+            let stale = if summary { chapter.stale_summary.contains(field.key) } else { chapter.stale_state.contains(field.key) }
+            caption(mut f,.Center,mut y,if stale { "${field.key}  ·  本文変更前の値（要再確認）" } else { field.key.clone() })
             paragraph(mut f,.Center,mut y,field.value)
         }
     }

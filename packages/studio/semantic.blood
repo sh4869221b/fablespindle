@@ -99,8 +99,8 @@ pub fn chunks(p:studio.Project) -> Vec<Chunk> {
         chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Manuscript",id:c.id.clone(),label:"本文 · ${c.title}"},c.body,i)
         chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Outline",id:c.id.clone(),label:"章構成 · ${c.title}"},
             outline_text(c),i)
-        let fields = field_text(c.summary)
-        fields.push(field_text(c.state))
+        let fields = field_text(studio.current_summary(c))
+        fields.push(field_text(studio.current_state(c)))
         chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Summary",id:c.id.clone(),label:"章要約・物語状態 · ${c.title}"},fields,i)
     }
     chunks
@@ -157,7 +157,7 @@ pub fn source_current(p:studio.Project,s:Chunk) -> bool {
         let c=p.chapters[n]
         if s.kind=="Manuscript" {source=c.body.clone()}
         else if s.kind=="Outline" {source=outline_text(c)}
-        else {source=field_text(c.summary);source.push(field_text(c.state))}
+        else {source=field_text(studio.current_summary(c));source.push(field_text(studio.current_state(c)))}
     } else if s.kind=="Entity" {
         let n=studio.chronology.entity_index(p,s.target_id)
         if n>=p.entities.len() {return false}

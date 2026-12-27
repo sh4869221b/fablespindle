@@ -55,8 +55,20 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
         else if kind is .Summary | .State {
             let n = outline_find(b.work.project,run.record.chapter_id)
             if n >= b.work.project.chapters.len() { fail store.Error { message:"対象の章がありません" } }
-            if kind == .Summary { studio.ai.accept(mut b.work.project.chapters[n].summary,candidate) }
-            else { studio.ai.accept(mut b.work.project.chapters[n].state,candidate) }
+            if b.work.project.chapters[n].body != run.source {
+                fail store.Error {message:"生成後に本文が変わりました。候補を却下し、現在の原稿から生成し直してください"}
+            }
+            if kind == .Summary {
+                studio.ai.accept(mut b.work.project.chapters[n].summary,candidate)
+                b.work.project.chapters[n].stale_summary.clear()
+            } else {
+                studio.ai.accept(mut b.work.project.chapters[n].state,candidate)
+                b.work.project.chapters[n].stale_state.clear()
+            }
+            if run.start > 0 {
+                for field in candidate.fields { run.record.applied.push("${field.key}  ${field.value}\n") }
+                b.work.generation.review = .Some(run.clone())
+            }
             modified(mut b.work)
         } else { apply_planning(mut b.work,kind,run.record.operation,run.entity_id,candidate)? }
         review_close(mut b,disk,if run.multiple { "第${c+1}案を採用" } else { "採用" })

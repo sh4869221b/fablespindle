@@ -117,6 +117,9 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
     needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
     if index >= p.facts.len() { fail store.Error { message:"解析候補が見つかりません" } }
     let f = p.facts[index].clone()
+    if f.superseded && (f.category == "Summary" || f.category == "State") {
+        fail store.Error { message:"以前の原稿の候補です。現在の本文から作り直してください" }
+    }
     if f.decision == "修正済み" { fail store.Error { message:"修正後の候補を選択してください" } }
     let now = std.sys.Clock.wall().ns
     let kind = studio.analysis.entity_kind(f.category)
@@ -182,8 +185,14 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
                 if f.key == "タイトル" { p.chapters[current].title = f.value.clone() }
                 else { studio.set(mut p.chapters[current].outline,f.key,f.value) }
             },
-            "State" => studio.set(mut p.chapters[current].state,f.key,f.value),
-            "Summary" => studio.set(mut p.chapters[current].summary,f.key,f.value),
+            "State" => {
+                studio.set(mut p.chapters[current].state,f.key,f.value)
+                p.chapters[current].stale_state.retain({ key => key != f.key })
+            },
+            "Summary" => {
+                studio.set(mut p.chapters[current].summary,f.key,f.value)
+                p.chapters[current].stale_summary.retain({ key => key != f.key })
+            },
             _ => fail store.Error { message:"未対応の解析分類です" }
         }
         p.chapters[current].updated = now
