@@ -1,0 +1,45 @@
+namespace app
+
+test "unresolved thread evidence leaves confirmed progress intact and opens the requested review or event" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.project = studio.Project {id:"p",title:"鍵",chapters:[
+            studio.Chapter {id:"a",title:"朝",body:"鍵を拾う。"},studio.Chapter {id:"b",title:"夜",body:"鍵を失う。"}],
+            entities:[studio.Entity {id:"event",name:"紛失",kind:"Event"}],
+            facts:[story_observation("Foreshadowing","未回収伏線","鍵はどこへ","b","未確認"),
+                story_observation("Relationship","警戒","葵","a","未確認")],
+            foreshadowing:[studio.chronology.Thread {id:"t",title:"鍵",status:"Introduced",introduced:"a",
+                planned_resolution:"b",events:["event"]}]}
+        go(mut b,.Foreshadowing)
+        b.work.chronology.thread = 0
+        assert chronology_action(mut b,mut l,Action {id:"thread-candidate",index:0})?
+        b.work.style.visible = true
+        b.work.analysis.updates_only = true
+        b.work.analysis.run = "other"
+        assert chronology_action(mut b,mut l,Action {id:"thread-review-fact"})?
+        assert b.work.nav.page == .Analyze && !b.work.style.visible && analysis_selected(b.work) == 0
+        go(mut b,.Foreshadowing)
+        assert chronology_action(mut b,mut l,Action {id:"thread-adopt-existing"})?
+        assert b.work.confirm_text.contains("未回収の可能性")
+        assert chronology_action(mut b,mut l,Action {id:"confirm"})?
+        let t = b.work.project.foreshadowing[0]
+        assert t.status == "Introduced" && t.introduced == "a" && t.planned_resolution == "b"
+        assert t.actual_resolution.is_empty() && t.developments.is_empty()
+        assert t.sources.len() == 1 && t.confidence == 90 && studio.chronology.find_source(b.work.project,t.sources[0]) == 0
+        b.work.chronology.review = 0
+        b.work.chronology.timeline_filter = "無関係な出来事"
+        b.work.chronology.timeline_scene = "回想"
+        assert chronology_action(mut b,mut l,Action {id:"thread-entity",index:0})?
+        assert b.work.nav.page == .Timeline && b.work.chronology.review == std.u64.MAX
+        assert planning_order(b.work).len() == 1 && planning_order(b.work)[0] == b.work.nav.entity
+        go(mut b,.Relations)
+        b.work.style.visible = true
+        b.work.analysis.updates_only = true
+        assert chronology_action(mut b,mut l,Action {id:"relations-source",index:1})?
+        assert b.work.nav.page == .Analyze && !b.work.style.visible && analysis_selected(b.work) == 1
+        go(mut b,.Relations)
+        chronology_open_fact(mut b,4)
+        assert b.work.error && b.work.nav.page == .Relations
+    }
+}

@@ -67,10 +67,11 @@ pub fn attach_thread(mut thread:Thread,p:studio.Project,f:studio.Fact) -> bool {
             thread.actual_resolution = chapter.clone()
             thread.status = "Resolved"
         },
-        _ => {
+        "Developing" => {
             if !thread.developments.contains(chapter) { thread.developments.push(chapter.clone()) }
             if thread.status == "Planned" || thread.status == "Introduced" { thread.status = "Developing" }
-        }
+        },
+        _ => {}
     }
     true
 }
