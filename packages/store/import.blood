@@ -133,7 +133,8 @@ priv fn text_filename_matches(title:str,base:str) -> bool {
 // For the original human-readable layout, the matching filename and the
 // book/heading/body pattern together identify the exported document.
 priv fn import_plain_export(text:str,markdown:bool,base:str) -> Option<(str,Vec<studio.Chapter>)> {
-    if markdown && (text.contains("```") || text.contains("~~~")) { return .None }
+    if markdown && (text.contains("\n# ") || text.contains("\n#\t") ||
+        text.contains("```") || text.contains("~~~")) { return .None }
     let parts = std.text.split(text,if markdown { "\n\n## " } else { "\n\n" })
     if parts.len() < 2 { return .None }
     let book = parts[0]

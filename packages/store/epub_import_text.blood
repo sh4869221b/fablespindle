@@ -317,7 +317,7 @@ priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,
 }
 
 priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:studio.Project,folder:str,guide:[EpubGuide],files:[ImportedFile])
-    -> Vec<studio.Chapter> fails {Error} {
+    -> (Vec<studio.Chapter>,Set<u64>) fails {Error} {
     let html = epub_root(document,"html")?
     let body = epub_required(document,html,"body")?
     let title = epub_doc_title(document,html,item.path)
@@ -366,5 +366,5 @@ priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:stud
     for chapter in mut out.chapters {
         studio.set(mut chapter.outline,"EPUB 元ファイル",item.path)
     }
-    out.chapters
+    (move out.chapters,move out.excluded)
 }

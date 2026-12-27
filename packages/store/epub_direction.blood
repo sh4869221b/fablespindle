@@ -185,8 +185,9 @@ priv fn epub_writing_choice(mut current:EpubWriting,candidate:EpubWriting) {
 }
 
 priv fn epub_writing_walk(nodes:[EpubNode],at:u64,inherited:str,ancestors:[u64],sheet:EpubWritingSheet,
-    mut result:str) {
+    excluded:Set<u64>,mut result:str) {
     let node = nodes[at]
+    if excluded.contains(at) || node.name == "head" || epub_hidden_node(node) { return }
     if node.name.is_empty() {
         if !node.value.trim().is_empty() {
             if result.is_empty() { result = inherited.clone() }
@@ -194,11 +195,6 @@ priv fn epub_writing_walk(nodes:[EpubNode],at:u64,inherited:str,ancestors:[u64],
         }
         return
     }
-    if node.name == "head" || node.name == "nav" || node.name == "style" || node.name == "script" ||
-        node.name == "rp" || node.name == "noscript" || epub_attr(node,"aria-hidden") == "true" { return }
-    let role = epub_attr(node,"epub:type")
-    if epub_token(role,"pagebreak") || epub_token(role,"toc") || epub_token(role,"cover") ||
-        epub_token(role,"frontispiece") || epub_token(role,"colophon") { return }
     let path = Vec.new<u64>()
     for n in ancestors { path.push(n) }
     path.push(at)
@@ -218,11 +214,11 @@ priv fn epub_writing_walk(nodes:[EpubNode],at:u64,inherited:str,ancestors:[u64],
     epub_writing_choice(mut choice,inline)
     let mode = if choice.mode.is_empty() || choice.mode == "inherit" { inherited.clone() } else { choice.mode }
     for child in node.children {
-        epub_writing_walk(nodes,child,mode,path,sheet,mut result)
+        epub_writing_walk(nodes,child,mode,path,sheet,excluded,mut result)
     }
 }
 
-priv fn epub_document_writing(files:[ImportedFile],nodes:[EpubNode],base:str) -> str fails {Error} {
+priv fn epub_document_writing(files:[ImportedFile],nodes:[EpubNode],base:str,excluded:Set<u64>) -> str fails {Error} {
     let html = epub_root(nodes,"html")?
     let sheet = EpubWritingSheet {}
     for i in 0..nodes.len() {
@@ -254,6 +250,6 @@ priv fn epub_document_writing(files:[ImportedFile],nodes:[EpubNode],base:str) ->
     }
     if sheet.uncertain { return "判別不能" }
     let result = ""
-    epub_writing_walk(nodes,html,"横書き",[],sheet,mut result)
+    epub_writing_walk(nodes,html,"横書き",[],sheet,excluded,mut result)
     result
 }
