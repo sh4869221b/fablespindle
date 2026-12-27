@@ -73,12 +73,26 @@ test "external selection is read only on request and released on replacement" {
         paste(c, mut board)?
         let get = next(mut server)?
         assert get.id == 0xff000000 && get.opcode == 1
-        // Switching editors after just part of an offer must discard that part.
+        // Starting conversion at the same caret must discard a partial offer.
         let first = take_fd(mut server)?
         let _ = std.os.Libc.write(first, "前の章")?
         assert read_paste(mut board).is_none()
-        cancel_paste(mut board)
+        let book = app.Book {doc:app.editor.new("本文"),field:app.editor.new("")}
+        let ime = app.ime.Input {active:true,serial:1,pending:app.ime.Pending {preedit:"あ",cursor:3}}
+        assert !app.can_paste(book,ime)
+        let done = Event {id:8,opcode:5,data:words([1]).into_vec()}
+        assert app.ime.event(c,mut ime,mut book.doc,done,true)?
+        assert book.doc.cursor == 0 && !app.can_paste(book,ime)
+        if !app.can_paste(book,ime) { cancel_paste(mut board) }
         close_fd(first)
+        assert app.ime.event(c,mut ime,mut book.doc,done,true)?
+        assert board.reader < 0 && book.doc.body == "本文" && app.can_paste(book,ime)
+        ime.pending = app.ime.Pending {preedit:"あ",cursor:3}
+        assert app.ime.event(c,mut ime,mut book.doc,done,true)?
+        assert !app.can_paste(book,ime)
+        ime.pending = app.ime.Pending {commit:.Some("亜")}
+        assert app.ime.event(c,mut ime,mut book.doc,done,true)?
+        assert book.doc.body == "亜本文" && app.can_paste(book,ime)
         paste(c, mut board)?
         let _ = next(mut server)?
         let fd = take_fd(mut server)?

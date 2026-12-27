@@ -10,6 +10,7 @@ pub struct Input {
     pub external: bool = false
     pub hidden: bool = false
     pub awaiting_done: bool = false
+    pub cursor_rect: Option<(u32,u32,u32)> = .None
 }
 
 pub struct Pending {
@@ -78,6 +79,12 @@ pub fn refocus(c: app.wire.Connection, id: u32, mut input: Input, editable: bool
 }
 
 pub fn event(c: app.wire.Connection, mut input: Input, mut doc: app.editor.Editor, e: app.wire.Event, editable: bool) -> bool needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno, std.Malformed } {
+    // A job can lock a work without moving keyboard focus. Never queue
+    // part of a batch for delivery after the editor becomes writable again.
+    if e.opcode >= 2 && (!editable || !input.active) {
+        input.pending = Pending {}
+        return false
+    }
     match e.opcode {
         0 => {
             input.entered = true
@@ -117,7 +124,9 @@ priv fn surrounding(doc: app.editor.Editor) -> (u64,u64) {
 }
 
 pub fn update(c: app.wire.Connection, id: u32, mut input: Input, doc: app.editor.Editor, x: u32, y: u32, height: u32) needs { app.wire.IO } fails { app.wire.Protocol, std.os.Errno } {
-    if !input.active || !input.notify { return }
+    if !input.active { return }
+    let rect = (x,y,height)
+    if !input.notify && (input.awaiting_done || input.cursor_rect == .Some(rect)) { return }
     let (lo,hi) = surrounding(doc)
     let bytes = std.bytes.Bytes.new()
     if app.editor.reconverting(doc) {
@@ -137,6 +146,7 @@ pub fn update(c: app.wire.Connection, id: u32, mut input: Input, doc: app.editor
     if input.external { app.wire.request(c,id,4,[1])? }
     app.wire.request(c,id,6,[x,y,2,height])?
     app.wire.request(c,id,7,[])?
+    input.cursor_rect = .Some(rect)
     input.serial = input.serial+1
     input.notify = false
     input.external = false
@@ -253,6 +263,30 @@ test "preedit echo stops after matching done without losing a delayed update" {
     assert !done(mut input,mut doc,2)
     assert !input.notify
     assert doc.body.is_empty()
+}
+
+test "a wrapped preedit updates its rectangle on resize without repeated notifications" {
+    provide {std.sys.Host,std.os.Libc,std.Unsafe,app.wire.Unix} {
+        let (a,b) = std.os.unix_pair()?
+        defer std.os.close(move a)?
+        defer std.os.close(move b)?
+        let c = app.wire.open(a.borrow().raw_fd())?
+        defer app.wire.close(c)
+        let input = Input {active:true,entered:true,notify:true}
+        let doc = app.editor.new("海辺の町と白い灯台。")
+        app.editor.navigate(mut doc,.Finish,false)
+        app.editor.compose(mut doc,"うみ",6)
+        let l = app.layout.Layout {}
+        let expected = 0u32
+        for w in [500.0f64,210.0,500.0] {
+            app.layout.page(mut l,doc,app.ui.rect(0.0,0.0,w,440.0),studio.Settings {})
+            expected += 1
+            for _ in 0..2 { update(c,8,mut input,doc,l.cursor.x.to_u32(),l.cursor.y.to_u32(),25)? }
+            assert input.serial == expected
+            assert (l.cursor.y > l.top) == (w == 210.0)
+        }
+        assert doc.preedit == "うみ"
+    }
 }
 
 test "a new editor rejects the previous input context's delayed deletion and commit" {
