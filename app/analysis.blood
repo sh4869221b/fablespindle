@@ -155,7 +155,7 @@ priv fn source_review(mut f:app.ui.Frame,s:AppState,mut side:f64,d:studio.analys
     if !d.missing.is_empty() {
         caption(mut f,.Right,mut side,"変更後の章にない原文引用")
         for i in d.missing { paragraph(mut f,.Right,mut side,s.project.facts[i].evidence) }
-    } else if prior.evidence.is_empty() {
+    } else if prior.evidence.is_empty() || studio.analysis.unstored_quote(s.project,prior) {
         paragraph(mut f,.Right,mut side,"引用本文が保存されていないため、言及の有無を照合できません。")
     } else { paragraph(mut f,.Right,mut side,"変更前の引用は現在の章にもあります。") }
     caption(mut f,.Right,mut side,"同じ値を示す現行の原文根拠  ${d.remaining.len()} 件")
@@ -164,8 +164,12 @@ priv fn source_review(mut f:app.ui.Frame,s:AppState,mut side:f64,d:studio.analys
         let n = outline_find(s.project,other.chapter_id)
         caption(mut f,.Right,mut side,chapter_heading(n,s.project.chapters[n].title))
         paragraph(mut f,.Right,mut side,"${other.value} · ${other.decision} · ${other.classification} ${other.confidence}%")
-        paragraph(mut f,.Right,mut side,other.evidence)
-        row(mut f,.Right,mut side,36.0,card_item(.Button,"原文の該当箇所へ","","planning-evidence",i))
+        let sources = other.parts.clone()
+        if other.end > other.start { sources.push(i) }
+        for source in sources {
+            paragraph(mut f,.Right,mut side,s.project.facts[source].evidence)
+            row(mut f,.Right,mut side,36.0,card_item(.Button,"原文の該当箇所へ","","planning-evidence",source))
+        }
     }
     let entity = entity_index(s.project,if prior.entity_id.is_empty() { d.candidate_id } else { prior.entity_id })
     if entity < s.project.entities.len() {

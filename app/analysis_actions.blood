@@ -105,14 +105,7 @@ priv fn analysis_mutable(s:AppState) fails {store.Error} {
 
 priv fn evidence_current(p:studio.Project,f:studio.Fact) -> bool {
     let n = outline_find(p,f.chapter_id)
-    if n >= p.chapters.len() { return false }
-    let body = p.chapters[n].body
-    for index in f.parts {
-        if index >= p.facts.len() { return false }
-        let original = p.facts[index]
-        if original.chapter_id != f.chapter_id || original.run_id != f.run_id || !studio.analysis.cited_text_matches(body,original) { return false }
-    }
-    (!f.parts.is_empty() && f.end == 0) || studio.analysis.cited_text_matches(body,f)
+    n < p.chapters.len() && studio.analysis.citations_match(p,p.chapters[n].body,f)
 }
 priv fn register_appearance(mut p:studio.Project,index:u64,chapter_id:str,generated:bool=false) {
     let n = outline_find(p,chapter_id)

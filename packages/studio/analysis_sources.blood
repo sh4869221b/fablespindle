@@ -5,6 +5,25 @@ pub fn cited_text_matches(body:str,f:studio.Fact) -> bool {
         body[f.start..f.end] == f.evidence
 }
 
+pub fn citations_match(p:studio.Project,body:str,f:studio.Fact) -> bool {
+    for index in f.parts {
+        if index >= p.facts.len() { return false }
+        let part = p.facts[index]
+        if part.chapter_id != f.chapter_id || part.run_id != f.run_id || !cited_text_matches(body,part) { return false }
+    }
+    (!f.parts.is_empty() && f.end == 0) || cited_text_matches(body,f)
+}
+
+pub fn unstored_quote(p:studio.Project,f:studio.Fact) -> bool {
+    if f.evidence.is_empty() && f.end > f.start { return true }
+    for i in f.parts {
+        if i >= p.facts.len() { continue }
+        let part = p.facts[i]
+        if part.chapter_id == f.chapter_id && part.run_id == f.run_id && part.evidence.is_empty() { return true }
+    }
+    false
+}
+
 // The quoted text may have moved. A model omitting the fact on its next
 // pass is not enough to show that its source disappeared.
 priv fn missing_quotes(p:studio.Project,index:u64,body:str) -> Vec<u64> {
@@ -32,8 +51,8 @@ pub fn replace_sources(mut p:studio.Project,j:studio.Job,chapter:u64) {
         if j.end > 0 && !(prior.end > prior.start && prior.start >= j.start && prior.end <= j.end) { continue }
         let review = j.end == 0 && prior.detached_from.is_empty() && prior.decision != "却下" &&
             prior.decision != "修正済み" && prior.decision != "区間根拠" &&
-            (!missing_quotes(p,i,c.body).is_empty() || (prior.evidence.is_empty() && !c.analyzed &&
-                (prior.end > prior.start || c.body.trim().is_empty())))
+            (!missing_quotes(p,i,c.body).is_empty() || (!c.analyzed &&
+                (unstored_quote(p,prior) || (prior.evidence.is_empty() && c.body.trim().is_empty()))))
         p.facts[i].superseded = true
         p.facts[i].source_decision = if review { "未確認" } else { "" }
         if review { p.facts[i].review_run = j.id.clone() }
@@ -56,6 +75,6 @@ priv fn review_sources(p:studio.Project,mut d:Difference,names:[str]) {
             } else if normalized(names[i]) != normalized(d.canonical_name) { continue }
         }
         let at = chapter_index(p,other.chapter_id)
-        if at < p.chapters.len() && cited_text_matches(p.chapters[at].body,other) { d.remaining.push(i) }
+        if at < p.chapters.len() && citations_match(p,p.chapters[at].body,other) { d.remaining.push(i) }
     }
 }
