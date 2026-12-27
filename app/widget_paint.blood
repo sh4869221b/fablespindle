@@ -289,8 +289,9 @@ priv fn chrome_workspace(cr: u64, f: app.ui.Frame, p: Palette) needs { Cairo } {
     }
     box(cr,0.0,0.0,f.width,64.0,p.header)
     box(cr,0.0,63.0,f.width,1.0,p.border)
-    box(cr,0.0,f.height-44.0,f.width,44.0,p.header)
-    box(cr,0.0,f.height-44.0,f.width,1.0,p.border)
+    let footer = app.ui.footer_height(f.width)
+    box(cr,0.0,f.height-footer,f.width,footer,p.header)
+    box(cr,0.0,f.height-footer,f.width,1.0,p.border)
 }
 
 priv fn draw_region(cr: u64, f: app.ui.Frame, area: app.ui.Region, book: app.Book, mut l: app.layout.Layout, ctl: app.Controls, p: Palette, mut point: app.layout.Point, scale:f64) needs { Cairo, std.mem.Arena, app.mapgfx.Cairo, app.mapgfx.Gpu, std.Unsafe } fails { std.Malformed } {

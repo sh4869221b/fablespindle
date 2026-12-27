@@ -99,13 +99,16 @@ priv fn bar(mut f: app.ui.Frame, s: AppState) {
 }
 
 priv fn status_bar(mut f: app.ui.Frame, s: AppState) {
-    let y = f.height-37.0
+    let y = f.height-app.ui.footer_height(f.width)+2.0
+    let width = f.width-24.0
     let active = studio.job_index(s.jobs,if has_project(s) && !s.workers.is_empty() { current_work_job(s) } else { s.running.clone() })
     let count = queue_count(s)
-    let text = if s.message.is_empty() { "ローカル保存" } else { s.message.clone() }
-    if !s.error && active < s.jobs.len() {
+    let running = 0u64
+    for job in s.jobs { if job.status == "Running" { running += 1 } }
+    let jobs = "実行中 $running 件  ·  待機 ${count-running} 件"
+    if active < s.jobs.len() {
         let j = s.jobs[active]
-        text = "${j.stage}  ·  ジョブ $count 件"
+        jobs.push("  ·  ${j.stage}")
         if !j.batch_id.is_empty() {
             let total = 0u64
             let complete = 0u64
@@ -114,21 +117,29 @@ priv fn status_bar(mut f: app.ui.Frame, s: AppState) {
                 total += 1
                 if other.status == "Completed" { complete += 1 }
             }
-            text.push("   一括 完了 $complete/$total 作")
+            jobs.push("   一括 完了 $complete/$total 作")
         }
-    } else if !s.error && count > 0 { text.push("  ·  待機 $count 件") }
-    if f.width < 1000.0 {
-        app.ui.put(mut f,.Window,app.ui.rect(12.0,y-5.0,f.width-24.0,19.0),
-            card_item(if s.error { .Warning } else { .Caption },text,"","",0))
-        app.ui.put(mut f,.Window,app.ui.rect(12.0,y+14.0,f.width-24.0,20.0),
-            card_item(.Caption,model_status(s),"","models",0))
-        return
     }
-    let right = std.num.min(850.0,f.width*0.68)
-    app.ui.put(mut f,.Window,app.ui.rect(14.0,y,f.width-right-32.0,30.0),
-        card_item(if s.error { .Warning } else { .Caption },text,"","",0))
-    app.ui.put(mut f,.Window,app.ui.rect(f.width-right,y,right-12.0,30.0),
-        card_item(.Caption,model_status(s),"","models",0))
+    let has_jobs = count > 0 || active < s.jobs.len()
+    let message = if s.message.is_empty() { "ローカル保存" } else { s.message.clone() }
+    let notice_width = if !has_jobs { width } else if s.error { width*0.52 } else { 0.0 }
+    if has_jobs {
+        app.ui.put(mut f,.Window,app.ui.rect(12.0,y,width-notice_width,20.0),card_item(.Caption,jobs,"","",0))
+    }
+    if notice_width > 0.0 {
+        app.ui.put(mut f,.Window,app.ui.rect(12.0+width-notice_width,y,notice_width,20.0),
+            card_item(if s.error { .Warning } else { .Caption },message,"","",0))
+    }
+    let summary = model_summary(s,true)
+    let narrow = f.width < 800.0
+    if s.model.loaded is .Some(info) {
+        if narrow {
+            app.ui.put(mut f,.Window,app.ui.rect(6.0,y+40.0,width+12.0,20.0),
+                card_item(.Caption,model_device(info),"","models",0))
+        } else { summary.push("  ·  ${model_device(info)}") }
+    }
+    app.ui.put(mut f,.Window,app.ui.rect(6.0,y+20.0,width+12.0,20.0),
+        card_item(.Caption,summary,"","models",0))
 }
 
 priv fn overlay(mut f: app.ui.Frame, b: Book) {
@@ -172,7 +183,7 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
             row(mut f,.Overlay,mut y,36.0,card_item(.Menu,label,mode,"selection-analyze",i))
         }
     } else if nav.dialog == "commands" {
-        for cmd in commands(b.work) {
+        for cmd in commands(b) {
             row(mut f,.Overlay,mut y,38.0,card_item(.Menu,cmd.name,"",cmd.id,cmd.index))
         }
     } else if nav.dialog == "plan-review" {
@@ -253,7 +264,12 @@ priv fn arrange(mut b: Book, w: app.wire.Window) {
     }
 }
 
-priv fn commands(s: AppState) -> Vec<Action> {
+priv fn analysis_selection(b:Book) -> bool {
+    b.work.nav.page == .Manuscript && b.work.nav.chapter < b.work.project.chapters.len() && b.doc.cursor != b.doc.anchor
+}
+
+priv fn commands(b:Book) -> Vec<Action> {
+    let s = b.work
     let entries = Vec.new<Action>()
     if s.model.status == .Generating { entries.push(Action { name:"生成を停止    Esc", id:"stop" }) }
     if s.generation.review.is_some() { entries.push(Action { name:"生成候補を確認", id:"review" }) }
@@ -270,8 +286,9 @@ priv fn commands(s: AppState) -> Vec<Action> {
     if has_project(s) {
         entries.push(Action { name:"EPUB を書き出す",id:"epub" })
         if !s.project.chapters.is_empty() {
-            entries.push(Action { name:"本文を解析    Ctrl Shift A",id:"analyze-full" })
-            entries.push(Action { name:"選択範囲を解析",id:"analyze-selection" })
+            let selected = analysis_selection(b)
+            entries.push(Action { name:if selected { "全章の本文を解析" } else { "全章の本文を解析    Ctrl Shift A" },id:"analyze-full" })
+            if selected { entries.push(Action { name:"選択範囲を解析    Ctrl Shift A",id:"analyze-selection" }) }
             entries.push(Action { name:"作品をレビュー",id:"review-novel" })
             entries.push(Action { name:"連続章を生成",id:"series" })
         }

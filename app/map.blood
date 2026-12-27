@@ -403,8 +403,21 @@ pub fn map_action(mut b:Book,cmd:Action) -> bool needs { std.sys.Clock,std.sys.R
     if id == "map-delete" || id == "map-unlink" {
         if id == "map-delete" && b.work.map.selected.is_empty() { return true }
         if id == "map-unlink" && cmd.index >= edges { return true }
+        let map = b.work.project.map
+        if id == "map-delete" {
+            let titles = Vec.new<str>()
+            for node in map.nodes {
+                if b.work.map.selected.contains(node.id) { titles.push("「${node.title}」") }
+            }
+            b.work.confirm_text = "選択した ${titles.len()} ノードと関連リンクを削除しますか？\n${std.text.join(titles,"、")}"
+        } else {
+            let edge = map.edges[cmd.index]
+            let from = studio.map_index(map,edge.from_id)
+            let to = studio.map_index(map,edge.to_id)
+            if from >= nodes || to >= nodes { fail store.Error { message:"リンクの対象が見つかりません" } }
+            b.work.confirm_text = "「${map.nodes[from].title}」から「${map.nodes[to].title}」へのリンク「${edge.relation}」を削除しますか？"
+        }
         dialog(mut b,"confirm",if id == "map-delete" { "ノードの削除" } else { "リンクの削除" },id,cmd.index)
-        b.work.confirm_text = if id == "map-delete" { "選択した ${b.work.map.selected.len()} ノードと関連リンクを削除しますか？" } else { "選択したリンクを削除しますか？" }
         return true
     }
     if id == "map-link" {

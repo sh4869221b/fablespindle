@@ -1,32 +1,72 @@
 namespace app
 
-priv fn accessible(mut conn: app.a11y.Connection, focus: bool, b: Book) needs { app.a11y.Native, std.sys.Stdio } {
+priv fn access_role(widget: app.ui.Item) -> u32 {
+    match widget.role {
+        .Split => app.a11y.ROLE_SPLIT_PANE,
+        .Menu => app.a11y.ROLE_MENU_ITEM,
+        .File | .Card | .Item => app.a11y.ROLE_LIST_ITEM,
+        .Entry => app.a11y.ROLE_ENTRY,
+        .Paper => app.a11y.ROLE_TEXT,
+        .Paragraph => app.a11y.ROLE_PARAGRAPH,
+        .Heading => app.a11y.ROLE_HEADING,
+        .Caption | .Note => if widget.action.is_empty() { app.a11y.ROLE_LABEL } else { app.a11y.ROLE_BUTTON },
+        .Warning => app.a11y.ROLE_ALERT,
+        .Divider => app.a11y.ROLE_SEPARATOR,
+        .MapCanvas | .RelationsCanvas => app.a11y.ROLE_CANVAS,
+        .Button | .Primary | .Brand => app.a11y.ROLE_BUTTON
+    }
+}
+
+priv fn access_nodes(b: Book, focus: bool) -> Vec<app.a11y.Node> {
+    let nodes: Vec<app.a11y.Node> = [app.a11y.root()]
+    let editor = "/org/a11y/atspi/accessible/editor"
+    let interactive = app.a11y.ENABLED | app.a11y.SENSITIVE | app.a11y.FOCUSABLE
     if !b.work.enabled {
-        app.a11y.process(mut conn,focus && b.mode == .Body,b.doc.cursor,b.doc.body)
-        return
+        let state = interactive | app.a11y.VISIBLE | app.a11y.SHOWING | app.a11y.EDITABLE | app.a11y.MULTI_LINE
+        if focus && b.mode == .Body { state |= app.a11y.FOCUSED }
+        nodes.push(app.a11y.Node {path:editor,role:app.a11y.ROLE_TEXT,name:"章エディター",state,
+            caret:app.a11y.caret_offset(b.doc.body,b.doc.cursor)})
+        return nodes
     }
     let f = b.work.frame
-    if app.ui.selectable(f,f.focus) {
-        let widget = f.items[f.focus]
-        let role = match widget.role {
-            .Split => app.a11y.ROLE_SPLIT_PANE,
-            .Menu => app.a11y.ROLE_MENU_ITEM,
-            .File | .Card | .Item => app.a11y.ROLE_LIST_ITEM,
-            .Entry => app.a11y.ROLE_ENTRY,
-            .Paper => app.a11y.ROLE_TEXT,
-            .Paragraph => app.a11y.ROLE_PARAGRAPH,
-            _ => app.a11y.ROLE_BUTTON
+    let target = text_target(b)
+    // The dialog occupies a separate path namespace. Even a saved reference to the
+    // manuscript cannot resolve to a background control while a dialog is open.
+    let modal = !b.work.nav.dialog.is_empty()
+    let group = if modal { "dialog" } else { "item" }
+    for i in 0..f.items.len() {
+        let widget = f.items[i]
+        if (widget.area == .Overlay) != modal { continue }
+        let role = access_role(widget)
+        let path = if widget.role == .Paper { editor.clone() } else { "/org/a11y/atspi/accessible/$group/${nodes.len()-1}" }
+        let state = app.a11y.VISIBLE
+        if app.ui.visible(f,i) { state |= app.a11y.SHOWING }
+        if app.ui.selectable(f,i) {
+            state |= interactive
+            if focus && (f.focus == i || (target && (widget.role == .Paper || (widget.role == .Entry && widget.selected)))) {
+                state |= app.a11y.FOCUSED
+            }
         }
-        if widget.role == .Entry && widget.selected && text_target(b) {
-            app.a11y.control(mut conn,focus,role,widget.name,b.field.cursor,b.field.body)
-        } else if widget.role == .Paper && text_target(b) {
-            app.a11y.process(mut conn,focus,b.doc.cursor,b.doc.body)
-        } else if widget.role == .Paragraph {
-            app.a11y.control(mut conn,focus,role,widget.name,0,widget.name)
-        } else { app.a11y.control(mut conn,focus,role,widget.name,0,widget.value) }
-    } else if manuscript(b) && text_target(b) {
-        app.a11y.process(mut conn,focus,b.doc.cursor,b.doc.body)
-    } else {
-        app.a11y.control(mut conn,focus,app.a11y.ROLE_SPLIT_PANE,page_name(b.work.nav.page),0,"")
+        if widget.selected && widget.role != .Entry { state |= app.a11y.SELECTED }
+        let caret = -1i32
+        let value = widget.value.clone()
+        if widget.role == .Paper {
+            state |= app.a11y.MULTI_LINE
+            if !b.work.locked.contains(b.work.project.id) && !b.work.opening && !b.work.quitting { state |= app.a11y.EDITABLE }
+            caret = app.a11y.caret_offset(b.doc.body,b.doc.cursor)
+        } else if widget.role == .Entry {
+            state |= app.a11y.SINGLE_LINE
+            if widget.selected {
+                if target { state |= app.a11y.EDITABLE }
+                value = b.field.body.clone()
+                caret = app.a11y.caret_offset(b.field.body,b.field.cursor)
+            }
+        }
+        nodes.push(app.a11y.Node {path,role,name:widget.name.clone(),state,value,caret})
     }
+    nodes
+}
+
+priv fn accessible(mut conn: app.a11y.Connection, focus: bool, b: Book) needs { app.a11y.Native, std.sys.Stdio } {
+    if app.a11y.available(conn) { app.a11y.process(mut conn,access_nodes(b,focus),b.doc.body) }
 }

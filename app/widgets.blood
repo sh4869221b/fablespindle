@@ -92,6 +92,8 @@ priv fn focus_matches(item:Item,key:FocusKey) -> bool {
         (if item.stable_action { key.name.is_empty() } else { item.name == key.name })
 }
 
+pub fn footer_height(width:f64) -> f64 { if width < 800.0 { 64.0 } else { 44.0 } }
+
 pub fn begin(mut f: Frame, width: f64, height: f64, display: Display) {
     f.saved_focus = .None
     if f.modal == display.modal && selectable(f,f.focus) {
@@ -116,7 +118,7 @@ pub fn begin(mut f: Frame, width: f64, height: f64, display: Display) {
     let right = if width >= 900.0 { std.num.clamp(f.inspector,230.0,width-left-380.0) }
         else if f.narrow_right { std.num.min(320.0,width) } else { 0.0 }
     let mid = if inspector_only(f) { 0.0 } else { width-left-right }
-    let h = std.num.max(0.0,height-108.0)
+    let h = std.num.max(0.0,height-64.0-footer_height(width))
     f.panes[0].clip = rect(0.0,0.0,width,height)
     f.panes[1].clip = rect(0.0,64.0,left,h)
     f.panes[2].clip = rect(left,64.0,mid,h)

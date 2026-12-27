@@ -65,27 +65,40 @@ priv fn generation_settings(mut f:app.ui.Frame,s:AppState,mut side:f64) {
 priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     let .Some(run) = s.generation.review else { return }
     if run.record.operation == VISION_OPERATION { vision_candidate_view(mut f,s,mut y,run); return }
-    if run.rewrite { revisions_view(mut f,run,mut y); return }
     let candidates = s.generation.proposals
     if run.mapping {
+        let n = studio.map_index(s.project.map,run.entity_id)
+        if run.record.operation == "アイデアから生成" { caption(mut f,.Overlay,mut y,s.project.title) }
+        else if n < s.project.map.nodes.len() { caption(mut f,.Overlay,mut y,"対象  ·  ${s.project.map.nodes[n].title}") }
         for node in run.map_nodes { map_candidate_view(mut f,mut y,node) }
         button(mut f,.Overlay,mut y,"マップに採用","accept",true)
         button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
         return
     }
+    let target = outline_find(s.project,run.record.chapter_id)
+    if run.kind.is_none() || run.kind is .Some(.Summary) | .Some(.State) | .Some(.Outline) {
+        if target < s.project.chapters.len() {
+            heading(mut f,.Overlay,mut y,chapter_heading(target,s.project.chapters[target].title))
+        } else if run.record.operation == "章構成を生成" {
+            caption(mut f,.Overlay,mut y,"${s.project.title}  ·  新しい章")
+        }
+    } else {
+        let entity = entity_index(s.project,run.entity_id)
+        if entity < s.project.entities.len() { caption(mut f,.Overlay,mut y,"対象  ·  ${s.project.entities[entity].name}") }
+        else { caption(mut f,.Overlay,mut y,s.project.title) }
+    }
+    if run.rewrite { revisions_view(mut f,run,mut y); return }
     if s.generation.alternatives.len() == 2 {
         pair(mut f,.Overlay,mut y,("第1案","first_candidate"),("第2案","second_candidate"))
         caption(mut f,.Overlay,mut y,"選択中  ·  第${s.generation.candidate+1}案")
     }
     if run.kind.is_none() {
-        let target = outline_find(s.project,run.record.chapter_id)
         if target >= s.project.chapters.len() {
             paragraph(mut f,.Overlay,mut y,"生成対象の章が見つかりません。原稿には反映できません。")
             button(mut f,.Overlay,mut y,"候補を閉じる","reject",false)
             return
         }
         let chapter = s.project.chapters[target]
-        heading(mut f,.Overlay,mut y,chapter_heading(target,chapter.title))
         caption(mut f,.Overlay,mut y,"${run.record.model}    ·    ${run.record.tokens} tokens")
         if run.whole && chapter.body != run.source {
             paragraph(mut f,.Overlay,mut y,"生成後に本文が変わりました。この案では置き換えられません。現在の原稿から生成し直してください。")
@@ -115,8 +128,7 @@ priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         }
     } else if s.generation.candidate < candidates.len() {
         if run.kind is .Some(.Summary) | .Some(.State) {
-            let n = outline_find(s.project,run.record.chapter_id)
-            if n >= s.project.chapters.len() || s.project.chapters[n].body != run.source {
+            if target >= s.project.chapters.len() || s.project.chapters[target].body != run.source {
                 paragraph(mut f,.Overlay,mut y,"生成後に対象の章が削除されたか、本文が変わりました。現在の原稿から生成し直してください。")
                 button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
                 return
