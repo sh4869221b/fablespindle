@@ -21,7 +21,7 @@ priv fn normalized(name:str) -> str {
     std.text.lower(name.trim()).replace("　","").replace(" ","").replace("\t","")
 }
 
-priv fn alias_key(key:str) -> bool {
+pub fn alias_key(key:str) -> bool {
     let keys:Vec<str> = ["別名","愛称","通称","略称","肩書き","代名詞"]
     keys.contains(key)
 }
@@ -56,25 +56,25 @@ pub fn canonical_name(p:studio.Project,f:studio.Fact,threshold:u32) -> str {
     if candidate.is_empty() { f.name.clone() } else { candidate }
 }
 
+priv fn matches_subject(e:studio.Entity,subject:str) -> bool {
+    if subject.is_empty() { return false }
+    if normalized(e.name) == subject { return true }
+    if e.kind == "Character" {
+        for field in e.fields {
+            if alias_key(field.key) && alias_contains(field.value,subject) { return true }
+        }
+    }
+    false
+}
+
+pub fn matches_name(e:studio.Entity,name:str) -> bool { matches_subject(e,normalized(name)) }
+
 pub fn entities_named(p:studio.Project,kind:str,name:str) -> Vec<u64> {
     let subject = normalized(name)
     let indices = Vec.new<u64>()
-    if subject.is_empty() { return indices }
     for i in 0..p.entities.len() {
         let e = p.entities[i]
-        if e.kind != kind { continue }
-        if normalized(e.name) == subject {
-            indices.push(i)
-            continue
-        }
-        if kind == "Character" {
-            for field in e.fields {
-                if alias_key(field.key) && alias_contains(field.value,subject) {
-                    indices.push(i)
-                    break
-                }
-            }
-        }
+        if e.kind == kind && matches_subject(e,subject) { indices.push(i) }
     }
     indices
 }

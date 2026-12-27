@@ -116,7 +116,18 @@ fn recent_focus(body: str, tail: bool) -> str {
     body[from..].clone()
 }
 
-fn entity_scores(p: studio.Project, chapter: u64, instruction: str, analysis: bool, operation: str) -> Vec<u32> {
+fn linked_chapter(entity:studio.Entity,id:str) -> bool {
+    if id.is_empty() { return false }
+    for field in entity.fields {
+        if field.key is "登場章" | "初登場章" | "関連章" {
+            for value in field.value.split("、") { if value.trim() == id { return true } }
+        }
+    }
+    false
+}
+
+fn entity_scores(p: studio.Project, chapter: u64, instruction: str, analysis: bool, operation: str,
+    subject:str = "") -> Vec<u32> {
     let scores = Vec.filled<u32>(p.entities.len(),0)
     let focus = instruction.clone()
     focus.push(" ")
@@ -143,12 +154,16 @@ fn entity_scores(p: studio.Project, chapter: u64, instruction: str, analysis: bo
         if mentions(focus,entity) { score += 60 }
         if chapter < p.chapters.len() {
             let c = p.chapters[chapter]
+            if linked_chapter(entity,c.id) { score += 90 }
             if field_mentions(c.outline,entity) || (analysis && mentions(c.body,entity)) { score += 45 }
         }
         if mentions(recent,entity) { score += 35 }
         if field_mentions(p.plot,entity) { score += 25 }
         if tag_match(entity,focus) || tag_match(entity,recent) { score += 15 }
         if operation == "人物を生成" && entity.kind == "Character" { score += 6 }
+        // The subject is named in the instruction. Reserve the first place
+        // in a small context for a possible counterpart.
+        if operation == "関係を生成" && entity.kind == "Character" && entity.id != subject { score += 512 }
         scores[i] = score
     }
     // Include only direct relationships to the entities selected by references.
@@ -340,7 +355,7 @@ pub fn build(p: studio.Project, chapter: u64, operation: str, instruction: str, 
 }
 
 pub fn build_range(p: studio.Project, chapter: u64, operation: str, instruction: str, context: u32, max_tokens: u32,
-    draft_run:str,start:u64) -> (str,u64) fails { TooLong } {
+    draft_run:str,start:u64,subject:str = "") -> (str,u64) fails { TooLong } {
     // Gemma 4 turn markers, caller-supplied separators and BOS/EOG are reserved
     // even when their exact token count is smaller.
     let required = max_tokens.to_u64()+instruction.len()+operation.len()+128
@@ -351,7 +366,7 @@ pub fn build_range(p: studio.Project, chapter: u64, operation: str, instruction:
     let analysis = operation == "章要約" || operation == "物語状態の更新"
     let writing = operation.starts_with("推敲・") || operation == "単章生成" || operation == "連続生成" || operation == "続きを執筆" ||
         operation == "選択範囲を書き直す" || operation == "章を書き直す" || operation == "本文の複数案" || operation == "指定章から続ける"
-    let entity_edit = operation == "人物を生成" || operation == "設定を生成" || operation == "世界設定を生成" || operation == "場所を生成" || operation == "組織を生成"
+    let entity_edit = operation == "人物を生成" || operation == "関係を生成" || operation == "設定を生成" || operation == "世界設定を生成" || operation == "場所を生成" || operation == "組織を生成"
     let idea = operation == "アイデアを展開"
     let plot = operation == "プロットを生成"
     let text = ""
@@ -359,7 +374,7 @@ pub fn build_range(p: studio.Project, chapter: u64, operation: str, instruction:
     if chapter == 0 || p.chapters.is_empty() {
         state(mut text,section_end(text,budget,15),p,chapter)
     }
-    let scores = entity_scores(p,chapter,instruction,analysis,operation)
+    let scores = entity_scores(p,chapter,instruction,analysis,operation,subject)
     if analysis && chapter < p.chapters.len() {
         end = excerpt(mut text,section_end(text,budget,45),p.chapters[chapter],false,start)
         if end == start { fail TooLong {message:"要約・状態更新の対象本文と文脈量を確認してください"} }

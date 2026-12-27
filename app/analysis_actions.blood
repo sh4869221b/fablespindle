@@ -114,12 +114,13 @@ priv fn evidence_current(p:studio.Project,f:studio.Fact) -> bool {
     }
     (!f.parts.is_empty() && f.end == 0) || cited_text_matches(body,f)
 }
-priv fn register_appearance(mut p:studio.Project,index:u64,chapter_id:str) {
+priv fn register_appearance(mut p:studio.Project,index:u64,chapter_id:str,generated:bool=false) {
     let n = outline_find(p,chapter_id)
     if n >= p.chapters.len() { return }
     let kind = p.entities[index].kind.clone()
-    if kind == "Character" || kind == "Location" || kind == "Rule" || kind == "Event" {
-        let key = if kind == "Rule" || kind == "Event" { "関連章" } else { "登場章" }
+    let key = appearance_key(kind)
+    if key.is_empty() && generated { key = "登場章" }
+    if !key.is_empty() && key != "初登場章" {
         let ids = chapter_refs(p,studio.get(p.entities[index].fields,key))
         if !ids.contains(chapter_id) { ids.push(chapter_id.clone()) }
         studio.set(mut p.entities[index].fields,key,std.text.join(ids,"、"))
@@ -128,38 +129,6 @@ priv fn register_appearance(mut p:studio.Project,index:u64,chapter_id:str) {
         let old = chapter_refs(p,studio.get(p.entities[index].fields,"初登場章"))
         let previous = if old.is_empty() { p.chapters.len() } else { outline_find(p,old[0]) }
         if n < previous { studio.set(mut p.entities[index].fields,"初登場章",chapter_id) }
-    }
-}
-
-priv fn extraction_target_kind(kind:str,key:str) -> str {
-    match kind {
-        "Location" => match key {
-            "関連人物" => "Character", "関連組織" => "Organization", "関連イベント" => "Event",
-            "関連ルール" => "Rule", _ => ""
-        },
-        "Organization" => match key {
-            "リーダー" | "メンバー" => "Character", "拠点" => "Location",
-            "同盟" | "敵対関係" => "Organization", "関連イベント" => "Event", _ => ""
-        },
-        "Item" => match key {
-            "所有者" => "Character", "現在位置" => "Location", "関連イベント" => "Event", _ => ""
-        },
-        "Character" => match key { "所属" => "Organization", "所持品" => "Item", _ => "" },
-        "Event" => match key { "人物" => "Character", "場所" => "Location", "組織" => "Organization",
-            "関連イベント" => "Event", _ => "" },
-        _ => ""
-    }
-}
-
-priv fn link_extracted_field(mut p:studio.Project,index:u64,f:studio.Fact,now:i64) {
-    let kind = p.entities[index].kind.clone()
-    let target_kind = extraction_target_kind(kind,f.key)
-    if target_kind.is_empty() { return }
-    let role = if kind == "Character" && f.key == "所属" { "所属組織" } else { f.key.clone() }
-    for name in f.value.replace(",","、").split("、") {
-        let targets = studio.analysis.entities_named(p,target_kind,name)
-        if targets.len() != 1 { continue }
-        add_link(mut p.entities,index,targets[0],role,now)
     }
 }
 
@@ -193,7 +162,8 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
             p.facts[index].relation_target_id = p.entities[partners[0]].id.clone()
             register_appearance(mut p,partners[0],f.chapter_id)
         } else {
-            if target >= p.entities.len() {
+            let creating = target >= p.entities.len()
+            if creating {
                 let name = if f.key == "名前" { f.value.clone() } else if create { f.name.clone() }
                     else { studio.analysis.canonical_name(p,f,threshold) }
                 if name.trim().is_empty() { fail store.Error { message:"設定の名前がありません" } }
@@ -201,18 +171,12 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
                 target = p.entities.len()-1
             }
             if f.key == "名前" {
-                p.entities[target].name = f.value.clone()
-            } else if f.key == "初登場章" && current < p.chapters.len() {
-                // register_appearance below chooses the earliest retained chapter.
-            } else if chapter_ref_field(f.key) && current < p.chapters.len() {
-                // The validated source identifies the actual chapter.
-                let ids = chapter_refs(p,studio.get(p.entities[target].fields,f.key))
-                if !ids.contains(f.chapter_id) { ids.push(f.chapter_id.clone()) }
-                studio.set(mut p.entities[target].fields,f.key,std.text.join(ids,"、"))
-            } else {
-                studio.set(mut p.entities[target].fields,f.key,f.value)
-                link_extracted_field(mut p,target,f,now)
+                rename_entity(mut p,target,f.value,now)
+            } else if !chapter_ref_field(f.key) || current >= p.chapters.len() {
+                // register_appearance uses the validated chapter ID for chapter fields.
+                set_entity_field(mut p,target,f.key,f.value,now)
             }
+            if creating && f.key != "名前" { resolve_incoming(mut p,target,now) }
             p.entities[target].updated = now
         }
         register_appearance(mut p,target,f.chapter_id)
