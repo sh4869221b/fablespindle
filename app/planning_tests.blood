@@ -1,5 +1,30 @@
 namespace app
 
+test "relationship prompts and grammar include another character before newer unrelated settings" {
+    provide {std.sys.Host} {
+        let s = AppState {project:studio.Project {id:"story",title:"旅",entities:[
+            studio.Entity {id:"subject-id",name:"遥",kind:"Character",updated:3},
+            studio.Entity {id:"friend-id",name:"文",kind:"Character",updated:1},
+            studio.Entity {id:"location-id",name:"新港",kind:"Location",updated:12}]}}
+        let j = studio.Job {id:"request",project_id:"story",kind:"Proposal",operation:"関係を生成",target:"subject-id"}
+        s.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:8192,quantization:"",structured:true})
+        let (run,options) = prepare_run(s,.Some(.Relationship),j.operation,j)?
+        assert run.record.context.contains("[人物 / ID=friend-id] 文")
+        assert options.grammar.contains("friend-id")
+        assert !options.grammar.contains("location-id") && !options.grammar.contains("subject-id")
+        s.project.entities.retain({ e => e.id != "friend-id" })
+        assert (try prepare_run(s,.Some(.Relationship),j.operation,j)).is_err()
+        studio.set(mut s.project.entities[0].fields,"経歴","元船長")
+        for i in 0..10 {
+            s.project.entities.push(studio.Entity {id:"other-$i",name:"船員$i",kind:"Character",updated:20})
+        }
+        let (crowded,request) = prepare_run(s,.Some(.Relationship),j.operation,j)?
+        assert crowded.record.context.contains("元船長") && crowded.record.context.contains("ID=other-")
+        assert request.grammar.contains("other-") && !request.grammar.contains("subject-id")
+    }
+}
+
 test "planning edits and links survive duplicate and confirmed deletion" {
     provide { std.sys.Clock.Live, std.sys.Random.Live } {
         let b = Book { doc:app.editor.new(""),field:app.editor.new("") }

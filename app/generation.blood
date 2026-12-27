@@ -192,10 +192,10 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     let limit = if section { options.context }
         else { semantic_context_limit(s,options.context,options.max_tokens,instruction) }
     let (context,end) = try { studio.context.build_range(s.project,target,operation,instruction,limit,options.max_tokens,
-        if writing { j.id } else { "" },j.offset)? } catch {
+        if writing { j.id } else { "" },j.offset,id)? } catch {
         studio.context.TooLong { message } => fail store.Error { message }
     }
-    if info.structured && kind is .Some(k) {
+    if kind is .Some(k) && (info.structured || k == .Relationship) {
         let ids = Vec.new<str>()
         for entity in s.project.entities {
             if ids.len() == 8 { break }
@@ -205,9 +205,9 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
         if k == .Relationship && ids.is_empty() { fail store.Error { message:"関係を作る別の人物を登録してください" } }
         for chapter in s.project.chapters {
             if ids.len() == 8 { break }
-            if operation != "関係を生成" && context.contains("ID=${chapter.id}]") { ids.push(chapter.id.clone()) }
+            if k != .Relationship && context.contains("ID=${chapter.id}]") { ids.push(chapter.id.clone()) }
         }
-        options.grammar = studio.ai.grammar(k,multiple,ids)
+        if info.structured { options.grammar = studio.ai.grammar(k,multiple,ids) }
     }
     let params = "試行 ${j.attempts}   backend=${info.backend}  device=${info.device_index}  model=${s.loaded_path}  temperature=${options.temperature}  top_p=${options.top_p}  max_tokens=${options.max_tokens}  context=${options.context}  grammar=${!options.grammar.is_empty()}"
     let chapter_id = if has_chapter && operation != "章構成を生成" { s.project.chapters[index].id.clone() } else { "" }

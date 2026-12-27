@@ -1,0 +1,141 @@
+namespace app
+
+test "entity references bind the same approved owner in either adoption order and retain other links after reassignment" {
+    provide {std.sys.Host} {
+        for item_first in [true,false] {
+            let p = studio.Project {id:"test",title:"鍵",facts:[
+                fact_for_test("Item","鍵","所有者","甲","Explicit"),
+                fact_for_test("Character","甲","職業","船長","Explicit"),
+                fact_for_test("Character","乙","名前","乙","Explicit"),
+                fact_for_test("Item","鍵","所有者","乙","Explicit")
+            ]}
+            let item = if item_first { 0u64 } else { 1u64 }
+            let owner = 1u64-item
+            apply_analysis_fact(mut p,item,75,"",false)?
+            apply_analysis_fact(mut p,owner,75,"",false)?
+            assert p.entities[item].links.len() == 1 && p.entities[item].links[0].target == p.entities[owner].id
+            assert p.entities[item].links[0].kind == "所有者" && studio.get(p.entities[item].fields,"所有者") == "甲"
+            assert p.entities[owner].links[0].kind == "所持品" && studio.get(p.entities[owner].fields,"所持品") == "鍵"
+            add_link(mut p.entities,item,owner,"関連人物",1)
+            apply_analysis_fact(mut p,2,75,"",false)?
+            apply_analysis_fact(mut p,3,75,"",false)?
+            assert p.entities[owner].links.len() == 1 && p.entities[owner].links[0].kind == "関連アイテム"
+            assert studio.get(p.entities[owner].fields,"所持品").is_empty()
+            assert p.entities[item].links.len() == 2 && p.entities[item].links[1].target == p.entities[2].id
+            assert studio.get(p.entities[item].fields,"所有者") == "乙" && p.entities[2].links[0].kind == "所持品"
+            set_entity_field(mut p,owner,"所持品","鍵",3)
+            assert studio.get(p.entities[item].fields,"所有者") == "甲"
+            assert studio.get(p.entities[2].fields,"所持品").is_empty() && p.entities[2].links.is_empty()
+            assert p.entities[item].links.len() == 2 && p.entities[item].links[1].target == p.entities[owner].id
+        }
+    }
+}
+
+test "entity references leave namesakes for explicit selection and follow only the chosen ID through editing and reopening" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-owners")?
+        defer std.test.TempDir.close(move temp)?
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.nav.page = .Bible
+        b.work.project = studio.Project {id:store.new_id()?,title:"鍵",entities:[
+            studio.Entity {id:"sailor",name:"葵"},studio.Entity {id:"captain",name:"葵"}
+        ],facts:[fact_for_test("Item","鍵","所有者","葵","Explicit")]}
+        apply_analysis_fact(mut b.work.project,0,75,"",false)?
+        b.work.nav.entity = 2
+        assert b.work.project.entities[2].links.is_empty()
+        let f = app.ui.Frame {}
+        app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:false})
+        let y = 0.0
+        let side = 0.0
+        planning_view(mut f,b.work,mut y,mut side)
+        assert (for item in f.items { if item.name.contains("要確認") && item.name.contains("所有者") { break true } } else { false })
+        assert (for item in f.items { if item.action == "planning-link" && item.name.contains("captain") { break true } } else { false })
+        assert planning_action(mut b,Action {id:"planning-link",index:1})?
+        assert planning_action(mut b,Action {id:"apply"})?
+        assert planning_action(mut b,Action {id:"planning-entity-name",index:1})?
+        b.field.body = "青葉"
+        assert planning_action(mut b,Action {id:"apply"})?
+        let id = b.work.project.id.clone()
+        store.save(store.open(temp.path())?,b.work.project)?
+        b.work.project = store.load(store.open(temp.path())?,id)?
+        assert b.work.project.entities[0].links.is_empty()
+        assert studio.get(b.work.project.entities[2].fields,"所有者") == "青葉"
+        assert b.work.project.entities[2].links[0].target == "captain"
+        assert planning_action(mut b,Action {id:"planning-entity-field",name:"所有者",index:2})?
+        b.field.body = "葵"
+        assert planning_action(mut b,Action {id:"apply"})?
+        assert b.work.project.entities[2].links[0].target == "sailor" && b.work.project.entities[1].links.is_empty()
+        b.work.nav.entity = 0
+        assert planning_action(mut b,Action {id:"planning-delete"})?
+        assert planning_action(mut b,Action {id:"confirm"})?
+        assert b.work.project.entities[1].links.is_empty() && studio.get(b.work.project.entities[1].fields,"所有者").is_empty()
+    }
+}
+
+test "entity references keep memberships separate from leadership and remove only the unlinked member after reopening" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-affiliations")?
+        defer std.test.TempDir.close(move temp)?
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.nav.page = .Bible
+        b.work.project = studio.Project {id:store.new_id()?,title:"港",entities:[
+            studio.Entity {id:"north",kind:"Organization",name:"北組"},
+            studio.Entity {id:"south",kind:"Organization",name:"南組"},
+            studio.Entity {id:"a",name:"凪"}
+        ]}
+        let candidate = studio.ai.Candidate {fields:[studio.Field {key:"名前",value:"葵"},studio.Field {key:"所属",value:"北組"}],refs:[]}
+        apply_planning(mut b.work,.Character,"人物を生成","",candidate)?
+        add_link(mut b.work.project.entities,0,3,"リーダー",1)
+        add_link(mut b.work.project.entities,1,2,"メンバー",1)
+        assert planning_action(mut b,Action {id:"planning-entity-field",name:"所属",index:3})?
+        b.field.body = "南組"
+        assert planning_action(mut b,Action {id:"apply"})?
+        assert studio.get(b.work.project.entities[0].fields,"メンバー").is_empty()
+        assert studio.get(b.work.project.entities[0].fields,"リーダー") == "葵"
+        assert studio.get(b.work.project.entities[1].fields,"メンバー") == "凪、葵"
+        assert planning_action(mut b,Action {id:"planning-entity-name",index:3})?
+        b.field.body = "凪"
+        assert planning_action(mut b,Action {id:"apply"})?
+        b.work.nav.entity = 1
+        assert planning_action(mut b,Action {id:"planning-unlink",index:1})?
+        let id = b.work.project.id.clone()
+        store.save(store.open(temp.path())?,b.work.project)?
+        let p = store.load(store.open(temp.path())?,id)?
+        assert studio.get(p.entities[1].fields,"メンバー") == "凪" && p.entities[1].links.len() == 1
+        assert p.entities[1].links[0].target == "a"
+        assert studio.get(p.entities[3].fields,"所属").is_empty() && p.entities[3].links.len() == 1
+        assert p.entities[3].links[0].kind == "率いる組織"
+    }
+}
+
+test "entity references use the same chapter fields for generated settings, the inspector and timeline after reopening" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-appearances")?
+        defer std.test.TempDir.close(move temp)?
+        let s = AppState {}
+        s.project = studio.Project {id:store.new_id()?,title:"港の物語",chapters:[
+            studio.Chapter {id:"first",title:"出発"},studio.Chapter {id:"last",title:"帰還"}
+        ]}
+        for name in ["アイテム","世界のルール","イベント","人物","場所"] {
+            let candidate = studio.ai.Candidate {fields:[studio.Field {key:"名前",value:name.clone()}],refs:["last","first"]}
+            apply_planning(mut s,if name == "人物" { .Character } else { .Setting },"${name}を生成","",candidate)?
+        }
+        store.save(store.open(temp.path())?,s.project)?
+        let id = s.project.id.clone()
+        s.project = store.load(store.open(temp.path())?,id)?
+        let entities = s.project.entities
+        assert studio.get(entities[0].fields,"初登場章") == "first"
+        for i in 0..3 { assert studio.get(entities[i].fields,"登場章").is_empty() }
+        for i in 1..5 {
+            let key = if i < 3 { "関連章" } else { "登場章" }
+            let ids = chapter_refs(s.project,studio.get(entities[i].fields,key))
+            assert ids.len() == 2 && ids.contains("first") && ids.contains("last")
+        }
+        assert studio.chronology.text_position(s.project,entities[2]).0 == 0
+        let f = app.ui.Frame {}
+        app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:false})
+        let y = 0.0
+        appearing_chapters(mut f,s,mut y,entities[0])
+        assert (for item in f.items { if item.action == "planning-chapter-open" { break item.index } } else { 99u64 }) == 0
+    }
+}

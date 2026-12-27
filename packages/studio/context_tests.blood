@@ -2,6 +2,30 @@ namespace studio.context
 
 fn sample_field(key: str, value: str) -> studio.Field { studio.Field { key:key.clone(), value:value.clone() } }
 
+test "explicit chapter links prioritize settings in writing and semantic results after reordering" {
+    let p = studio.Project {id:"book",title:"北へ",chapters:[
+        studio.Chapter {id:"ch10",title:"朝"},studio.Chapter {id:"ch1",title:"昼"}],entities:[
+        studio.Entity {id:"person",name:"遥",fields:[sample_field("登場章","ch10、ch1")]},
+        studio.Entity {id:"thing",name:"羅針盤",kind:"Item",fields:[sample_field("初登場章","ch1")]},
+        studio.Entity {id:"rule",name:"入港規則",kind:"Rule",fields:[sample_field("関連章","ch1")]},
+        studio.Entity {id:"east",name:"東部",kind:"Location",updated:12},
+        studio.Entity {id:"south",name:"南部",kind:"Location",updated:20}]}
+    let hits = Vec.new<studio.semantic.Hit>()
+    for id in ["east","person"] {
+        hits.push(studio.semantic.Hit {source:studio.semantic.Chunk {project_id:"book",key:id.clone(),kind:"Entity",
+            target_id:id.clone(),label:"設定",text:"対象",start:0,end:"対象".len()},similarity:if id == "east" { 0.81 } else { 0.8 }})
+    }
+    for index in [1u64,0u64] {
+        let text = build(p,index,"単章生成","出発する",8192,768)?
+        assert text.contains("ID=person]") && text.contains("ID=thing]") && text.contains("ID=rule]")
+        assert semantic_rank(p,index,"出発する",hits)[0].source.target_id == "person"
+        if index == 1 { p.chapters = [p.chapters[1].clone(),p.chapters[0].clone()] }
+    }
+    studio.set(mut p.entities[0].fields,"登場章","ch10")
+    assert !build(p,0,"単章生成","出発する",8192,768)?.contains("ID=person]")
+    assert semantic_rank(p,0,"出発する",hits)[0].source.target_id == "east"
+}
+
 fn long_text(head: str, tail: str) -> str {
     let text = head.clone()
     for _ in 0..900 { text.push("静かな海辺を歩いた。") }

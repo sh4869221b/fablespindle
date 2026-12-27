@@ -1,0 +1,151 @@
+namespace app
+
+priv fn relation_target_kind(kind:str,key:str) -> str {
+    match kind {
+        "Location" => match key {
+            "関連人物" => "Character", "関連組織" => "Organization", "関連イベント" => "Event",
+            "関連ルール" => "Rule", _ => ""
+        },
+        "Organization" => match key {
+            "リーダー" | "メンバー" => "Character", "拠点" => "Location", "所持品" => "Item",
+            "同盟" | "敵対関係" => "Organization", "関連イベント" => "Event", _ => ""
+        },
+        "Item" => match key {
+            "所有者" => "Character", "現在位置" => "Location", "関連イベント" => "Event", _ => ""
+        },
+        "Character" => match key { "所属" => "Organization", "所持品" => "Item", _ => "" },
+        "Event" => match key { "人物" => "Character", "場所" => "Location", "組織" => "Organization",
+            "関連イベント" => "Event", _ => "" },
+        _ => ""
+    }
+}
+
+priv fn relation_role(kind:str,key:str) -> str {
+    if kind == "Character" && key == "所属" { return "所属組織" }
+    if kind == "Event" && (key == "場所" || key == "人物" || key == "組織") { return "関連$key" }
+    key.clone()
+}
+
+priv fn relation_field(kind:str,role:str,target:str) -> str {
+    let key = if kind == "Character" && role == "所属組織" { "所属" }
+        else if kind == "Event" && (role == "関連人物" || role == "関連場所" || role == "関連組織") { role["関連".len()..].clone() }
+        else { role.clone() }
+    if (kind == "Item" && key == "所有者" && target == "Organization") || relation_target_kind(kind,key) == target { return key }
+    ""
+}
+
+priv fn relation_names(value:str) -> Vec<str> {
+    let names = Vec.new<str>()
+    for part in value.replace(",","、").replace("，","、").split("、") {
+        let name = part.trim()
+        if !name.is_empty() && name != "なし" && !names.contains(name) { names.push(name.clone()) }
+    }
+    names
+}
+
+priv fn replace_reference(mut fields:Vec<studio.Field>,key:str,old:str,name:str) {
+    if key.is_empty() { return }
+    let names = relation_names(studio.get(fields,key))
+    if !old.is_empty() { names.retain({ value => value != old }) }
+    if !name.is_empty() && !names.contains(name) { names.push(name.clone()) }
+    studio.set(mut fields,key,std.text.join(names,"、"))
+}
+
+priv fn linked_name(entities:[studio.Entity],index:u64,role:str,name:str,except:str="") -> bool {
+    for link in entities[index].links {
+        if link.kind != role || link.target == except { continue }
+        for target in entities {
+            if target.id == link.target && target.name == name { return true }
+        }
+    }
+    false
+}
+
+priv fn reflect_link(mut entities:Vec<studio.Entity>,source:u64,target:u64,role:str,name:str) {
+    let key = relation_field(entities[source].kind,role,entities[target].kind)
+    if key.is_empty() { return }
+    let old = entities[target].name.clone()
+    // One displayed name can stand for several explicitly linked IDs.
+    if old == name || linked_name(entities,source,role,old,entities[target].id) { old = "" }
+    replace_reference(mut entities[source].fields,key,old,name)
+}
+
+priv fn bind_reference(mut p:studio.Project,source:u64,target:u64,role:str,now:i64) {
+    let from = p.entities[source].kind.clone()
+    let to = p.entities[target].kind.clone()
+    if relation_field(from,role,to) == "所有者" {
+        set_entity_field(mut p,source,"所有者","",now)
+    } else if relation_field(to,reverse_relation(role,from,to),from) == "所有者" {
+        set_entity_field(mut p,target,"所有者","",now)
+    }
+    add_link(mut p.entities,source,target,role,now)
+}
+
+// A confirmed ID takes precedence over names, including later namesakes.
+priv fn resolve_reference(mut p:studio.Project,index:u64,key:str,name:str,now:i64) {
+    let kind = p.entities[index].kind.clone()
+    let role = relation_role(kind,key)
+    if linked_name(p.entities,index,role,name) { return }
+    let targets = studio.analysis.entities_named(p,relation_target_kind(kind,key),name)
+    if kind == "Item" && key == "所有者" {
+        for i in studio.analysis.entities_named(p,"Organization",name) { targets.push(i) }
+    }
+    if targets.len() != 1 || targets[0] == index { return }
+    // Canonicalize a matched alias before both sides start tracking the ID.
+    if p.entities[targets[0]].name != name { replace_reference(mut p.entities[index].fields,key,name,"") }
+    bind_reference(mut p,index,targets[0],role,now)
+}
+
+priv fn resolve_incoming(mut p:studio.Project,target:u64,now:i64) {
+    for i in 0..p.entities.len() {
+        if i == target { continue }
+        for k in 0..p.entities[i].fields.len() {
+            let field = p.entities[i].fields[k]
+            if relation_field(p.entities[i].kind,field.key,p.entities[target].kind).is_empty() { continue }
+            let key = field.key.clone()
+            for name in relation_names(field.value) {
+                if studio.analysis.matches_name(p.entities[target],name) { resolve_reference(mut p,i,key,name,now) }
+            }
+        }
+    }
+}
+
+priv fn set_entity_field(mut p:studio.Project,index:u64,key:str,value:str,now:i64) {
+    let kind = p.entities[index].kind.clone()
+    if relation_target_kind(kind,key).is_empty() {
+        studio.set(mut p.entities[index].fields,key,value)
+        if kind == "Character" && studio.analysis.alias_key(key) { resolve_incoming(mut p,index,now) }
+        return
+    }
+    let names = relation_names(value)
+    let role = relation_role(kind,key)
+    let cursor = p.entities[index].links.len()
+    while cursor > 0 {
+        cursor -= 1
+        let link = p.entities[index].links[cursor]
+        if link.kind != role { continue }
+        let target = entity_index(p,link.target)
+        if target < p.entities.len() && relation_field(kind,role,p.entities[target].kind) == key && !names.contains(p.entities[target].name) {
+            remove_link(mut p.entities,index,cursor,now)
+        }
+    }
+    studio.set(mut p.entities[index].fields,key,value)
+    for name in names { resolve_reference(mut p,index,key,name,now) }
+}
+
+priv fn rename_entity(mut p:studio.Project,index:u64,name:str,now:i64) {
+    let id = p.entities[index].id.clone()
+    if p.entities[index].name != name {
+        for i in 0..p.entities.len() {
+            for j in 0..p.entities[i].links.len() {
+                if p.entities[i].links[j].target != id { continue }
+                let role = p.entities[i].links[j].kind.clone()
+                reflect_link(mut p.entities,i,index,role,name)
+                p.entities[i].updated = now
+            }
+        }
+        p.entities[index].name = name.clone()
+    }
+    p.entities[index].updated = now
+    if !name.is_empty() { resolve_incoming(mut p,index,now) }
+}
