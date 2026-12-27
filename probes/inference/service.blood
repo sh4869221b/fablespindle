@@ -194,8 +194,10 @@ pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64) needs {Nat
         let total: u64 = 0
         if gpu {
             Llama.device_memory(dev, mut free, mut total)
-            try { check_vram(free, file_size)? } catch {
-                ProbeError { message, .. } => fail Error { kind: .Memory, message }
+            if total > 0 && free <= total {
+                try { check_vram(free, file_size)? } catch {
+                    ProbeError { message, .. } => fail Error { kind: .Memory, message }
+                }
             }
         }
         let params = Llama.model_params()
@@ -216,6 +218,9 @@ pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64) needs {Nat
         engine.model = .Some(model)
         if gpu { engine.gpu_device = .Some(dev) }
         let architecture = meta(model,c"general.architecture")?
+        if architecture != "gemma4" || Llama.model_context(model) <= 0 {
+            fail Error {kind:.Unsupported,message:"読み込んだGGUFは文章生成に対応していません。Gemma 4 のモデルを登録し直してください"}
+        }
         let kv = kv_budget(model,architecture)
         if gpu { Llama.device_memory(dev,mut free,mut total) }
         engine.info = .Some(Capabilities {
@@ -301,12 +306,11 @@ pub fn begin_slot(mut engine:Engine,index:u64,prompt:str,options:Options) needs 
     if !options.image_path.is_empty() && (index != 0 || any_active(engine)) {
         fail Error { kind:.Busy,message:"画像入力は別の生成が終了してから実行してください" }
     }
-    // The UI plans groups against a current measurement. Check remaining
-    // device space again before allocating an additional native context.
-    if any_active(engine) && info.backend != "fake" {
+    // The projector or a preceding slot may have used memory since planning.
+    if info.backend == "vulkan" || info.backend == "hip" {
         let live = live_capabilities(engine) ?? info
         if !session_fits(live,options.context,options.vram_policy) {
-            fail Error { kind:.Memory,message:"追加セッションに必要なGPUメモリーが不足しています" }
+            fail Error { kind:.Memory,message:"GPUメモリー不足です。文脈量・並行度またはVRAM方針を確認してください" }
         }
     }
     if engine.sessions.len() <= index {

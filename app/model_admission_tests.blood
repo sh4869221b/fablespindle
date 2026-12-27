@@ -1,0 +1,47 @@
+namespace app
+
+test "selecting a generation model needs matching capabilities and a reload refreshes the model details" {
+    provide {std.sys.Host} {
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let path = "/models/current.gguf"
+        b.work.settings.registered = [studio.Model {name:"旧",path:path.clone(),architecture:"bert",backend:"cpu",context:512}]
+        assert (try models_action(mut b,models,disk,Action {id:"model-default"})).is_err()
+        assert (try advanced_pref_change(mut b.work.settings,Action {id:"prefs-default-model",index:1})).is_err()
+        assert (try advanced_pref_change(mut b.work.settings,Action {id:"prefs-analysis-model",index:1})).is_err()
+        assert b.work.settings.default_model.is_empty() && studio.get(b.work.settings.options,"Analysis Model").is_empty()
+        b.work.settings.registered[0].architecture = "gemma4"
+        b.work.loading_path = path.clone()
+        b.work.model.status = .Ready
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"cpu",device:"CPU",model_name:"新しいモデル",
+            architecture:"gemma4",quantization:"Q4",context:16384,model_bytes:123456})
+        models_update(mut b.work,disk)
+        let fresh = b.work.settings.registered[0]
+        assert fresh.name == "新しいモデル" && fresh.quantization == "Q4" && fresh.context == 16384 && fresh.bytes == 123456
+    }
+}
+
+test "vision and grouped requests use the configured VRAM policy" {
+    provide {std.sys.Host} {
+        let mib = 1048576u64
+        let info = inference.Capabilities {backend:"vulkan",device:"GPU",model_name:"text",architecture:"gemma4",
+            quantization:"Q4",context:8192,vram_total:16384*mib,vram_free:4096*mib,model_bytes:3072*mib,
+            kv_bytes_per_token:71680,max_sessions:4}
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let s = AppState {project:studio.Project {id:"p",title:"港",entities:[studio.Entity {id:"a",name:"澪"}]}}
+        s.model.loaded = .Some(move info)
+        studio.set(mut s.settings.options,"VRAM Policy","Conservative")
+        let j = studio.Job {id:"j",kind:"Vision",operation:VISION_OPERATION,project_id:"p",target:"a",source:"image.png",
+            options:[studio.Field {key:"画像プロジェクター",value:"image.gguf"}]}
+        let (_,opts) = prepare_vision(s,j)?
+        assert opts.vram_policy == "Conservative"
+        let a = app.model.GroupInput {prompt:"一",options:inference.Options {context:8192}}
+        let other = app.model.GroupInput {prompt:"二",options:inference.Options {context:8192,vram_policy:"Conservative"}}
+        assert !app.model.submit_group(models,mut s.model,[a.clone(),other])
+        assert app.model.submit_group(models,mut s.model,[a.clone(),a.clone()])
+    }
+}
