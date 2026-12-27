@@ -187,18 +187,44 @@ priv struct EpubSections {
     excluded:Set<u64> = Set.new<u64>()
 }
 
+// In older guides the TOC may just be a list or a series of linked
+// paragraphs. A link inside a sentence does not make the sentence a TOC.
+priv fn epub_links_only(nodes:[EpubNode],i:u64,mut linked:bool) -> bool {
+    let node = nodes[i]
+    if node.name.is_empty() { return node.value.trim().is_empty() }
+    if node.name == "img" { return false }
+    if node.name == "a" && !epub_attr(node,"href").is_empty() { linked = true; return true }
+    for child in node.children {
+        if !epub_links_only(nodes,child,mut linked) { return false }
+    }
+    true
+}
+
 priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,folder:str,
     mut meta:Vec<studio.Field>,toc_links:bool) fails {Error} {
     let node = nodes[i]
     if node.name.is_empty() { return }
     let kind = sections.roles.get_cloned(i) ?? epub_attr(node,"epub:type")
     let toc = epub_token(kind,"toc") || epub_attr(node,"role") == "doc-toc"
+    let colophon = epub_token(kind,"colophon")
+    // A document-wide OPF guide reference is less specific than a
+    // navigation or colophon element inside the very same document.
+    if node.name == "body" && (toc || colophon) {
+        for n in i+1..nodes.len() {
+            let role = sections.roles.get_cloned(n) ?? epub_attr(nodes[n],"epub:type")
+            if nodes[n].name == "nav" || epub_token(role,"toc") || epub_attr(nodes[n],"role") == "doc-toc" { toc = false }
+            if epub_token(role,"colophon") { colophon = false }
+            if !toc && !colophon { break }
+        }
+    }
+    let group = node.name == "ol" || node.name == "ul" || node.name == "p" || node.name == "a"
+    let linked = false
     if node.name == "nav" || (toc && node.name != "body") ||
-        (toc_links && (node.name == "ol" || node.name == "ul" || (node.name == "a" && !epub_attr(node,"href").is_empty()))) {
+        (toc_links && group && epub_links_only(nodes,i,mut linked) && linked) {
         let _ = sections.excluded.insert(i)
         return
     }
-    if epub_token(kind,"colophon") {
+    if colophon {
         let part = EpubText {chapter_title:"奥付"}
         epub_text_walk(nodes,i,base,Map.new<u64,str>(),mut part,false)?
         let value = epub_trim(part.body)
@@ -224,7 +250,7 @@ priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,
     }
     if node.name == "h1" { sections.h1.push(i) }
     else if node.name == "h2" { sections.h2.push(i) }
-    let links = (toc_links || toc) && !epub_token(kind,"chapter") && !epub_token(kind,"bodymatter")
+    let links = (toc_links || toc) && !group && !epub_token(kind,"chapter") && !epub_token(kind,"bodymatter")
     for child in node.children {
         epub_sections(nodes,child,mut sections,base,folder,mut meta,links)?
     }
