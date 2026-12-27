@@ -174,7 +174,8 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
                 } else if e.id == w.pointer {
                     if pointer(c,w,mut ctl,mut b,mut l,e)? {
                         w.dirty = true
-                        changed = e.opcode != 2 || ctl.drag
+                        if e.opcode == 4 { ctl.ime.notify = true }
+                        else { changed = e.opcode != 2 || ctl.drag }
                     }
                 } else if e.id == w.input {
                     let editable = text_target(b)
@@ -230,7 +231,6 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
         if changed {
             ctl.ime.notify = true
             ctl.ime.external = true
-            ctl.ime.just_deleted = false
             ctl.ime.hidden = false
         }
         if drawing {

@@ -105,6 +105,7 @@ priv fn change_ranges(mut e:Editor,mut edit:Change,forward:bool) {
 pub fn start(e: Editor) -> u64 { std.num.min(e.cursor, e.anchor) }
 pub fn end(e: Editor) -> u64 { std.num.max(e.cursor, e.anchor) }
 pub fn selected(e: Editor) -> str { e.body[start(e)..end(e)].clone() }
+pub fn reconverting(e: Editor) -> bool { e.original_selection.is_some() }
 
 pub fn compose(mut e: Editor, text: str, cursor: u64) {
     if text.is_empty() {
@@ -131,6 +132,12 @@ pub fn reconvert(mut e: Editor, before: u64, after: u64) -> bool {
     if before == 0 && after == 0 { return true }
     let lo = start(e)
     let hi = end(e)
+    // Fcitx5/Mozc reports the selected span relative to the active end.
+    // Counting it again outside the selection would consume adjacent text.
+    if e.original_selection.is_none() && before == e.cursor-lo && after == hi-e.cursor {
+        e.original_selection = .Some((e.cursor,e.anchor))
+        return true
+    }
     if before > lo || after > e.body.len() - hi { return false }
     if !e.body.is_char_boundary(lo - before) || !e.body.is_char_boundary(hi + after) { return false }
     if e.original_selection.is_none() {
@@ -246,22 +253,6 @@ priv fn replace(mut e: Editor, lo: u64, hi: u64, text: str) {
     }
     e.cursor = lo + text.len()
     e.anchor = e.cursor
-}
-
-// Mozc can send the surrounding deletion and preedit in separate done events.
-// Reopen just that deletion as a pending selection until the candidate is chosen.
-pub fn resume_conversion(mut e: Editor) {
-    let .Some(prev) = e.past.try_pop() else { return }
-    if !prev.added.is_empty() || e.cursor != prev.at {
-        e.past.push(move prev)
-        return
-    }
-    splice(mut e.body,prev.at,prev.at,prev.removed)
-    change_ranges(mut e,mut prev,false)
-    e.edits += 1
-    e.original_selection = .Some((prev.cursor,prev.anchor))
-    e.anchor = prev.at
-    e.cursor = prev.at + prev.removed.len()
 }
 
 pub fn commit(mut e: Editor, before: u64, after: u64, text: str) {

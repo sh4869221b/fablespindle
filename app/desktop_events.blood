@@ -63,7 +63,8 @@ test "a narrow inspector never redirects input to the hidden manuscript after a 
 priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ctrl: bool, shift: bool) -> bool {
     if b.work.quitting || b.work.opening { return true }
     let composing = if b.mode == .Body { !b.doc.preedit.is_empty() } else { !b.field.preedit.is_empty() }
-    if composing {
+    let reconverting = if b.mode == .Body { app.editor.reconverting(b.doc) } else { app.editor.reconverting(b.field) }
+    if composing || (key == 65307 && reconverting) {
         if key == 65307 {
             if b.mode == .Body { app.editor.cancel(mut b.doc) } else { app.editor.cancel(mut b.field) }
             b.focus_changed = true
