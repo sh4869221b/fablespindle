@@ -206,7 +206,13 @@ priv fn generation_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bu
             let _ = pref_number(value,1,std.u32.MAX,"目標文字数は正の整数です")?
             let n = b.work.nav.chapter
             studio.set(mut b.work.project.chapters[n].outline,key,value)
-        } else { studio.set(mut b.work.project.meta,key,value) }
+        } else {
+            if i >= 5 && i <= 7 && studio.style.selected(b.work.project) < b.work.project.style_profiles.len() {
+                b.work.project.style_overrides.retain({ k => k != key })
+                if !value.is_empty() { b.work.project.style_overrides.push(key.clone()) }
+            }
+            studio.set(mut b.work.project.meta,key,value)
+        }
         modified(mut b.work)
         dismiss(mut b)
     } else if cmd.id == "default_load" {

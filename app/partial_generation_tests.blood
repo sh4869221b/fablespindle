@@ -1,0 +1,84 @@
+namespace app
+
+test "chapter settings override the active writing profile without editing saved profile values" {
+    provide {std.sys.Host} {
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.project = studio.Project {id:"p",title:"旅",chapters:[studio.Chapter {id:"a",title:"朝"}],
+            style_selected:"s",style_profiles:[studio.style.Profile {id:"s",title:"以前の語り",
+                fields:[studio.Field {key:"人称",value:"三人称"},studio.Field {key:"視点",value:"俯瞰"},
+                    studio.Field {key:"文体",value:"古風"},studio.Field {key:"テンポ",value:"緩やか"}]}],
+            meta:[studio.Field {key:"人称",value:"二人称"}],idea:[studio.Field {key:"視点",value:"別の視点"}]}
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:8192,quantization:""})
+        let j = request_job(b.work,.None,"単章生成")?
+        let (initial,_) = prepare_run(b.work,.None,j.operation,j)?
+        assert initial.record.prompt.contains("三人称") && !initial.record.context.contains("二人称")
+        for (index,value) in [(5u64,"簡潔"),(6u64,"灯台守の視点"),(7u64,"一人称")] {
+            assert generation_action(mut b,mut l,models,disk,Action {id:"generation_option",index,name:generation_keys()[index].clone()})?
+            b.field.body = value.clone()
+            assert generation_action(mut b,mut l,models,disk,Action {id:"apply"})?
+            assert generation_value(b.work,index) == value
+        }
+        b.work.project = std.json.decode<studio.Project>(std.json.encode(b.work.project))?
+        let (edited,_) = prepare_run(b.work,.None,j.operation,j)?
+        for value in ["簡潔","灯台守の視点","一人称","緩やか"] { assert edited.record.prompt.contains(value) }
+        for old in ["三人称","俯瞰","古風","別の視点"] {
+            assert !edited.record.prompt.contains(old) && !edited.record.context.contains(old)
+        }
+        assert studio.get(b.work.project.style_profiles[0].fields,"人称") == "三人称"
+        assert style_action(mut b,disk,Action {id:"style-clear"})?
+        assert generation_value(b.work,7) == "一人称"
+        b.work.style.selected = 0
+        assert style_action(mut b,disk,Action {id:"style-use"})?
+        assert generation_value(b.work,7) == "三人称"
+    }
+}
+
+test "regenerating a single field checks the requested value before review and applies only that value" {
+    provide {std.sys.Host} {
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.project = studio.Project {id:"p",title:"海",plot:[studio.Field {key:"前提",value:"灯台の町"},
+            studio.Field {key:"結末",value:"故郷に残る"}],entities:[studio.Entity {id:"hero",name:"澪",
+            fields:[studio.Field {key:"経歴",value:"山育ち"}]}]}
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:8192,quantization:"",structured:true})
+        b.work.nav.entity = 0
+        for (kind,op,key,extra) in [(studio.ai.Kind.Plot,"部分再生成：結末","結末","前提"),
+            (studio.ai.Kind.Character,"背景を生成","経歴","名前")] {
+            let j = request_job(b.work,.Some(kind),op)?
+            let (run,opts) = prepare_run(b.work,.Some(kind),op,j)?
+            assert opts.grammar.contains(key) && !opts.grammar.contains(extra)
+            b.work.model.output = "{\"${extra}\":\"別の候補です\",\"${key}\":\"なし\",\"参照\":[]}"
+            j.status = "Running"
+            j.retries = 0
+            j.attempts = 1
+            b.work.jobs = [j.clone()]
+            b.work.generation.current = .Some(run.clone())
+            completed_generation(mut b,disk)
+            assert b.work.jobs[0].status == "Failed" && b.work.jobs[0].error.contains(key)
+            assert b.work.generation.review.is_none()
+            if kind == .Plot { assert studio.get(b.work.project.plot,key) == "故郷に残る" }
+            else { assert studio.get(b.work.project.entities[0].fields,key) == "山育ち" }
+            let corrected = if kind == .Plot { r#"{"結末":"沖の島へ向かう","参照":[]}"# }
+                else { r#"{"経歴":"港で船を修理していた","名前":"遥","参照":[]}"# }
+            b.work.jobs[0].status = "Running"
+            b.work.model.output = corrected
+            b.work.generation.current = .Some(run.clone())
+            completed_generation(mut b,disk)
+            assert b.work.generation.proposals.len() == 1 && b.work.generation.proposals[0].fields.len() == 1
+            accept_proposal(mut b,mut l,models,disk,false,false)?
+        }
+        assert studio.get(b.work.project.plot,"結末") == "沖の島へ向かう" && studio.get(b.work.project.plot,"前提") == "灯台の町"
+        assert b.work.project.entities[0].name == "澪" && studio.get(b.work.project.entities[0].fields,"経歴") == "港で船を修理していた"
+    }
+}

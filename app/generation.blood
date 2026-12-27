@@ -85,6 +85,14 @@ priv fn subject(s:AppState,operation:str) -> str {
     } else { "" }
 }
 
+priv fn proposal_field(operation:str) -> str {
+    let prefix = "部分再生成："
+    if operation.starts_with(prefix) { return operation[prefix.len()..].clone() }
+    match operation {
+        "背景を生成" => "経歴", "名前を生成" => "名前", "テーマ候補を生成" => "テーマ", _ => ""
+    }
+}
+
 priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, multiple:bool, id:str) -> str {
     let prompt = "作品『${s.project.title}』を対象に「$operation」を行ってください。"
     if !id.is_empty() {
@@ -106,7 +114,7 @@ priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, m
         prompt.push("対象本文の区間に明記された事実だけを記録し、推測を補わないでください。")
         if kind == .State { prompt.push("区間末の状態を記録し、この区間に記述のない項目は「なし」としてください。") }
     }
-    prompt.push("\n${studio.ai.instruction(kind,multiple)}\n各値は短い一文にし、該当する参照IDがなければ参照は空の配列にしてください。")
+    prompt.push("\n${studio.ai.instruction(kind,multiple,proposal_field(operation))}\n各値は短い一文にし、該当する参照IDがなければ参照は空の配列にしてください。")
     prompt
 }
 
@@ -135,7 +143,7 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     } else if kind is .Some(k) {
         structured_instruction(s,k,operation,multiple,id)
     } else { chapter_instruction(s,j) }
-    if kind.is_none() && j.kind != "Map" { instruction.push(studio.style.instruction(s.project)) }
+    if kind.is_none() && j.kind != "Map" { instruction.push(studio.style.instruction(s.project,j.kind != "Rewrite")) }
     instruction.push(studio.profiles.instructions(s.settings,j))
     let derivative_state = if j.kind == "Derivative" && j.target == "続編" {
         let state = studio.closing_state(s.project)
@@ -195,6 +203,7 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
         if writing { j.id } else { "" },j.offset,id)? } catch {
         studio.context.TooLong { message } => fail store.Error { message }
     }
+    let selected_key = proposal_field(operation)
     if kind is .Some(k) && (info.structured || k == .Relationship) {
         let ids = Vec.new<str>()
         for entity in s.project.entities {
@@ -207,7 +216,7 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
             if ids.len() == 8 { break }
             if k != .Relationship && context.contains("ID=${chapter.id}]") { ids.push(chapter.id.clone()) }
         }
-        if info.structured { options.grammar = studio.ai.grammar(k,multiple,ids) }
+        if info.structured { options.grammar = studio.ai.grammar(k,multiple,ids,selected_key) }
     }
     let params = "試行 ${j.attempts}   backend=${info.backend}  device=${info.device_index}  model=${s.loaded_path}  temperature=${options.temperature}  top_p=${options.top_p}  max_tokens=${options.max_tokens}  context=${options.context}  grammar=${!options.grammar.is_empty()}"
     let chapter_id = if has_chapter && operation != "章構成を生成" { s.project.chapters[index].id.clone() } else { "" }
@@ -224,8 +233,6 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     }
     let chapter = kind.is_none() && (j.kind == "Generate" || j.kind == "Variant") && operation != "続きを執筆"
     if chapter { record.before = s.project.chapters[index].body.clone() }
-    let prefix = "部分再生成："
-    let selected_key = if operation.starts_with(prefix) { operation[prefix.len()..].clone() } else { "" }
     (Run { record,kind,multiple,entity_id:id,selected_key,start:if section { j.offset } else { j.start },
         end:if section { end } else { j.end },source,limit:options.max_tokens,mapping:j.kind == "Map",
         derivative:if j.kind == "Derivative" { j.target.clone() } else { "" },derivative_state,
@@ -249,7 +256,7 @@ priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project,j:
         return []
     }
     if run.kind is .Some(kind) {
-        let out = try { studio.ai.validate(kind,run.multiple,model.output,p,state_change(j,run))? } catch {
+        let out = try { studio.ai.validate(kind,run.multiple,model.output,p,state_change(j,run),run.selected_key)? } catch {
             studio.ai.Invalid { message,.. } => { run.record.status = message; return [] }
         }
         return out
