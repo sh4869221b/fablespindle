@@ -22,14 +22,15 @@ pub fn consolidate_chapter(mut p:studio.Project,run:str,chapter:str) {
         }
         if parts.len() < 2 { continue }
         parts.sort_by(|a:u64,b:u64| -> std.Ordering {
-            let order = p.facts[a].segment_start.cmp(p.facts[b].segment_start)
-            if order == .Equal { p.facts[a].start.cmp(p.facts[b].start) } else { order }
+            let order = p.facts[a].start.cmp(p.facts[b].start)
+            if order == .Equal { p.facts[a].segment_start.cmp(p.facts[b].segment_start) } else { order }
         })
         let earliest = p.facts[parts[0]]
         let last = p.facts[parts[parts.len()-1]]
         if earliest.segment_start == last.segment_start { continue }
         let proposal = last.clone()
         let values = Vec.new<str>()
+        let locations = Set.new<str>()
         let conflict = false
         let previous = parts[0]
         for i in parts {
@@ -42,8 +43,11 @@ pub fn consolidate_chapter(mut p:studio.Project,run:str,chapter:str) {
                 break
             }
             if f.category != "State" {
-                // A later passage can repeat the same event at a new point in the story.
-                values.push(f.value.clone())
+                // Different passes can observe one event. A repetition at a
+                // different location is still a separate part of the story.
+                if f.end <= f.start || locations.insert("${f.start}:${f.end}:${f.value}") {
+                    values.push(f.value.clone())
+                }
                 proposal.confidence = std.num.min(proposal.confidence,f.confidence)
                 if f.classification == "Unknown" { proposal.classification = "Unknown" }
             }

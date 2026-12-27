@@ -158,6 +158,26 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
         if n < s.project.entities.len() { caption(mut f,.Right,mut side,"照合候補  ${s.project.entities[n].name}") }
     }
     caption(mut f,.Right,mut side,"原文根拠")
+    if !fact.parts.is_empty() {
+        caption(mut f,.Right,mut side,if fact.category == "State" { "章末の状態と区間ごとの推移" } else { "章全体の候補と区間ごとの根拠" })
+        for source in fact.parts {
+            if source >= s.project.facts.len() { continue }
+            let part = s.project.facts[source]
+            if part.run_id != fact.run_id { continue }
+            paragraph(mut f,.Right,mut side,"${part.value}  ·  ${part.confidence}%")
+            if !part.evidence.is_empty() { paragraph(mut f,.Right,mut side,part.evidence) }
+            let n = outline_find(s.project,part.chapter_id)
+            if part.detached_from.is_empty() && n < s.project.chapters.len() && part.end > part.start {
+                let c = s.project.chapters[n]
+                if cited_text_matches(c.body,part) || (part.evidence.is_empty() && part.end <= c.body.len() &&
+                    c.body.is_char_boundary(part.start) && c.body.is_char_boundary(part.end)) {
+                    row(mut f,.Right,mut side,36.0,card_item(.Button,"第${n+1}章の原文へ  ${part.start} – ${part.end}","","planning-evidence",source))
+                    continue
+                }
+            }
+            caption(mut f,.Right,mut side,"この区間の原文位置を確認できません")
+        }
+    }
     let chapter = outline_find(s.project,fact.chapter_id)
     if !fact.detached_from.is_empty() {
         paragraph(mut f,.Right,mut side,"要確認  章の変更前の記録です。現在の原文の位置は特定できません。")
@@ -165,19 +185,6 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     } else if chapter < s.project.chapters.len() {
         let c = s.project.chapters[chapter]
         caption(mut f,.Right,mut side,chapter_heading(chapter,c.title))
-        if !fact.parts.is_empty() {
-            caption(mut f,.Right,mut side,if fact.category == "State" { "章末の状態と区間ごとの推移" } else { "章全体の候補と区間ごとの根拠" })
-            for source in fact.parts {
-                if source >= s.project.facts.len() { continue }
-                let part = s.project.facts[source]
-                if part.chapter_id != fact.chapter_id || part.run_id != fact.run_id { continue }
-                paragraph(mut f,.Right,mut side,"${part.value}  ·  ${part.confidence}%")
-                if !part.evidence.is_empty() { paragraph(mut f,.Right,mut side,part.evidence) }
-                if part.end > part.start {
-                    row(mut f,.Right,mut side,36.0,card_item(.Button,"原文へ  ${part.start} – ${part.end}","","planning-evidence",source))
-                }
-            }
-        }
         if fact.end > fact.start {
             caption(mut f,.Right,mut side,"UTF-8 範囲  ${fact.start} – ${fact.end}")
         }

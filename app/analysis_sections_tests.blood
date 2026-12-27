@@ -1,5 +1,41 @@
 namespace app
 
+test "repeated passes share an event and a split chapter keeps each source navigable" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let left = "船が出た。"
+        let right = "島に着いた。"
+        let c = studio.Chapter {id:"first",title:"旅",body:"$left$right"}
+        let p = studio.Project {id:"work",title:"旅",chapters:[c.clone()]}
+        for pass in ["全項目","要約"] {
+            for (start,quote,event) in [(0u64,left.clone(),"出港"),(left.len(),right.clone(),"到着")] {
+                p.facts.push(studio.Fact {chapter_id:c.id.clone(),run_id:"r",category:"Summary",key:"要約",name:"章",
+                    segment_start:start,start,end:start+quote.len(),evidence:quote.clone(),value:event.clone(),model:pass.clone(),created:1})
+            }
+        }
+        studio.analysis.consolidate_chapter(mut p,"r","first")
+        assert p.facts.len() == 5 && p.facts[4].value == "出港\n到着"
+        assert shift_evidence(mut p,c,ChapterChange {target:"second",split:.Some(left.len())})
+        p.chapters[0].body = left.clone()
+        p.chapters.push(studio.Chapter {id:"second",title:"旅の続き",body:right.clone()})
+        assert p.facts[4].detached_from == "first"
+        b.work.project = move p
+        b.work.analysis.selected = 4
+        let frame = app.ui.Frame {}
+        app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+        let side = 20.0
+        analysis_evidence(mut frame,b.work,mut side)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        for i in 0..2 {
+            assert (for item in frame.items { if item.action == "planning-evidence" && item.index == i { break true } } else { false })
+            assert search_action(mut b,mut l,disk,Action {id:"planning-evidence",index:i})?
+            assert b.work.nav.chapter == i && app.editor.selected(b.doc) == b.work.project.chapters[i].body
+        }
+    }
+}
+
 test "split reconstruction proposes a chapter summary, outline and final state with original sources" {
     provide {std.sys.Host} {
         let tmp = std.test.TempDir.with_prefix("spindle-merged-sections")?
