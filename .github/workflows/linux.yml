@@ -35,7 +35,7 @@ jobs:
           blood pkg fetch
           blood check
           git diff --exit-code -- package.lock
-          blood --frozen test
+          blood --frozen test --timeout='app.large production batch queues one hundred novels, pauses after a checkpoint and exports each completed work=120'
           blood --frozen lint
       - name: Build Linux binaries
         run: |
