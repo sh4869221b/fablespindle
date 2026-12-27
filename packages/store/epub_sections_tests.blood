@@ -10,12 +10,14 @@ test "EPUB code showing a Markdown image needs no file when imported and exporte
         add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
         add_epub_text(mut zip,"book.opf",r#"<package><metadata><title>例</title></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>"#)?
         let example = "![例](&lt;assets/epub/example.gif&gt;)"
-        add_epub_text(mut zip,"one.xhtml","<html><body><pre><code>$example</code></pre><p>例は<code>$example</code>です。</p></body></html>")?
+        add_epub_text(mut zip,"one.xhtml","<html><body><pre><code>$example</code><img src=\"real.gif\" alt=\"図\"/></pre><p>例は<code>$example</code>です。</p></body></html>")?
+        add_epub_entry(mut zip,"real.gif",std.text.from_hex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")?)?
         let path = std.path.join(tmp.path(),"code.epub")
         std.sys.Fs.write(path,finish_epub(move zip)?)?
         let p = import_epub(s,path)?
         assert p.chapters[0].body.contains("![例](<assets/epub/example.gif>)")
-        assert std.sys.Fs.exists(publish_epub(s,p.id)?)?
+        let files = read_epub_entries(std.sys.Fs.read(publish_epub(s,p.id)?)?)?
+        assert epub_entry_text(files,"EPUB/chapter1.xhtml")?.contains("<img src=\"material1.gif\" alt=\"図\"/>")
         assert std.sys.Fs.exists(export_package(s,p.id)?)?
     }
 }
@@ -101,7 +103,7 @@ test "EPUB preserves local images in repeated and ordinary headings and SVG fram
         add_epub_text(mut book,"OPS/text/chapter.xhtml","""
             <html xmlns="http://www.w3.org/1999/xhtml" xmlns:svg="http://www.w3.org/2000/svg" xmlns:link="http://www.w3.org/1999/xlink">
             <body><h1>旅<img alt="章の挿絵" src="../img/map.png"/></h1>
-            <h2>出発<img alt="見出しの挿絵" src="../img/map.png"/>の地図</h2>
+            <h2>出発<img alt="見出しの挿絵" src="../img/map.png"/>の<ruby>海<rp>（</rp><rt>うみ</rt><rp>）</rp></ruby>図</h2>
             <p>朝の港。<svg:svg onload="active()"><svg:image link:href="../img/map.png"/><svg:script>active()</svg:script></svg:svg>船に乗った。</p>
             <p><svg:svg><svg:image href="../img/map.png"/><svg:image href="https://example.invalid/remote.png"/><svg:image href="#shape"/></svg:svg></p>
             </body></html>
@@ -114,7 +116,7 @@ test "EPUB preserves local images in repeated and ordinary headings and SVG fram
         assert p.chapters.len() == 1 && p.chapters[0].title == "旅"
         let ref = "<assets/epub/OPS/img/map.png>"
         let body = p.chapters[0].body
-        assert body == "![章の挿絵]($ref)\n\n## 出発![見出しの挿絵]($ref)の地図\n\n朝の港。![]($ref)船に乗った。\n\n![]($ref)"
+        assert body == "![章の挿絵]($ref)\n\n## 出発![見出しの挿絵]($ref)の海（うみ）図\n\n朝の港。![]($ref)船に乗った。\n\n![]($ref)"
         let directory = project_dir(s,p.id)?
         assert std.bytes.eq(std.sys.Fs.read(std.path.join(directory,"assets/epub/OPS/img/map.png"))?,image)
         let entries = read_epub_entries(std.sys.Fs.read(publish_epub(s,p.id)?)?)?
@@ -122,7 +124,7 @@ test "EPUB preserves local images in repeated and ordinary headings and SVG fram
         assert std.bytes.eq(copied,image)
         let chapter = epub_entry_text(entries,"EPUB/chapter1.xhtml")?
         assert chapter.contains("<img src=\"material1.png\" alt=\"章の挿絵\"/>")
-        assert chapter.contains("<h3>出発<img src=\"material1.png\" alt=\"見出しの挿絵\"/>の地図</h3>")
+        assert chapter.contains("<h3>出発<img src=\"material1.png\" alt=\"見出しの挿絵\"/>の海（うみ）図</h3>")
         assert chapter.contains("朝の港。<img src=\"material1.png\" alt=\"\"/>船に乗った。")
         assert chapter.contains("<p><img src=\"material1.png\" alt=\"\"/></p>")
         assert !chapter.contains("example.invalid") && !chapter.contains("active()") && !chapter.contains("<svg")

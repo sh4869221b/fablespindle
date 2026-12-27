@@ -97,16 +97,17 @@ priv fn epub_hidden_node(node:EpubNode) -> bool {
 }
 
 priv fn epub_image_source(node:EpubNode) -> str {
-    if node.name == "img" { return epub_attr(node,"src") }
-    let href = epub_attr(node,"href")
-    if !href.is_empty() { href } else { epub_attr(node,"xlink:href") }
+    let src = if node.name == "img" { epub_attr(node,"src") } else { epub_attr(node,"href") }
+    if src.is_empty() && node.name == "image" { src = epub_attr(node,"xlink:href") }
+    if src.contains("://") || src.starts_with("//") || src.starts_with("data:") ||
+        (node.name == "image" && (src.starts_with("#") || src.contains(":"))) { return "" }
+    src
 }
 
 priv fn epub_image_text(node:EpubNode,base:str,mut out:EpubText) fails {Error} {
     let alt = epub_attr(node,"alt")
     let src = epub_image_source(node)
-    if src.is_empty() || src.contains("://") || src.starts_with("//") || src.starts_with("data:") ||
-        (node.name == "image" && (src.starts_with("#") || src.contains(":"))) {
+    if src.is_empty() {
         epub_chars(mut out,alt,false)
         return
     }
@@ -119,15 +120,32 @@ priv fn epub_image_text(node:EpubNode,base:str,mut out:EpubText) fails {Error} {
     epub_chars(mut out,"$label](<assets/epub/${image.path}>)",true)
 }
 
-priv fn epub_heading_content(nodes:[EpubNode],i:u64,base:str,mut out:EpubText,images_only:bool) fails {Error} {
+priv fn epub_heading_images(nodes:[EpubNode],i:u64,base:str,mut out:EpubText) fails {Error} {
     let node = nodes[i]
     if out.excluded.contains(i) || epub_hidden_node(node) { return }
     if node.name == "img" || node.name == "image" { epub_image_text(node,base,mut out)?; return }
-    if node.name.is_empty() && !images_only { epub_chars(mut out,node.value,false) }
-    for child in node.children { epub_heading_content(nodes,child,base,mut out,images_only)? }
+    for child in node.children { epub_heading_images(nodes,child,base,mut out)? }
 }
 
-priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,mut out:EpubText,verbatim:bool)
+priv fn epub_code_text(mut out:EpubText,value:str,verbatim:bool) {
+    // Quote literal Markdown only. An actual img nested in pre/code is still an image.
+    let start = 0u64
+    for example in inline_images(value) {
+        epub_chars(mut out,value[start..example.start],verbatim)
+        let text = value[example.start..example.end]
+        let marker = "`"
+        let length = 0u64
+        for ch in text.chars() {
+            if ch == 96 { length += 1 } else { length = 0 }
+            if length >= marker.len() { marker.push("`") }
+        }
+        epub_chars(mut out,"$marker$text$marker",verbatim)
+        start = example.end
+    }
+    epub_chars(mut out,value[start..],verbatim)
+}
+
+priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,mut out:EpubText,verbatim:bool,code:bool = false)
     fails {Error} {
     let node = nodes[i]
     if out.excluded.contains(i) || epub_hidden_node(node) { return }
@@ -137,7 +155,11 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
         out.chapter_boundary = true
     }
     if epub_token(epub_attr(node,"epub:type"),"chapter") { out.chapter_boundary = true }
-    if node.name.is_empty() { epub_chars(mut out,node.value,verbatim); return }
+    if node.name.is_empty() {
+        if code || verbatim { epub_code_text(mut out,node.value,verbatim) }
+        else { epub_chars(mut out,node.value,false) }
+        return
+    }
     if epub_heading(node.name) {
         // Some EPUB2 documents put the destination anchor on an <a>
         // nested inside the heading, rather than on the heading itself.
@@ -155,8 +177,10 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
         }
         epub_break(mut out,true)
         let start = out.body.len()
+        let inline = Map.new<u64,str>()
         for child in node.children {
-            epub_heading_content(nodes,child,base,mut out,repeated_title)?
+            if repeated_title { epub_heading_images(nodes,child,base,mut out)? }
+            else { epub_text_walk(nodes,child,base,inline,mut out,verbatim,code)? }
         }
         if !repeated_title && !epub_blank(out.body[start..]) {
             out.body = "${out.body[..start]}## ${out.body[start..]}"
@@ -178,18 +202,8 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
     if block { epub_break(mut out,true) }
     if node.name == "li" { epub_chars(mut out,"- ",false) }
     if node.name == "rt" { epub_chars(mut out,"（",false) }
-    let start = out.body.len()
     for child in node.children {
-        epub_text_walk(nodes,child,base,boundaries,mut out,verbatim || node.name == "pre")?
-    }
-    if (node.name == "pre" || (node.name == "code" && !verbatim)) && out.body.len() > start &&
-        out.body[start..].contains("](<assets/epub/") {
-        let example = out.body[start..].clone()
-        let block_code = node.name == "pre" || example.contains("\n")
-        let mark = if block_code { "~~~" } else { "`" }
-        while example.contains(mark) { mark.push(if block_code { "~" } else { "`" }) }
-        out.body = if block_code { "${out.body[..start]}$mark\n$example\n$mark" }
-            else { "${out.body[..start]}$mark $example $mark" }
+        epub_text_walk(nodes,child,base,boundaries,mut out,verbatim || node.name == "pre",code || node.name == "code")?
     }
     if node.name == "rt" { epub_chars(mut out,"）",false) }
     if block { epub_break(mut out,true) }
@@ -218,7 +232,7 @@ priv fn epub_first_image(document:[EpubNode],at:u64,base:str) -> str fails {Erro
     let node = document[at]
     if node.name == "img" || node.name == "image" {
         let src = epub_image_source(node)
-        if src.is_empty() || src.contains("://") || src.starts_with("//") || src.starts_with("data:") { return "" }
+        if src.is_empty() { return "" }
         let target = epub_ref(base,src)?.path
         let ext = std.text.lower((try std.path.extension(target)).ok() ?? "")
         if ext == "jpg" || ext == "jpeg" || ext == "png" { return target }

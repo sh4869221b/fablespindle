@@ -213,6 +213,10 @@ priv fn epub_writing_walk(nodes:[EpubNode],at:u64,inherited:str,ancestors:[u64],
     inline.specificity = 1000000000
     epub_writing_choice(mut choice,inline)
     let mode = if choice.mode.is_empty() || choice.mode == "inherit" { inherited.clone() } else { choice.mode }
+    if (node.name == "img" || node.name == "image") && (!epub_image_source(node).is_empty() || !epub_attr(node,"alt").is_empty()) {
+        if result.is_empty() { result = mode.clone() }
+        else if result != mode { result = "判別不能" }
+    }
     for child in node.children {
         epub_writing_walk(nodes,child,mode,path,sheet,excluded,mut result)
     }

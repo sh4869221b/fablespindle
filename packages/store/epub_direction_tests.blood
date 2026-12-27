@@ -6,6 +6,7 @@ test "EPUB writing direction follows chapter styles and survives re-export" {
         defer std.test.TempDir.close(move tmp)?
         let s = open(tmp.path())?
         let cases = [
+            ("<body style=\"writing-mode:vertical-rl\"><img src=\"page.gif\"/></body>","縦書き"),
             ("<body><section role=\"doc-toc\">目次</section><section style=\"writing-mode:vertical-rl\">本文</section></body>","縦書き"),
             ("<head><style>body > section p { writing-mode:vertical-rl }</style></head><body><section><section><p>本文</p></section></section></body>","縦書き"),
             ("<head><style>body > section > p { writing-mode:vertical-rl }</style></head><body><section><section><p>本文</p></section></section></body>","横書き"),
@@ -25,6 +26,9 @@ test "EPUB writing direction follows chapter styles and survives re-export" {
             add_epub_text(mut archive,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
             add_epub_text(mut archive,"book.opf",r#"<package><metadata><title>本文</title></metadata><manifest><item id="ch" href="text/first.xhtml" media-type="application/xhtml+xml"/><item id="css" href="style/book.css" media-type="text/css"/><item id="unused" href="unused.css" media-type="text/css"/></manifest><spine><itemref idref="ch"/></spine></package>"#)?
             add_epub_text(mut archive,"text/first.xhtml","<html>${cases[i].0}</html>")?
+            if cases[i].0.contains("page.gif") {
+                add_epub_entry(mut archive,"text/page.gif",std.text.from_hex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")?)?
+            }
             add_epub_text(mut archive,"style/book.css","body > section.main p { -epub-writing-mode:vertical-rl }")?
             add_epub_text(mut archive,"unused.css","body { writing-mode:vertical-rl }")?
             let path = std.path.join(tmp.path(),"source$i.epub")
