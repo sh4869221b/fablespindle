@@ -298,8 +298,16 @@ pub fn move_event(mut p:studio.Project,index:u64,earlier:bool,now:i64) -> bool {
     let issues = Vec.new<Issue>()
     order_references(p,mut ordered,mut issues,false)
     if ordered != proposed { return false }
-    let renumber = ranks[position] == std.u64.MAX || ranks[other] == std.u64.MAX || ranks[position] == ranks[other]
-    for i in 1..ranks.len() { if ranks[i-1] > ranks[i] { renumber = true; break } }
+    let renumber = ranks[position] == std.u64.MAX || ranks[other] == std.u64.MAX
+    for i in 1..ranks.len() {
+        // Equal ranks within a parallel group already share a slot. A tie
+        // with another slot would let the date override the requested swap.
+        if ranks[i-1] > ranks[i] || (ranks[i-1] == ranks[i] &&
+            (ranks[i] == ranks[position] || ranks[i] == ranks[other])) {
+            renumber = true
+            break
+        }
+    }
     for i in 0..slots.len() {
         let destination = if i == position { other } else if i == other { position } else { i }
         let rank = if renumber { destination+1 } else { ranks[destination] }

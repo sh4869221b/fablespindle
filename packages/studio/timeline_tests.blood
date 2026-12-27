@@ -1,5 +1,16 @@
 namespace studio.chronology
 
+test "timeline moves one slot even when a third event shares its destination rank" {
+    let p = studio.Project {id:"p",title:"港",entities:[
+        timeline_example("a","出発","","1","第3日","通常"),
+        timeline_example("b","到着","","2","第1日","通常"),
+        timeline_example("c","寄港","","2","第2日","通常")
+    ]}
+    assert move_event(mut p,0,false,12)
+    assert events(p,"Story","","") == [1u64,0u64,2u64]
+    assert event_date(p.entities[0]) == "第3日" && event_date(p.entities[2]) == "第2日"
+}
+
 test "timeline refuses an impossible move without saving conflicting ranks" {
     for predecessor in [true,false] {
         let p = studio.Project {id:"p",title:"港",entities:[
