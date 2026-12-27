@@ -122,6 +122,14 @@ fn repeats(value: str) -> bool {
     false
 }
 
+pub fn repeated_manuscript(value:str) -> bool {
+    let compact = ""
+    for c in value.chars() {
+        if !std.text.is_whitespace(c) { compact.push(std.text.from_scalar(c)) }
+    }
+    repeats(compact)
+}
+
 fn known(project: studio.Project, id: str) -> bool {
     for entity in project.entities { if entity.id == id { return true } }
     for chapter in project.chapters { if chapter.id == id { return true } }

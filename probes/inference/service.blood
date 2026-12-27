@@ -3,7 +3,7 @@ namespace inference
 pub bundle Native = { Llama, std.Unsafe, std.mem.Arena }
 
 @derive(Copy, Eq, Show)
-pub enum ErrorKind { Model, Memory, Context, Busy, Settings, Generation, Timeout, Unsupported, Corrupt }
+pub enum ErrorKind { Model, Memory, Context, OutputLimit, Busy, Settings, Generation, Timeout, Unsupported, Corrupt }
 @derive(Show)
 pub struct Error { pub message: str, pub kind: ErrorKind = .Generation }
 pub struct Options {
@@ -452,6 +452,6 @@ pub fn generate(mut engine: Engine, prompt: str, options: Options) -> str needs 
 pub fn generate_structured(mut engine: Engine, prompt: str, options: Options) -> str needs { Native } fails { Error } {
     if options.grammar.is_empty() { fail Error { kind: .Settings, message: "構造化出力には文法が必要です" } }
     let text = generate(mut engine,prompt,options)?
-    if stats(engine).limited { fail Error { kind: .Context, message: "構造化出力が上限内で完結しませんでした" } }
+    if stats(engine).limited { fail Error { kind: .OutputLimit, message: "構造化出力が上限内で完結しませんでした" } }
     text
 }

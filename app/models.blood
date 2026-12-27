@@ -33,7 +33,7 @@ priv fn group_status(group:[app.model.GroupResult]) -> str {
 priv fn model_status(s: AppState) -> str {
     let m = s.model
     let status = match m.status {
-        .Empty => "モデル未読込",
+        .Empty => if m.embedding_path.is_empty() { "モデル未読込" } else { "文章生成モデル未読込  ·  埋め込みモデル読込済み（CPU）" },
         .Inspecting => "GGUF 検査中",
         .Loading => "読込中",
         .Ready => if !m.group.is_empty() { group_status(m.group) } else if m.stats.cancelled { "停止済み" } else if m.stats.limited { "出力上限" } else if m.stats.generated_tokens > 0 { "生成完了" } else { "準備完了" },

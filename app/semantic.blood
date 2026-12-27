@@ -8,6 +8,10 @@ priv fn semantic_model_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     heading(mut f,.Center,mut y,"意味検索")
     let path=semantic_model(s)
     entry(mut f,.Center,mut y,"埋め込み用 GGUF",path,"semantic-model",0)
+    if !s.model.embedding_path.is_empty() {
+        paragraph(mut f,.Center,mut y,"埋め込みモデル読込済み  ·  CPU\n${s.model.embedding_path}")
+        if !app.model.busy(s.model) { button(mut f,.Center,mut y,"埋め込みモデルを解放","semantic-unload",false) }
+    }
     caption(mut f,.Center,mut y,"対応モデル　multilingual E5 / BERT（mean pooling、CPU）")
     button(mut f,.Center,mut y,if semantic_enabled(s) {"生成時の意味検索：ON（切替）"} else {"生成時の意味検索：OFF（切替）"},
         "semantic-toggle",false)
@@ -92,6 +96,13 @@ priv fn semantic_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
 
 priv fn semantic_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus,cmd:Action) -> bool
     needs {std.sys.Fs} fails {store.Error} {
+    if cmd.id=="semantic-unload" {
+        if b.work.model.embedding_path.is_empty() { return true }
+        if !app.model.submit(models,mut b.work.model,.UnloadEmbedding) {
+            fail store.Error {message:"検索や生成の終了後に解放してください"}
+        }
+        return true
+    }
     if cmd.id=="semantic-model" {
         input(mut b,"埋め込み用GGUFのパス","semantic-model-path",0,semantic_model(b.work))
         return true

@@ -5,6 +5,7 @@ pub enum Request {
     Inspect(str),
     ConfigureVision(str),
     Unload,
+    UnloadEmbedding,
     Generate { prompt: str, options: inference.Options },
     GenerateSemantic(GroupInput),
     Semantic(SemanticInput),
@@ -38,6 +39,7 @@ pub enum Update {
     Inspected(Inspection),
     Loaded(inference.Capabilities),
     Unloaded,
+    Embedding(str),
     Token { text: str, stats: inference.Stats },
     Memory(inference.Capabilities),
     Finished(inference.Stats),
@@ -84,6 +86,7 @@ pub enum Status { Empty, Inspecting, Loading, Ready, Generating, Searching, Stop
 pub struct Manager {
     pub status: Status = .Empty
     pub loaded: Option<inference.Capabilities> = .None
+    pub embedding_path:str = ""
     pub inspected: Option<Inspection> = .None
     pub browse_paths: Vec<str> = []
     pub stats: inference.Stats = inference.Stats {}
@@ -108,7 +111,7 @@ pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
     let status = match request {
         .Load { .. } | .ConfigureVision(_) => Status.Loading,
         .Inspect(_) => Status.Inspecting,
-        .Unload => Status.Unloading,
+        .Unload | .UnloadEmbedding => Status.Unloading,
         .Generate { .. } | .GenerateGroup(_) | .GenerateSemantic(_) => Status.Generating,
         .Semantic(_) => Status.Searching
     }
@@ -204,6 +207,10 @@ pub fn poll(b: Bus, mut m: Manager) -> bool {
             .Unloaded => {
                 m.loaded = .None
                 m.status = .Empty
+            },
+            .Embedding(path) => {
+                m.embedding_path = move path
+                if m.status == .Unloading { m.status = if m.loaded.is_some() { .Ready } else { .Empty } }
             },
             .Token { text, stats } => {
                 m.output.push(text)
@@ -375,6 +382,10 @@ priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Updat
         .Unload => {
             inference.unload_model(mut engine)
             .Unloaded
+        },
+        .UnloadEmbedding => {
+            inference.unload_embedding(mut engine)?
+            .Embedding(inference.embedding_path(engine))
         },
         .GenerateGroup(inputs) => execute_group(b,mut engine,inputs),
         .Generate { prompt, options } => execute_one(b,mut engine,GroupInput {prompt:prompt.clone(),options:options.clone()})?,
