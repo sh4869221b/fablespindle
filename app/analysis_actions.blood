@@ -167,7 +167,7 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
     needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
     if index >= p.facts.len() { fail store.Error { message:"解析候補が見つかりません" } }
     let f = p.facts[index].clone()
-    if f.superseded && (f.category == "Summary" || f.category == "State") {
+    if f.superseded && (f.category == "Summary" || f.category == "State" || f.category == "Foreshadowing") {
         fail store.Error { message:"以前の原稿の候補です。現在の本文から作り直してください" }
     }
     if f.decision == "修正済み" { fail store.Error { message:"修正後の候補を選択してください" } }
@@ -232,7 +232,7 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,threshold:u32,existin
         if current >= p.chapters.len() { fail store.Error { message:"解析した章が見つかりません" } }
         match studio.analysis.target_category(f) {
             "Outline" => {
-                if f.key == "タイトル" { p.chapters[current].title = f.value.clone() }
+                if f.key == "タイトル" { studio.rename_chapter(mut p.chapters[current],f.value) }
                 else { studio.set(mut p.chapters[current].outline,f.key,f.value) }
             },
             "State" => {

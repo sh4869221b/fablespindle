@@ -173,8 +173,7 @@ priv fn chapter_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
             b.work.project.chapters.push(move chapter)
             editor_for(mut b,mut l,count)
         } else if n < count {
-            b.work.project.chapters[n].title = title.clone()
-            studio.set(mut b.work.project.chapters[n].outline,"タイトル",title)
+            studio.rename_chapter(mut b.work.project.chapters[n],title)
             b.work.project.chapters[n].updated = now
         }
         dismiss(mut b)

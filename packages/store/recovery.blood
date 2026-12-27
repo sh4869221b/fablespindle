@@ -21,6 +21,7 @@ pub fn recovery(s: ProjectStore, id: str) -> Option<studio.Project> needs { std.
                 .Some(data) => {
                     let p = std.json.decode<studio.Project>(data)?
                     if p.id != id { fail Error { message: "下書きの作品IDが一致しません。" } }
+                    for c in mut p.chapters { studio.normalize_chapter_title(mut c) }
                     .Some(p)
                 },
                 .None => .None

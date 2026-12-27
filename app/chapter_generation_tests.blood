@@ -153,7 +153,7 @@ test "manual chapter summaries and states reject edits during review and retain 
     }
 }
 
-test "splitting and merging invalidate only the affected chapter's summary and state inputs" {
+test "splitting invalidates chapter-wide inputs while merging retains reviewed summary and state" {
     provide {std.sys.Host} {
         for split in [true,false] {
             let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
@@ -177,7 +177,12 @@ test "splitting and merging invalidate only the affected chapter's summary and s
             assert b.work.project.facts[0].superseded
             assert studio.get(b.work.project.chapters[1].summary,"要約") == "変更前の確定値"
             let next = studio.context.build(b.work.project,2,"連続生成","次章",8192,768,"j")?
-            assert next.contains("前の章の確定値") && !next.contains("変更前")
+            assert next.contains("前の章の確定値")
+            if split { assert !next.contains("変更前") }
+            else {
+                assert next.contains("変更前の確定値") && next.contains("変更前の港")
+                assert !next.contains("変更前の下書き")
+            }
         }
     }
 }
