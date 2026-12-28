@@ -318,7 +318,10 @@ priv fn commands(b:Book) -> Vec<Action> {
         if !s.project.chapters.is_empty() {
             let selected = analysis_selection(b)
             entries.push(Action { name:if selected { "全章の本文を解析" } else { "全章の本文を解析    Ctrl Shift A" },id:"analyze-full" })
-            if selected { entries.push(Action { name:"選択範囲を解析    Ctrl Shift A",id:"analyze-selection" }) }
+            if selected {
+                entries.push(Action { name:"選択範囲の抽出・登録メニュー    Shift F10",id:"selection-menu" })
+                entries.push(Action { name:"選択範囲を解析    Ctrl Shift A",id:"analyze-selection" })
+            }
             entries.push(Action { name:"作品をレビュー",id:"review-novel" })
             entries.push(Action { name:"連続章を生成",id:"series" })
         }

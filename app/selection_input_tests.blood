@@ -1,0 +1,84 @@
+namespace app
+
+test "paste errors reach the workspace and form without losing the Japanese selection or the next paste" {
+    for form in [false,true] {
+        let b = Book {doc:app.editor.new("海と山"),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.enabled = true
+        b.work.project = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"c",title:"朝",body:"海と山"}]}
+        go(mut b,.Manuscript)
+        app.editor.select_all(mut b.doc)
+        if form { input(mut b,"メモ","note",0,"朝と夜") }
+        arrange(mut b,map_window(1280))
+        for i in 0..2 {
+            let value:Option<str> = if i == 0 { .Some("海\0岸") } else { .None }
+            assert !receive_paste(mut b,mut l,.{},value)
+            arrange(mut b,map_window(1280))
+            let reason = if i == 0 { "NUL" } else { "UTF-8" }
+            assert b.work.error && b.work.message.contains(reason)
+            let found = false
+            for item in b.work.frame.items {
+                if item.area == (if form { app.ui.Region.Overlay } else { app.ui.Region.Window }) &&
+                    (item.name.contains(reason) || item.value.contains(reason)) { found = true }
+            }
+            assert found
+            assert app.editor.selected(b.doc) == "海と山" && b.doc.edits == 0
+            if form { assert app.editor.selected(b.field) == "朝と夜" && b.field.edits == 0 }
+        }
+        assert receive_paste(mut b,mut l,.{},.Some("朝の海"))
+        assert !b.work.error
+        if form { assert b.field.body == "朝の海" && b.doc.body == "海と山" }
+        else { assert b.doc.body == "朝の海" }
+    }
+}
+
+test "keyboard selection menu reaches every extraction mode and never triggers during conversion or with no selection" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new("澪は島へ。"),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        b.work.enabled = true
+        b.work.root = "test"
+        b.work.project = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"c",title:"朝",body:"澪は島へ。"}]}
+        go(mut b,.Manuscript)
+        assert desktop_key(mut b,mut l,65479,0,false,true)
+        assert b.work.nav.dialog.is_empty() && b.work.action.id.is_empty()
+        assert desktop_key(mut b,mut l,65363,0,false,true)
+        assert app.editor.selected(b.doc) == "澪"
+        app.editor.compose(mut b.doc,"みお",3)
+        assert desktop_key(mut b,mut l,65383,0,false,false)
+        assert desktop_key(mut b,mut l,65479,0,false,true)
+        assert b.work.nav.dialog.is_empty() && b.work.action.id.is_empty() && b.doc.preedit == "みお"
+        assert desktop_key(mut b,mut l,65307,0,false,false)
+        let modes = selection_modes()
+        assert modes.len() == 8
+        for i in 0..modes.len() {
+            let menu = i%2 == 0
+            assert desktop_key(mut b,mut l,if menu { 65383 } else { 65479 },0,false,!menu)
+            assert b.work.nav.dialog == "selection"
+            arrange(mut b,map_window(680))
+            for _ in 0..b.work.frame.items.len() {
+                let f = b.work.frame
+                if f.focus < f.items.len() && f.items[f.focus].action == "selection-analyze" && f.items[f.focus].index == i {
+                    assert f.items[f.focus].value == modes[i] && app.ui.visible(f,f.focus)
+                    break
+                }
+                assert desktop_key(mut b,mut l,65364,0,false,false)
+            }
+            assert desktop_key(mut b,mut l,65293,0,false,false)
+            let action = std.mem.replace(mut b.work.action,Action {})
+            assert action.id == "selection-analyze" && action.index == i
+            let job = analysis_job(b,modes[action.index],2)?
+            assert job.source == "澪" && job.start == 0 && job.end == 3 && job.chapter_id == "c"
+            assert desktop_key(mut b,mut l,65307,0,false,false)
+            assert b.work.nav.dialog.is_empty() && b.doc.body == "澪は島へ。" && app.editor.selected(b.doc) == "澪"
+        }
+        assert (for cmd in commands(b) { if cmd.id == "selection-menu" { break true } } else { false })
+        dialog(mut b,"commands","コマンド","",0)
+        action(mut b,mut l,models,disk,Action {id:"selection-menu"})?
+        assert b.work.nav.dialog == "selection" && app.editor.selected(b.doc) == "澪" && b.work.jobs.is_empty()
+    }
+}
