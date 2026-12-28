@@ -48,8 +48,22 @@ priv fn text_boundaries(p:studio.Project,markdown:bool) -> bool {
     false
 }
 
-// Both ordinary and numbered Markdown files live in the project's exports
-// directory. Replace only matching destinations, retaining original line ends.
+// Ordinary and numbered Markdown files live in the project's exports
+// directory. Replace only the destinations, retaining original line ends.
+priv fn markdown_destinations(directory:str,body:str,first:u64,limit:u64,mut output:str,mut cursor:u64)
+    needs {std.sys.Fs} fails {Error} {
+    if first >= limit { return }
+    for image in inline_images(body[first..limit],true) {
+        let _ = publication_material_path(directory,image.path)?
+        let finish = first+image.end-2
+        output.push(body[cursor..finish-image.path.len()])
+        output.push("../")
+        output.push(image.path.replace("%","%25").replace("#","%23").replace("?","%3F")
+            .replace(" ","%20").replace("&","%26").replace("<","%3C").replace(">","%3E"))
+        cursor = finish
+    }
+}
+
 priv fn markdown_image_links(directory:str,body:str) -> str needs {std.sys.Fs} fails {Error} {
     let output = ""
     let fence = ""
@@ -58,34 +72,30 @@ priv fn markdown_image_links(directory:str,body:str) -> str needs {std.sys.Fs} f
     let first = 0u64
     let start = 0u64
     let cursor = 0u64
-    while start <= body.len() {
+    while start < body.len() {
         let end = start
         while end < body.len() && body.byte(end) != 10 && body.byte(end) != 13 { end += 1 }
         let line = body[start..end]
         let label = line.trim()
-        let top = markdown_indent(line) < 4
+        let indent = markdown_indent(line)
+        let top = indent < 4
         let raw = fence.is_empty() && markdown_html_block(label,mut html,top,paragraph)
         let next = if raw { "" } else { markdown_fence(line,fence) }
-        paragraph = !raw && top && fence.is_empty() && next.is_empty() && !label.is_empty()
-        // Comments and backtick spans can cross a soft line break. Scan
-        // consecutive prose lines together but never across a block boundary.
-        if !paragraph || end == body.len() {
-            let limit = if paragraph { end } else { start }
-            for image in inline_images(body[first..limit],true) {
-                let _ = publication_material_path(directory,image.path)?
-                let finish = first+image.end-2
-                output.push(body[cursor..finish-image.path.len()])
-                output.push("../")
-                output.push(image.path.replace("%","%25").replace("#","%23").replace("?","%3F")
-                    .replace(" ","%20").replace("&","%26").replace("<","%3C").replace(">","%3E"))
-                cursor = finish
-            }
+        // An indented block cannot interrupt a paragraph. Comments and
+        // backtick spans can extend across its indented continuation lines.
+        let text = !raw && (top || paragraph) && fence.is_empty() && next.is_empty() && !label.is_empty()
+        let heading = text && top && label.starts_with("#") && markdown_heading(line[indent..]).0 != 0
+        paragraph = text && !heading && !(top && (markdown_rule(label) || markdown_underline(line) != 0))
+        if !paragraph {
+            markdown_destinations(directory,body,first,start,mut output,mut cursor)?
+            if heading { markdown_destinations(directory,body,start,end,mut output,mut cursor)? }
         }
         fence = next
         start = end+1
         if start < body.len() && body.byte(end) == 13 && body.byte(start) == 10 { start += 1 }
         if !paragraph { first = start }
     }
+    if paragraph { markdown_destinations(directory,body,first,body.len(),mut output,mut cursor)? }
     output.push(body[cursor..])
     output
 }

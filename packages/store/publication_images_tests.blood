@@ -64,14 +64,16 @@ test "Markdown resolves both EPUB images from ordinary and batch destinations wi
         std.sys.Fs.write(source,finish_epub(move zip)?)?
         let p = import_epub(s,source)?
         let example = "![例](<assets/epub/OPS/missing.gif>)"
-        let code = "\r\n~~~~\r\n$example\r\n~~~~\r\n`$example`\n    $example\n\\$example"
+        let code = "\r\n~~~~\r\n$example\r\n~~~~\r\n`$example`\n\n    $example\n\\$example"
         code.push("\n\n<pre class=\"example\">\n\n$example\n</pre>\n<!--\n$example\n-->")
         code.push("\n\n説明 <!-- $example --> 注釈 <!-- $example -->")
         code.push("\n説明 <!-- 補足\r\n$example\r\n--> 続き")
         code.push("\n\n範囲 `例示\n$example` の終わり")
+        code.push("\n\n例 `開始\n    続き\n$example`\n\n補足 <!-- 開始\n\t中段\n$example -->")
         p.chapters[0].body.push(code)
         let live = "![朝](<assets/epub/OPS/朝.gif>)"
         p.chapters[0].body.push("\n\n例 $live <!-- $live --> $live\n`<!--` $live\n\\<!-- $live -->")
+        p.chapters[0].body.push("\n\n本文\n    $live\n## $live\n    $example\n\n$live")
         save(s,p)?
         let md = publish_text(s,p.id,true)?
         let job = studio.Job {id:new_id()?,project_id:p.id.clone(),operation:"Batch",ordinal:1,
@@ -85,6 +87,7 @@ test "Markdown resolves both EPUB images from ordinary and batch destinations wi
             assert text.contains(code)
             let link = "![朝](<../assets/epub/OPS/朝.gif>)"
             assert text.contains("例 $link <!-- $live --> $link\n`<!--` $link\n\\<!-- $link -->")
+            assert text.contains("本文\n    $link\n## $link\n    $example\n\n$link")
             let exports = std.path.parent_view(path) ?? fail Error {message:"出力先がありません"}
             for link in ["../assets/epub/OPS/朝.gif","../assets/epub/OPS/夜%20%23%25.gif"] {
                 assert text.contains("](<$link>)")
