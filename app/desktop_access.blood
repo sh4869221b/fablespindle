@@ -55,7 +55,7 @@ priv fn access_nodes(b: Book, focus: bool) -> Vec<app.a11y.Node> {
             if !b.work.locked.contains(b.work.project.id) && !b.work.opening && !b.work.quitting { state |= app.a11y.EDITABLE }
             caret = app.a11y.caret_offset(b.doc.body,b.doc.cursor)
         } else if widget.role == .Entry {
-            state |= app.a11y.SINGLE_LINE
+            state |= if widget.selected && multiline(b) { app.a11y.MULTI_LINE } else { app.a11y.SINGLE_LINE }
             if widget.selected {
                 if target { state |= app.a11y.EDITABLE }
                 value = b.field.body.clone()

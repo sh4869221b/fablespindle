@@ -226,6 +226,10 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
     let editing = b.mode == .Form && (!selected || f.items[f.focus].action == "edit")
     if editing {
         if enter && !shift { queue(mut b.work,"apply",0) }
+        else if !ctrl && (key == 65362 || key == 65364) && multiline(b) {
+            let position = app.layout.field_vertical(l.field,b.field,key == 65362)
+            app.editor.place(mut b.field,position,shift)
+        }
         else { edit(mut b.field,key,ch,ctrl,shift) }
         return true
     }
@@ -325,7 +329,7 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
             return true
         }
         if ctl.drag && b.mode == .Form {
-            if app.layout.field_hit(l.field,ctl.pointer.x) is .Some(at) {
+            if app.layout.field_hit(l.field,ctl.pointer.x,ctl.pointer.y) is .Some(at) {
                 if pointer_place(mut b.field,at,true) { b.focus_changed = true }
             }
             return true
@@ -354,7 +358,7 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
             app.editor.cancel(mut b.field)
         }
         if role == .Entry && b.mode == .Form && b.work.frame.items[n].action == "edit" {
-            if ctl.pointer.y >= app.ui.bounds(b.work.frame,n).y+24.0 && app.layout.field_hit(l.field,ctl.pointer.x) is .Some(at) {
+            if ctl.pointer.y >= app.ui.bounds(b.work.frame,n).y+24.0 && app.layout.field_hit(l.field,ctl.pointer.x,ctl.pointer.y) is .Some(at) {
                 if pointer_place(mut b.field,at,false) { b.focus_changed = true }
                 ctl.drag = true
             }

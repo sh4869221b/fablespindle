@@ -167,7 +167,9 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
     if b.mode == .Form {
         let input = card_item(.Entry,nav.title,b.field.body,"edit",0)
         input.selected = true
-        row(mut f,.Overlay,mut y,62.0,move input)
+        let lines = if multiline(b) { std.num.clamp((f.height-220.0)/app.layout.FIELD_STEP,2.0,6.0).to_u64() } else { 1u64 }
+        row(mut f,.Overlay,mut y,38.0+app.layout.FIELD_STEP*lines.to_f64(),move input)
+        if lines > 1 { caption(mut f,.Overlay,mut y,"Shift + Enter で改行　↑ ↓ で行を移動") }
         if !file_picker_kind(nav).is_empty() { button(mut f,.Overlay,mut y,"参照…","file-browse",false) }
         button(mut f,.Overlay,mut y,"決定    Enter","apply",true)
     } else if nav.dialog == "file-picker" {

@@ -9,19 +9,39 @@ pub struct Row {
 pub struct Point { pub x: f64, pub y: f64 }
 
 @derive(Copy)
-pub struct FieldStop { pub x:f64, pub at:u64 }
+pub struct FieldStop { pub x:f64, pub y:f64, pub at:u64 }
+
+pub const FIELD_STEP:f64 = 24.0
 
 pub struct FieldLine {
     pub scroll:f64 = 0.0
+    pub first:u64 = 0
+    pub text:str = ""
     pub stops:Vec<FieldStop> = []
 }
 
-pub fn field_hit(line:FieldLine,x:f64) -> Option<u64> {
+pub fn field_hit(line:FieldLine,x:f64,y:f64) -> Option<u64> {
     for i in 0..line.stops.len() {
         let stop = line.stops[i]
-        if i+1 == line.stops.len() || x < (stop.x+line.stops[i+1].x)/2.0 { return .Some(stop.at) }
+        if y >= stop.y+FIELD_STEP/2.0 && stop.y < line.stops[line.stops.len()-1].y { continue }
+        if i+1 == line.stops.len() || line.stops[i+1].y != stop.y ||
+            x < (stop.x+line.stops[i+1].x)/2.0 { return .Some(stop.at) }
     }
     .None
+}
+
+pub fn field_vertical(line:FieldLine,doc:app.editor.Editor,up:bool) -> u64 {
+    if line.text == doc.body && !line.stops.is_empty() {
+        for stop in line.stops {
+            if stop.at != doc.cursor { continue }
+            let y = if up { stop.y-FIELD_STEP } else { stop.y+FIELD_STEP }
+            if y >= line.stops[0].y && y <= line.stops[line.stops.len()-1].y &&
+                field_hit(line,stop.x,y) is .Some(at) { return at }
+            break
+        }
+    }
+    // No painted stops yet, or the adjacent row is outside the viewport.
+    vertical(Layout {},doc,up)
 }
 
 @derive(Copy)

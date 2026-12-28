@@ -94,29 +94,48 @@ priv fn emblem(cr: u64, r: app.ui.Rect, p: Palette) needs { Cairo } {
 
 // Use the active Cairo font and scale. Keep only visible grapheme boundaries,
 // and keep the viewport still while the caret is already inside it.
-priv fn field_positions(cr:u64,mut line:app.layout.FieldLine,editor:app.editor.Editor,text:str,left:f64,right:f64)
-    -> (f64,f64) needs {Cairo,std.mem.Arena} fails {std.Malformed} {
-    let at = app.layout.caret(editor)
-    let ahead = width(cr,text[..at])?
-    let total = if at == text.len() { ahead } else { width(cr,text)? }
-    let space = std.num.max(0.0,right-left)
-    line.scroll = std.num.clamp(line.scroll,std.num.max(0.0,ahead-space),std.num.min(ahead,std.num.max(0.0,total-space)))
+// Each visible logical line has its own caret stops. Keep UTF-8 positions
+// in the underlying editor, including while preedit replaces a selection.
+priv fn field_row(cr:u64,mut line:app.layout.FieldLine,editor:app.editor.Editor,text:str,r:app.layout.Row,
+    left:f64,right:f64,y:f64,current:bool,ahead:f64,p:Palette) -> f64 needs {Cairo,std.mem.Arena} fails {std.Malformed} {
+    let at = if current { app.layout.caret(editor) } else { r.start }
     let origin = left-line.scroll
     let x = origin+ahead
-    while at > 0 && x > left {
+    let step = app.layout.FIELD_STEP
+    while at > r.start && x > left {
         let prev = text.prev_grapheme(at)
         x -= width(cr,text[prev..at])?
         at = prev
     }
-    line.stops.clear()
     loop {
-        line.stops.push(app.layout.FieldStop {x,at:app.layout.field_position(editor,at)})
-        if at == text.len() || x >= right { break }
-        let next = text.next_grapheme(at)
-        x += width(cr,text[at..next])?
+        let last = at == r.end || x >= right
+        let next = if last { at } else { text.next_grapheme(at) }
+        let end = if last { x } else { x+width(cr,text[at..next])? }
+        if last || end >= left {
+            line.stops.push(app.layout.FieldStop {x,y:y+step/2.0,at:app.layout.field_position(editor,at)})
+        }
+        if last { break }
+        x = end
         at = next
     }
-    (origin,origin+ahead)
+    let lo = app.editor.start(editor)
+    let hi = if app.editor.composing(editor) { lo+editor.preedit.len() } else { app.editor.end(editor) }
+    let baseline = y+17.0
+    if lo < hi && lo <= r.end && hi > r.start {
+        let a = std.num.max(lo,r.start)
+        let b = std.num.min(hi,r.end)
+        let sx = origin+width(cr,text[r.start..a])?
+        let sw = width(cr,text[a..b])? + (if hi > r.end { 4.0 } else { 0.0 })
+        rounded(cr,app.ui.rect(sx,y,sw,step),3.0,p.selection)
+        if !editor.preedit.is_empty() { box(cr,sx,baseline+4.0,sw,1.5,p.gold) }
+        if app.editor.conversion_range(editor) is .Some((start,end)) && start < r.end && end > r.start {
+            let from = std.num.max(start,r.start)
+            let x = origin+width(cr,text[r.start..from])?
+            box(cr,x,baseline+2.0,width(cr,text[from..std.num.min(end,r.end)])?,3.5,p.focus)
+        }
+    }
+    label(cr,origin,baseline,text[r.start..r.end],p.ink)?
+    origin+ahead
 }
 
 priv fn entry(cr: u64, r: app.ui.Rect, item: app.ui.Item, book: app.Book, p: Palette, active: bool, hover: bool, focused: bool, ctl: app.Controls,mut line:app.layout.FieldLine) -> app.layout.Point needs { Cairo, std.mem.Arena } fails { std.Malformed } {
@@ -132,24 +151,37 @@ priv fn entry(cr: u64, r: app.ui.Rect, item: app.ui.Item, book: app.Book, p: Pal
     }
 
     let text = app.layout.display(book.field)
-    let (origin,caret) = field_positions(cr,mut line,book.field,text,field.x+10.0,field.x+field.w-10.0)?
-    let baseline = field.y+field.h/2.0+5.0
-    let result = app.layout.Point { x: caret, y: field.y+7.0 }
-    let lo = app.editor.start(book.field)
-    let hi = if app.editor.composing(book.field) { lo+book.field.preedit.len() } else { app.editor.end(book.field) }
+    let rows = app.layout.wrap(text,std.u64.MAX)
+    let at = app.layout.caret(book.field)
+    let current = app.layout.row_at(rows,at)
+    // All rows share the same horizontal origin, including rows above the caret.
+    let row = rows[current]
+    let ahead = width(cr,text[row.start..at])?
+    let total = if at == row.end { ahead } else { width(cr,text[row.start..row.end])? }
+    let space = std.num.max(0.0,field.w-20.0)
+    line.scroll = std.num.clamp(line.scroll,std.num.max(0.0,ahead-space),std.num.min(ahead,std.num.max(0.0,total-space)))
+    let step = app.layout.FIELD_STEP
+    let count = std.num.max(1.0,(field.h-14.0)/step).to_u64()
+    if current < line.first { line.first = current }
+    if current >= line.first+count { line.first = current+1-count }
+    line.first = std.num.min(line.first,rows.len()-std.num.min(rows.len(),count))
+    line.stops.clear()
+    let result = app.layout.Point {x:field.x+10.0,y:field.y+7.0}
     clip_region(cr,app.ui.rect(field.x+8.0,field.y+2.0,field.w-16.0,field.h-4.0))
-    if lo < hi {
-        let sx = origin+width(cr,text[..lo])?
-        let sw = width(cr,text[lo..hi])?
-        rounded(cr,app.ui.rect(sx,field.y+6.0,sw,field.h-12.0),3.0,p.selection)
-        if !book.field.preedit.is_empty() { box(cr,sx,baseline+4.0,sw,1.5,p.gold) }
-        if app.editor.conversion_range(book.field) is .Some((start,end)) {
-            let x = origin+width(cr,text[..start])?
-            box(cr,x,baseline+2.0,width(cr,text[start..end])?,3.5,p.focus)
+    for i in line.first..std.num.min(rows.len(),line.first+count) {
+        let y = field.y+7.0+(i-line.first).to_f64()*step
+        let caret = field_row(cr,mut line,book.field,text,rows[i],field.x+10.0,field.x+field.w-10.0,y,
+            i==current,if i==current { ahead } else { 0.0 },p)?
+        if i == current {
+            result = app.layout.Point {x:caret,y}
+            if ctl.focus && editing && !ctl.ime.hidden { box(cr,caret,y,1.5,step,p.accent) }
         }
     }
-    label(cr,origin,baseline,text,p.ink)?
-    if ctl.focus && editing && !ctl.ime.hidden { box(cr,result.x,result.y,1.5,field.h-14.0,p.accent) }
+    line.text = move text
+    if rows.len() > count {
+        let unit = (field.h-14.0)/rows.len().to_f64()
+        box(cr,field.x+field.w-11.0,field.y+7.0+line.first.to_f64()*unit,3.0,count.to_f64()*unit,p.muted)
+    }
     Cairo.restore(cr)
     result
 }

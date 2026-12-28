@@ -90,8 +90,8 @@ priv fn profiles_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool fails {
     }
     if b.work.pending > 0 { fail store.Error {message:"保存の完了をお待ちください"} }
     if applying && key == "profile-text" {
-        let text = b.field.body.trim()
-        if text.is_empty() { fail store.Error {message:"指示を入力してください"} }
+        let text = b.field.body.clone()
+        if text.trim().is_empty() { fail store.Error {message:"指示を入力してください"} }
         let name = b.choices[0].clone()
         p.prompts.retain({ t => t.purpose != use || t.name != name })
         p.prompts.push(studio.Prompt {purpose:use.clone(),name:name.clone(),text})
