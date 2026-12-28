@@ -441,7 +441,8 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
                 tail.end = m.end-split
                 next.marks.push(move tail)
             }
-            if split > 0 && split < original.body.len() { studio.revised_chapter(mut b.work.project,n) }
+            // A split relocates the quoted text below without revising it.
+            if split > 0 && split < original.body.len() { studio.revised_chapter(mut b.work.project,n,original.body) }
             needs_review = shift_references(mut b.work.project,n,ChapterChange {target:next.id.clone(),split:.Some(split)})
             b.work.project.chapters[n].marks.retain({ m => m.start < split })
             for m in mut b.work.project.chapters[n].marks { m.end = std.num.min(m.end,split) }

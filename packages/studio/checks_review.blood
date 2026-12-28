@@ -139,12 +139,12 @@ pub fn references(p:studio.Project,index:u64,source:str,budget:u64,pass:u64) -> 
     if pass == 0 {return text}
     let outline_limit = std.num.min(budget,text.len()+budget/5)
     fields(mut text,outline_limit,"現在の章構成",c.outline)
-    fields(mut text,outline_limit,"現在の章要約",c.summary)
+    fields(mut text,outline_limit,"現在の章要約",studio.current_summary(c))
     let plot_limit = std.num.min(budget,text.len()+budget/5)
     fields(mut text,plot_limit,"作品のプロット",p.plot)
     let state_limit = std.num.min(budget,text.len()+budget/5)
-    if index>0 {fields(mut text,state_limit,"前章の確定状態",p.chapters[index-1].state)}
-    fields(mut text,state_limit,"現在の章末状態",c.state)
+    if index>0 {fields(mut text,state_limit,"前章の確定状態",studio.current_state(p.chapters[index-1]))}
+    fields(mut text,state_limit,"現在の章末状態",studio.current_state(c))
     let names_limit = std.num.min(budget,text.len()+2*budget/5)
     for entity in p.entities {
         if text.len()+50>=names_limit {break}

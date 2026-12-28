@@ -212,7 +212,7 @@ priv fn write_result(mut p:studio.Project,mut j:studio.Job,run:Run,decision:str)
         if n > 0 && repeats_previous(p.chapters[n-1].body,run.record.output) {
             fail store.Error { message:"前章とほぼ同じ本文が出力されました。指示を調整して再試行できます" }
         }
-        studio.revised_chapter(mut p,n)
+        studio.revised_chapter(mut p,n,run.record.output)
         p.chapters[n].body = run.record.output.clone()
         j.source = run.record.output.clone()
         p.chapters[n].updated = now
