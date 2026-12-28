@@ -270,7 +270,9 @@ priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project,j:
         return out
     }
     if run.rewrite {
-        run.revisions = rewrite_changes(run)
+        let issue = rewrite_issue(run,j)
+        if issue.is_empty() { run.revisions = rewrite_changes(run) }
+        else { run.record.status = issue }
     } else if std.text.grapheme_count(model.output.trim()) < 4 { run.record.status = "出力が短すぎます" }
     else if studio.ai.repeated_manuscript(model.output) { run.record.status = "本文全体が同じ内容の反復です" }
     []
@@ -280,6 +282,37 @@ priv fn rewrite_changes(run:Run) -> Vec<Revision> {
     if run.continuation {
         [Revision {start:run.source.len(),end:run.source.len(),replacement:run.record.output.clone()}]
     } else { changes(run.source,run.record.output) }
+}
+
+// A local correction can be one character. Whole chapter replacements must
+// still look like prose, including when the user explicitly asks to shorten.
+priv fn rewrite_issue(run:Run,j:studio.Job) -> str {
+    if !run.whole || run.continuation { return "" }
+    let before = std.text.grapheme_count(run.source.trim())
+    let after = std.text.grapheme_count(run.record.output.trim())
+    if after >= 12 && studio.ai.repeated_manuscript(run.record.output) { return "推敲後の本文全体が同じ内容の反復です" }
+    let minimum = if j.target == "3" { 4u64 } else { std.num.clamp(before/100,4u64,24u64) }
+    if before >= 40 && after < minimum { return "章全体の推敲結果が短すぎます（原文$before 文字、出力$after 文字）" }
+    ""
+}
+
+priv fn same_variant(a:str,b:str) -> bool {
+    a.trim().replace("\r\n","\n") == b.trim().replace("\r\n","\n")
+}
+
+priv fn variant_issue(history:[studio.Generation],j:studio.Job,g:studio.Generation) -> str {
+    if j.cursor == 0 { return "" }
+    for item in history {
+        if item.job_id != j.id || item.project_id != g.project_id || item.chapter_id != g.chapter_id ||
+            item.id == g.id || item.status != "生成完了" || item.in_draft { continue }
+        if same_variant(item.output,g.output) { return "第1案と同じ本文です。異なる第2案を取得できませんでした" }
+        return ""
+    }
+    "第1案の履歴を確認できません。複数案を作り直してください"
+}
+
+priv fn next_variant_seed(mut j:studio.Job) {
+    j.seed = if j.seed == studio.batch.MAX_SEED { 0 } else { j.seed+1 }
 }
 
 // Variants can straddle a pause, an edit or a restart. Compare each with
@@ -297,6 +330,13 @@ priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
     if i >= b.work.jobs.len() { return }
     let j = b.work.jobs[i].clone()
     let choices = result_status(mut run,b.work.model,b.work.project,j)
+    if j.kind == "Variant" && j.status == "Running" && run.record.status == "生成完了" && !b.work.quitting {
+        let reason = variant_issue(b.work.history,j,run.record)
+        if !reason.is_empty() {
+            run.record.status = reason
+            next_variant_seed(mut j)
+        }
+    }
     j.rate = run.record.tokens_sec
     if j.status == "Cancelled" {
         run.record.status = "停止"
@@ -320,7 +360,7 @@ priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
         j.cursor += 1
         j.status = if j.cursor < j.total { "Pending" } else { "Completed" }
         if j.kind == "Variant" && j.status == "Pending" {
-            j.seed = if j.seed == studio.batch.MAX_SEED { 0 } else { j.seed+1 }
+            next_variant_seed(mut j)
             j.attempts = 0
         }
     }

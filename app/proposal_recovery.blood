@@ -38,7 +38,7 @@ priv fn resume_proposal(mut s:AppState) {
                     alternatives.push(move choice)
                 }
             }
-            if alternatives.len() != 2 { continue }
+            if alternatives.len() != 2 || same_variant(alternatives[0].record.output,alternatives[1].record.output) { continue }
             s.generation.review = .Some(alternatives[0].clone())
             s.generation.alternatives = move alternatives
             return
