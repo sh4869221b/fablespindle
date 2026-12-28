@@ -219,7 +219,7 @@ test "plot templates have editable stage content and partial regeneration action
         let l = app.layout.Layout {}
         b.work.project = studio.Project { id:"p",title:"作品" }
         b.work.nav.page = .Plot
-        for i in 0..plot_templates().len() {
+        for i in 0..studio.plot_templates().len() {
             assert outline_action(mut b,mut l,Action { id:"plot_template",index:i })?
             let template = studio.plot_templates()[i]
             assert studio.plot_template(b.work.project) == template
