@@ -63,8 +63,8 @@ test "parallel work progress and saved histories follow each project" {
         b.work.model.status = .Generating
         b.work.model.stats.generated_tokens = 5
         b.work.model.group = [
-            app.model.GroupResult {output:"港へ着いた。",stats:inference.Stats {generated_tokens:2}},
-            app.model.GroupResult {output:"山を越えた。",stats:inference.Stats {generated_tokens:3}},
+            app.model.GroupResult {output:"港へ着いた。",stats:inference.Stats {generated_tokens:2,elapsed_us:3_800_000}},
+            app.model.GroupResult {output:"山を越えた。",stats:inference.Stats {generated_tokens:3,elapsed_us:8_900_000}},
             app.model.GroupResult {}
         ]
         let frame = app.ui.Frame {}
@@ -76,6 +76,7 @@ test "parallel work progress and saved histories follow each project" {
             y = 20.0
             work_progress(mut frame,b.work,mut y)
             assert frame.items[0].name.contains(if i == 0 { "2 tokens" } else { "3 tokens" })
+            assert frame.items[0].name.ends_with(if i == 0 { "3 秒" } else { "8 秒" })
             assert frame.items[1].name == if i == 0 { "港へ着いた。" } else { "山を越えた。" }
             assert frame.items[2].action == "job-pause-current" && frame.items[3].action == "job-stop-current"
         }
@@ -140,6 +141,7 @@ test "parallel work progress and saved histories follow each project" {
             y = 20.0
             work_progress(mut frame,b.work,mut y)
             assert frame.items[0].name.contains(["生成完了","停止済み","失敗"][i])
+            assert !frame.items[0].name.contains(" 秒")
             for item in frame.items { assert item.action != "job-stop-current" && item.action != "job-pause-current" }
         }
         scope {
@@ -164,6 +166,124 @@ test "parallel work progress and saved histories follow each project" {
                 assert p.chapters[0].body.is_empty() && runs[0].tokens == 0
                 assert saved.status == if i == 1 { "Cancelled" } else { "Failed" }
                 assert runs[0].status == if i == 1 { "取消済み" } else { "生成条件エラー" }
+            }
+        }
+    }
+}
+
+test "work progress resets the single series clock and the footer chooses a live batch without mixing projects" {
+    let s = AppState {running:"a",project:studio.Project {id:"other",title:"別作品"},jobs:[
+        studio.Job {id:"a",project_id:"p",operation:"一括制作",kind:"Batch",batch_id:"one",status:"Running",stage:"本文"},
+        studio.Job {id:"b",project_id:"q",operation:"一括制作",kind:"Batch",batch_id:"two",status:"Running",stage:"章要約"},
+        studio.Job {id:"c",project_id:"r",operation:"一括制作",kind:"Batch",batch_id:"one",status:"Completed"},
+        studio.Job {id:"d",project_id:"s",operation:"一括制作",kind:"Batch",batch_id:"two",status:"Pending"},
+        studio.Job {id:"e",project_id:"t",operation:"一括制作",kind:"Batch",batch_id:"two",status:"Pending"}]}
+    for j in s.jobs {
+        if j.status == "Running" {
+            s.workers.push(Run {record:studio.Generation {id:"g",project_id:j.project_id.clone(),job_id:j.id.clone(),operation:"一括制作",status:"生成中"}})
+        }
+    }
+    s.model.status = .Generating
+    s.model.group = [app.model.GroupResult {},app.model.GroupResult {}]
+    let f = app.ui.Frame {}
+    for project in ["other","q","p"] {
+        s.project.id = project.clone()
+        app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:false})
+        status_bar(mut f,s)
+        let text = f.items[0].name
+        assert text.contains("実行中 2 件") && text.contains("待機 2 件")
+        if project == "q" { assert text.contains("章要約") && text.contains("一括 完了 0/3 作") }
+        else { assert text.contains("本文") && text.contains("一括 完了 1/2 作") }
+    }
+    s.model.group[0].done = true
+    assert status_job(s) == 1
+    s.model.group.clear()
+    s.workers.retain({ run => run.record.job_id == "a" })
+    s.jobs[0].kind = "Series"
+    s.jobs[0].batch_id.clear()
+    for seconds in [1i64,4i64,0i64] {
+        s.model.stats.elapsed_us = seconds*1_000_000
+        app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:false})
+        let y:f64 = 20.0
+        work_progress(mut f,s,mut y)
+        assert f.items[0].name.ends_with("$seconds 秒")
+    }
+    s.jobs[0].status = "Paused"
+    assert job_elapsed(s,s.jobs[0]).is_empty()
+}
+
+test "mixed retry contexts reserve only fitting groups in either order and preserve all four jobs" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let mb = 1048576u64
+        let gpu = inference.Capabilities {backend:"vulkan",device:"GPU",model_name:"sample",architecture:"gemma4",
+            quantization:"Q4",context:32768,vram_total:16384*mb,vram_free:12288*mb,
+            model_bytes:3072*mb,kv_bytes_per_token:71680,max_sessions:4}
+        assert inference.concurrency(gpu,"4",8192,"Balanced") == 4 && inference.concurrency(gpu,"4",32768,"Balanced") == 2
+        for large in [0u64,1u64,3u64] {
+            let tmp = std.test.TempDir.with_prefix("spindle-slot-budget")?
+            defer std.test.TempDir.close(move tmp)?
+            let root = tmp.path().clone()
+            let db = store.open(root)?
+            let disk = app.disk.bus()
+            defer app.disk.release(move disk)
+            let models = app.model.bus()
+            defer app.model.release(move models)
+            let engine = inference.new()
+            defer inference.close(mut engine)
+            let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            b.work.enabled = true
+            let l = app.layout.Layout {}
+            for i in 0..4 {
+                let p = studio.Project {id:store.new_id()?,title:"旅 $i",chapters:[studio.Chapter {id:"c",title:"港"}]}
+                let j = studio.Job {id:store.new_id()?,project_id:p.id.clone(),kind:"Batch",operation:"一括制作",
+                    batch_id:"batch",ordinal:i+1,position:i.to_i64(),stage:"本文",chapters:["c"],chapter_id:"c",retries:1}
+                studio.set(mut j.options,"並行度","4")
+                studio.set(mut j.options,"文脈量",if i == large { "32768" } else { "8192" })
+                store.checkpoint(db,p,j,[])?
+            }
+            scope {
+                let files = fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+                defer std.tasks.Task.join_ok(move files)
+                defer app.disk.shutdown(disk)
+                send_disk(mut b.work,disk,.Start)
+                idle_disk(mut b,mut l,disk)?
+                assert app.model.submit(models,mut b.work.model,.Load {device:0,backend:"fake",path:""})
+                app.model.answer(models,mut engine,"")?
+                let _ = tick(mut b,mut l,models,disk)
+                action(mut b,mut l,models,disk,Action {id:"batch-resume"})?
+                let calls = 0u64
+                loop {
+                    // Only scheduling uses the synthetic GPU. The model queue
+                    // and its results are driven by deterministic inference.
+                    b.work.model.loaded = .Some(gpu.clone())
+                    pump(mut b,mut l,models,disk)?
+                    if b.work.workers.is_empty() { break }
+                    for run in b.work.workers {
+                        let at = studio.job_index(b.work.jobs,run.record.job_id)
+                        let size = if at == large { "32768" } else { "8192" }
+                        assert run.record.parameters.contains("context=$size ")
+                        if at == large { assert b.work.workers.len() <= 2 }
+                    }
+                    for j in b.work.jobs {
+                        assert j.status != "Failed" && j.error.is_empty()
+                        if j.status == "Pending" { assert j.attempts == 0 }
+                    }
+                    let run = b.work.workers[0]
+                    let script = if run.kind is .Some(kind) { response(kind) } else { "配達員が港を訪ねた。" }
+                    app.model.answer(models,mut engine,script)?
+                    let _ = tick(mut b,mut l,models,disk)
+                    calls += 1
+                    assert calls <= 12
+                }
+                assert calls >= 6
+            }
+            let saved = store.jobs(db)?
+            assert saved.len() == 4
+            for j in saved {
+                assert j.status == "Completed" && j.error.is_empty()
+                let history = store.history(db,j.project_id)?
+                assert history.len() == 3
+                for record in history { assert record.status == "下書きに保存" && record.parameters.contains("試行 1 ") }
             }
         }
     }

@@ -100,7 +100,7 @@ priv fn batch_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         let number = studio.batch.label(j.ordinal)
         let name = if title == "${j.batch_name} $number" { title } else { "$number  $title" }
         let label = "$name  ·  ${job_label(j.status)}"
-        let status = "${job_stage_label(j)}  ·  ${batch_percent(j)}%  ·  ${job_rate(s,j)} tok/s  ${j.error}"
+        let status = "${job_stage_label(j)}  ·  ${batch_percent(j)}%  ·  ${job_rate(s,j)} tok/s${job_elapsed(s,j)}  ${j.error}"
         let item = card_item(.Item,label,status,"job-select",i)
         item.selected = selected == i
         if j.status == "Failed" {

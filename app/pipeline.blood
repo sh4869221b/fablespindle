@@ -253,6 +253,12 @@ priv fn dispatch_next(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,di
             let next = b.work.jobs[other]
             if next.batch_id != j.batch_id || next.status != "Pending" || next.model != j.model || next.stage != j.stage { continue }
             if next.project_id == b.work.project.id && b.work.dirty { continue }
+            // A group uses the largest requested context for every slot.
+            // Leave jobs that would shrink the budget below the new group
+            // size untouched, including their retry counters.
+            let combined = std.num.min(limit,batch_limit(b.work,next,info))
+            if b.work.locked.len()+1 > combined { continue }
+            limit = combined
             reserve(mut b.work,disk,other)
         }
     }
@@ -412,4 +418,16 @@ priv fn job_rate(s:AppState,j:studio.Job) -> u64 {
         return (stats.generated_tokens.to_f64()*1000000.0/stats.elapsed_us.to_f64()).to_u64()
     }
     j.rate.to_u64()
+}
+
+priv fn job_elapsed(s:AppState,j:studio.Job) -> str {
+    if j.status != "Running" || !app.model.busy(s.model) { return "" }
+    for i in 0..s.workers.len() {
+        if s.workers[i].record.job_id != j.id { continue }
+        if i < s.model.group.len() && s.model.group[i].done { return "" }
+        let stats = if i < s.model.group.len() { s.model.group[i].stats } else { s.model.stats }
+        let seconds = std.num.max(0i64,stats.elapsed_us)/1_000_000
+        return "   $seconds 秒"
+    }
+    ""
 }
