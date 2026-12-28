@@ -1,0 +1,130 @@
+namespace store
+
+test "Markdown keeps comments and raw HTML blocks with heading examples verbatim" {
+    for block in ["<!--\n編集メモ\n---\n-->","  <!--\n\n## 非表示\n\n内容\n-->",
+        "<pre class=\"example\">\n\n  # 例\n章題の例\n===\n</PRE>",
+        "<div>\n  ## 補足\n見出し\n---\n</div>","<![CDATA[\n## 資料\n章題\n---\n]]>",
+        "<?note\n  ## 例\n?>","<script>\n\n# 例\n</script>"] {
+        let (title,chapters) = import_file_layout("# 本\n\n## 朝\n$block\n\n## 夜\n本文",true,"本")
+        assert title == "本" && chapters.len() == 2
+        assert chapters[0].title == "朝" && chapters[0].body == "$block\n\n"
+        assert chapters[1].title == "夜" && chapters[1].body == "本文"
+    }
+    let (_,after) = import_file_layout("<!-- 章題 -->\n 朝 <em>港</em>\n---\n光。\n\n 夜\n---\n月。",true,"旅")
+    assert after.len() == 3 && after[0].body == "<!-- 章題 -->\n"
+    assert after[1].title == "朝 <em>港</em>" && after[2].title == "夜"
+    let (_,matching) = import_file_layout("# 本\n\n## 朝\n\n<!--\n\n## 非表示\n\n内容\n-->\n\n## 夜\n\n本文\n",true,"本")
+    assert matching.len() == 2 && matching[0].body.contains("\n## 非表示\n")
+}
+
+test "Markdown keeps indented ATX and setext blocks inside list items across blank lines" {
+    for item in ["- 項目\n\n  ## 補足\n  内容","1. 項目\n   ## 補足\n   内容",
+        "- 項目\n\n  内側\n  ---\n  内容","- 項目\n  - 小項目\n\n  ## 補足\n  内容"] {
+        let (_,chapters) = import_file_layout("# 本\n\n## 朝\n$item\n\n## 夜\n本文",true,"本")
+        assert chapters.len() == 2 && chapters[0].title == "朝" && chapters[1].title == "夜"
+        assert chapters[0].body == "$item\n\n"
+    }
+    let (_,top) = import_file_layout("# 本\n\n## 朝\n- 項目\n\n ## 夜\n本文",true,"本")
+    assert top.len() == 2 && top[1].title == "夜"
+}
+
+test "Markdown setext consumes the entire title paragraph with its soft line breaks" {
+    let (title,chapters) = import_file_layout("# 本\n\n長い章題の\n続き\n---\n本文",true,"本")
+    assert title == "本" && chapters.len() == 1
+    assert chapters[0].title == "長い章題の\n続き" && chapters[0].body == "本文"
+    let (book,other) = import_file_layout(" 海路\n 旅の記録\n===\n\n 朝の港\n 出発\n---\n船。\n\n夕暮れ\n帰港\n---\n島。",true,"本")
+    assert book == "海路\n旅の記録" && other.len() == 2
+    assert other[0].title == "朝の港\n出発" && other[0].body == "船。\n\n"
+    assert other[1].title == "夕暮れ\n帰港" && other[1].body == "島。"
+}
+
+test "Markdown leaves list and quotation continuations before thematic breaks inside the original chapter" {
+    for item in ["- 項目\n  続き","1. 項目\n   説明\n   続き","* 項目\n続き","> 引用\n続き"] {
+        let (title,chapters) = import_file_layout("# 本\n\n## 朝\n$item\n---\n## 夜\n本文",true,"本")
+        assert title == "本" && chapters.len() == 2
+        assert chapters[0].title == "朝" && chapters[0].body == "$item\n---\n"
+        assert chapters[1].title == "夜" && chapters[1].body == "本文"
+    }
+    let (_,after) = import_file_layout("# 本\n\n## 朝\n- 項目\n  続き\n\n 夜\n---\n本文",true,"本")
+    assert after.len() == 2 && after[1].title == "夜" && after[1].body == "本文"
+    let (_,mixed) = import_file_layout("# 本\n\n## 朝\n\n- 項目\n  続き\n---\n## 夜\n本文\n",true,"本")
+    assert mixed.len() == 2 && mixed[0].body.contains("  続き\n---\n") && mixed[1].body == "本文\n"
+}
+
+test "multiline titles with blank lines and literal markers round trip through normal and batch TXT and Markdown" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-title-lines")?
+        defer std.test.TempDir.close(move temp)?
+        let db = open(temp.path())?
+        for markdown in [false,true] {
+            let marker = text_chapter_marker(markdown,true)
+            let old = text_chapter_marker(markdown)
+            let p = studio.Project {id:new_id()?,title:"海\\nの旅\n副題\r\n二部",chapters:[
+                studio.Chapter {id:"a",title:"朝\n\n港",body:"波。"},
+                studio.Chapter {id:"b",title:"夕\n$old\n$marker\n夜\\",body:"\n$marker\n\\$marker\n$old\n空。\r\n"},
+                studio.Chapter {id:"c",title:"\\r\\n",body:""}
+            ]}
+            save(db,p)?
+            for prefix in ["","001"] {
+                let path = publish_named(db,p.id,if markdown { "markdown" } else { "txt" },prefix)?
+                let before = std.sys.Fs.read_text(path)?
+                let restored = import_text(db,path)?
+                let saved = load(db,restored.id)?
+                assert saved.title == p.title && saved.chapters.len() == 3
+                for i in 0..3 {
+                    assert saved.chapters[i].title == p.chapters[i].title
+                    assert saved.chapters[i].body == p.chapters[i].body
+                }
+                assert std.sys.Fs.read_text(path)? == before
+            }
+            let legacy = if markdown { "# 空\\n海\n\n$old\n## 朝\\n港\n\n波。\n" }
+                else { "空\\n海\n\n$old\n朝\\n港\n\n波。\n" }
+            let (title,older) = import_file_layout(legacy,markdown,"旧形式")
+            assert title == "空\\n海" && older[0].title == "朝\\n港" && older[0].body == "波。"
+        }
+    }
+}
+
+test "Markdown chapters accept indented ATX and setext titles without promoting code examples or horizontal rules" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-markdown-headings")?
+        defer std.test.TempDir.close(move temp)?
+        let db = open(temp.path())?
+        let path = std.path.join(temp.path(),"船.md")
+        let examples = "出発した。\n\n---\n\n    # コード\n    第一章 例\n    字下げ\n    ===\n\t## 例\n   ~~~md\n  # 例\n例\n===\n   ~~~\n"
+        for indent in [" ","  ","   "] {
+            std.sys.write_text(path,"${indent}# 朝 ##\n$examples${indent}# 夜\n帰宅した。")?
+            let p = import_text(db,path)?
+            assert p.chapters.len() == 2 && p.chapters[0].title == "朝" && p.chapters[1].title == "夜"
+            assert p.chapters[0].body == examples && p.chapters[1].body == "帰宅した。"
+        }
+        std.sys.write_text(path," 海の旅\n  ===\n\n 朝\n---\n$examples   夜\n   ---   \n帰宅した。\n")?
+        let p = import_text(db,path)?
+        assert p.title == "海の旅" && p.chapters.len() == 2
+        assert p.chapters[0].title == "朝" && p.chapters[0].body == examples
+        assert p.chapters[1].title == "夜" && p.chapters[1].body == "帰宅した。\n"
+        std.sys.write_text(path,"朝\n===\n船を出す。\n\n夜\n===\n島に着く。")?
+        let two = import_text(db,path)?
+        assert two.chapters.len() == 2 && two.chapters[0].body == "船を出す。\n\n" && two.chapters[1].title == "夜"
+        std.sys.write_text(path,"# 船\n\n## 朝\n\n出発。\n\n  ## 夜\n到着。")?
+        let mixed = import_text(db,path)?
+        assert mixed.chapters.len() == 2 && mixed.chapters[1].title == "夜"
+        let rules = "1. 乗船券を買う\n---\n2)\t荷物を預ける\n---\n*\t乗船\n---\n* * *\n---\n\n"
+        std.sys.write_text(path,"# 船\n\n朝\n---\n${rules}1.夜\n---\n到着。")?
+        let lists = import_text(db,path)?
+        assert lists.chapters.len() == 2 && lists.chapters[0].body == rules
+        assert lists.chapters[1].title == "1.夜"
+        let book = studio.Project {id:new_id()?,title:"船",chapters:[
+            studio.Chapter {id:"a",title:"旅",body:"朝\n===\n出航した。\n  ## 次は島\n"}
+        ]}
+        save(db,book)?
+        let roundtrip = import_text(db,publish_text(db,book.id,true)?)?
+        assert roundtrip.chapters.len() == 1 && roundtrip.chapters[0].body == book.chapters[0].body
+        book.chapters[0].body = "<!-- 編集中のメモ"
+        book.chapters.push(studio.Chapter {id:"b",title:"次",body:"航海。"})
+        save(db,book)?
+        let draft = import_text(db,publish_text(db,book.id,true)?)?
+        assert draft.chapters.len() == 2 && draft.chapters[0].body == book.chapters[0].body
+        assert draft.chapters[1].title == "次" && draft.chapters[1].body == "航海。"
+    }
+}
