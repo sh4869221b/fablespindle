@@ -16,6 +16,7 @@ pub struct Run {
     pub rewrite: bool = false
     pub whole: bool = false
     pub continuation: bool = false
+    pub resumed: bool = false
     pub revisions: Vec<Revision> = []
     pub mapping: bool = false
     pub map_source: Option<studio.MapNode> = .None
@@ -58,6 +59,10 @@ priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     }
     let current = s.history[std.num.min(s.generation.history_index,s.history.len()-1)]
     heading(mut f,.Right,mut side,current.operation)
+    if s.generation.review is .Some(active) && (active.record.id == current.id ||
+        (!s.generation.alternatives.is_empty() && active.record.job_id == current.job_id && current.status == "生成完了")) {
+        button(mut f,.Right,mut side,"採否待ちの候補を確認","review",true)
+    }
     paragraph(mut f,.Right,mut side,"${history_status(current)}    ·    ${current.tokens} tokens")
     paragraph(mut f,.Right,mut side,"${current.model}   ${current.quantization}")
     paragraph(mut f,.Right,mut side,"${current.duration_us/1000} ms   ·   ${current.tokens_sec.to_u64()} tok/s   ·   seed ${current.seed}")

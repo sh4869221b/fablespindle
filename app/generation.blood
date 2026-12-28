@@ -267,12 +267,16 @@ priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project,j:
         return out
     }
     if run.rewrite {
-        run.revisions = if run.continuation {
-            [Revision {start:run.source.len(),end:run.source.len(),replacement:run.record.output.clone()}]
-        } else { changes(run.source,run.record.output) }
+        run.revisions = rewrite_changes(run)
     } else if std.text.grapheme_count(model.output.trim()) < 4 { run.record.status = "出力が短すぎます" }
     else if studio.ai.repeated_manuscript(model.output) { run.record.status = "本文全体が同じ内容の反復です" }
     []
+}
+
+priv fn rewrite_changes(run:Run) -> Vec<Revision> {
+    if run.continuation {
+        [Revision {start:run.source.len(),end:run.source.len(),replacement:run.record.output.clone()}]
+    } else { changes(run.source,run.record.output) }
 }
 
 // Variants can straddle a pause, an edit or a restart. Compare each with
@@ -316,6 +320,15 @@ priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
             j.seed = if j.seed == studio.batch.MAX_SEED { 0 } else { j.seed+1 }
             j.attempts = 0
         }
+    }
+    if j.status == "Completed" {
+        run.record.proposal = .Some(studio.PendingProposal {
+            stage:job_stage(run.kind),variants:j.kind == "Variant",multiple:run.multiple,target:run.entity_id.clone(),
+            start:run.start,end:run.end,whole:run.whole,rewrite:run.rewrite,continuation:run.continuation,
+            candidates:choices.clone(),derivative:run.derivative.clone(),derivative_state:run.derivative_state.clone(),
+            mapping:run.mapping,map_source:run.map_source.clone(),map_nodes:run.map_nodes.clone(),
+            idea:if run.mapping { run.source.clone() } else { "" }
+        })
     }
     record_run(mut b.work,disk,run.record)
     remember_job(mut b.work,disk,j)

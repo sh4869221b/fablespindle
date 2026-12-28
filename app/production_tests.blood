@@ -761,6 +761,7 @@ test "two chapter variants remain separate until adoption and selected text cann
                 app.model.answer(models,mut engine,text)?
                 let _ = tick(mut b,mut l,models,disk)
             }
+            reopen_review(mut b,mut l,models,disk)?
             assert b.work.generation.alternatives.len() == 2 && b.doc.body == original
             assert b.work.generation.review is .Some(first) && first.source == original && first.revisions.len() == 2
             action(mut b,mut l,models,disk,Action {id:"second_candidate"})?
@@ -795,9 +796,11 @@ test "two chapter variants remain separate until adoption and selected text cann
             edited_chapter(mut b)
             app.model.answer(models,mut engine,"次の日の朝")?
             let _ = tick(mut b,mut l,models,disk)
+            reopen_review(mut b,mut l,models,disk)?
             assert (try action(mut b,mut l,models,disk,Action {id:"accept"})).is_err()
             assert b.doc.body == "今夜まで待とう。"
             action(mut b,mut l,models,disk,Action {id:"reject"})?
+            go(mut b,.Manuscript)
             let start = b.work.history.len()
             action(mut b,mut l,models,disk,Action {id:"generate-mode",name:"本文の複数案"})?
             app.model.answer(models,mut engine,"朝まで待とう。")?
@@ -816,6 +819,9 @@ test "two chapter variants remain separate until adoption and selected text cann
             assert b.work.history[start].status == "却下" && b.work.history[start+1].status == "却下"
             save(mut b.work,disk)
             idle_disk(mut b,mut l,disk)?
+            send_disk(mut b.work,disk,.Open(p.id.clone()))
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.generation.review.is_none()
         }
     }
 }

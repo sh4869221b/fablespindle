@@ -21,7 +21,11 @@ priv struct Change {
     cursor: u64
     anchor: u64
     ranges: Vec<RangeChange> = []
+    spans: Vec<EditSpan> = []
 }
+
+@derive(Copy)
+priv struct EditSpan { at:u64, removed:u64, added:u64 }
 
 @derive(Copy,Eq)
 priv struct Bounds { start:u64, end:u64 }
@@ -68,15 +72,30 @@ priv fn move_bounds(bounds:Bounds,lo:u64,hi:u64,right:u64) -> Bounds {
     Bounds {start,end}
 }
 
+priv fn shifted(bounds:Bounds,edit:Change,forward:bool) -> Bounds {
+    if edit.spans.is_empty() {
+        let hi = edit.at+(if forward { edit.removed.len() } else { edit.added.len() })
+        let right = edit.at+(if forward { edit.added.len() } else { edit.removed.len() })
+        return move_bounds(bounds,edit.at,hi,right)
+    }
+    // Offsets refer to the original selection. Move from right to left and
+    // undo in the opposite order, keeping one text change in the undo stack.
+    let result = bounds
+    for i in 0..edit.spans.len() {
+        let span = edit.spans[if forward { edit.spans.len()-1-i } else { i }]
+        let hi = span.at+(if forward { span.removed } else { span.added })
+        let right = span.at+(if forward { span.added } else { span.removed })
+        result = move_bounds(result,span.at,hi,right)
+    }
+    result
+}
+
 // A deletion can collapse several distinct ranges to the same point. Keep
 // their previous offsets in the corresponding text edit to undo that loss
 // of position. Only live marks are visited: notes, colors and deletion are
 // independent of text history. A newly added or repositioned mark gets a
 // range transition for the next traversal of this same edit.
 priv fn change_ranges(mut e:Editor,mut edit:Change,forward:bool) {
-    let lo = edit.at
-    let hi = lo+(if forward { edit.removed.len() } else { edit.added.len() })
-    let right = lo+(if forward { edit.added.len() } else { edit.removed.len() })
     let previous = edit.ranges.len()
     for mark in mut e.mark_ranges {
         let original = mark.bounds
@@ -90,12 +109,12 @@ priv fn change_ranges(mut e:Editor,mut edit:Change,forward:bool) {
                 continue
             }
         }
-        let updated = move_bounds(original,lo,hi,right)
+        let updated = shifted(original,edit,forward)
         mark.bounds = updated
         if found < previous {
             edit.ranges[found].before = if forward { original } else { updated }
             edit.ranges[found].after = if forward { updated } else { original }
-        } else if original != updated || move_bounds(updated,lo,right,hi) != original {
+        } else if original != updated || shifted(updated,edit,!forward) != original {
             edit.ranges.push(RangeChange {id:mark.id.clone(),before:if forward { original } else { updated },
                 after:if forward { updated } else { original }})
         }
@@ -240,12 +259,12 @@ priv fn splice(mut body: str, lo: u64, hi: u64, text: str) {
     body = move result
 }
 
-priv fn replace(mut e: Editor, lo: u64, hi: u64, text: str) {
+priv fn replace(mut e: Editor, lo: u64, hi: u64, text: str, move spans:Vec<EditSpan> = []) {
     if e.body[lo..hi] != text {
         e.edits += 1
         let change = Change {
             at: lo, removed: e.body[lo..hi].clone(), added: text.clone(),
-            cursor: e.cursor, anchor: e.anchor
+            cursor: e.cursor, anchor: e.anchor, spans:move spans
         }
         change_ranges(mut e,mut change,true)
         e.past.push(move change)
@@ -269,6 +288,18 @@ pub fn commit(mut e: Editor, before: u64, after: u64, text: str) {
 
 pub fn insert(mut e: Editor, text: str) {
     commit(mut e, 0, 0, text)
+}
+
+pub fn insert_revisions(mut e:Editor,text:str,items:[app.Revision],selected:bool) {
+    let lo = start(e)
+    let hi = end(e)
+    cancel(mut e)
+    let spans = Vec.new<EditSpan>()
+    for item in items {
+        if selected && !item.selected { continue }
+        spans.push(EditSpan {at:lo+item.start,removed:item.end-item.start,added:item.replacement.len()})
+    }
+    replace(mut e,lo,hi,text,move spans)
 }
 
 // A bare surrounding deletion and the first half of reconversion are
