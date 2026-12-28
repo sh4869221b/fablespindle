@@ -75,25 +75,6 @@ priv fn markdown_rule(label:str) -> bool {
     false
 }
 
-// The outer list's content column distinguishes an indented continuation
-// (also after a blank line) from a new top-level heading.
-priv fn markdown_list_column(line:str,start:u64) -> u64 {
-    let at = start
-    while at < line.len() && at-start < 9 && line.byte(at) >= 48 && line.byte(at) <= 57 { at += 1 }
-    if at >= line.len() { return 0 }
-    let marker = line.byte(at)
-    if at == start {
-        if marker != 42 && marker != 43 && marker != 45 { return 0 }
-    } else if marker != 46 && marker != 41 { return 0 }
-    at += 1
-    if at == line.len() { return at+1 }
-    if line.byte(at) == 9 { return 4 }
-    if line.byte(at) != 32 { return 0 }
-    let content = at
-    while content < line.len() && line.byte(content) == 32 { content += 1 }
-    if content-at > 4 || content == line.len() { at+1 } else { content }
-}
-
 // Raw HTML hides Markdown examples. Comments and literal blocks close
 // explicitly, whereas ordinary block tags run up to the next blank line.
 priv fn markdown_html_end(label:str,interrupt:bool) -> str {
@@ -123,6 +104,14 @@ priv fn markdown_html_end(label:str,interrupt:bool) -> str {
     ""
 }
 
+// The opening and closing lines themselves are also literal content.
+priv fn markdown_html_block(label:str,mut end:str,can_open:bool,interrupt:bool) -> bool {
+    if end.is_empty() && can_open { end = markdown_html_end(label,interrupt) }
+    if end.is_empty() { return false }
+    if (end == "\n" && label.is_empty()) || (end != "\n" && std.text.lower(label).contains(end)) { end = "" }
+    true
+}
+
 priv struct MarkdownSection {
     first:u64
     last:u64
@@ -134,37 +123,22 @@ priv struct MarkdownSection {
 // agree. Unselected subheadings are left in the original body verbatim.
 priv fn markdown_sections(lines:[str]) -> Vec<MarkdownSection> {
     let sections = Vec.new<MarkdownSection>()
-    let fence = ""
-    let html = ""
-    let list = 0u64
+    let blocks = MarkdownBlocks {}
     let continuation = false
     let paragraph = std.u64.MAX
     for i in 0..lines.len() {
         let line = lines[i]
         let indent = markdown_indent(line)
         let label = line.trim()
-        if html.is_empty() && fence.is_empty() && indent <= 3 && (list == 0 || indent < list) {
-            html = markdown_html_end(label,paragraph < i)
-        }
-        if !html.is_empty() {
-            list = 0
-            paragraph = std.u64.MAX
-            continuation = false
-            if (html == "\n" && label.is_empty()) || (html != "\n" && std.text.lower(label).contains(html)) { html = "" }
-            continue
-        }
-        let next = markdown_fence(line,fence)
-        let code = !fence.is_empty() || !next.is_empty()
-        if !next.is_empty() && fence.is_empty() && indent < list { list = 0 }
-        fence = next
-        if code || label.is_empty() {
+        let (_,_,literal) = markdown_block(line,mut blocks,paragraph < i)
+        if literal || label.is_empty() {
             paragraph = std.u64.MAX
             continuation = false
             continue
         }
-        if indent > 3 || (list != 0 && indent >= list) {
+        if indent > 3 || !blocks.levels.is_empty() {
             paragraph = std.u64.MAX
-            continuation = list != 0
+            continuation = !blocks.levels.is_empty()
             continue
         }
 
@@ -186,7 +160,6 @@ priv fn markdown_sections(lines:[str]) -> Vec<MarkdownSection> {
         }
         let (level,name) = markdown_heading(line[indent..])
         if level != 0 || markdown_rule(label) || underline != 0 {
-            list = 0
             continuation = false
             paragraph = std.u64.MAX
             if level != 0 {
@@ -194,15 +167,7 @@ priv fn markdown_sections(lines:[str]) -> Vec<MarkdownSection> {
             }
             continue
         }
-        let column = markdown_list_column(line,indent)
-        if column != 0 || label.starts_with(">") {
-            list = column
-            continuation = true
-            paragraph = std.u64.MAX
-            continue
-        }
         if continuation { continue }
-        list = 0
         if paragraph == std.u64.MAX { paragraph = i }
         if chapter_name(line) {
             sections.push(MarkdownSection {first:i,last:i,level:0,title:label})

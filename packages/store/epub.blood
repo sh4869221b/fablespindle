@@ -22,13 +22,12 @@ priv struct EpubMaterials {
     manifest:str = ""
 }
 
-priv fn epub_material(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,relative:str) -> str
+priv fn publication_material_path(directory:str,relative:str) -> str
     needs {std.sys.Fs} fails {Error} {
-    if materials.images.get_cloned(relative) is .Some(image) { return image }
     if !relative.starts_with("assets/epub/") || !import_archive_path(relative) {
-        fail Error {message:"EPUB本文の素材パスが不正です"}
+        fail Error {message:"EPUB本文の素材パスが不正です: $relative"}
     }
-    let bytes = try {
+    try {
         if std.sys.Fs.lstat(directory)?.kind != .Dir { fail Error {message:"EPUB作品フォルダーが不正です"} }
         let path = directory.clone()
         let parts = std.text.split(relative,"/")
@@ -37,14 +36,23 @@ priv fn epub_material(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,
             let info = std.sys.Fs.lstat(path)?
             if i+1 == parts.len() {
                 if info.kind != .File || info.len > 134217728 {
-                    fail Error {message:"EPUB本文の素材ファイルが不正です"}
+                    fail Error {message:"EPUB本文の素材ファイルが不正です: $relative"}
                 }
-            } else if info.kind != .Dir { fail Error {message:"EPUB本文の素材フォルダーが不正です"} }
+            } else if info.kind != .Dir { fail Error {message:"EPUB本文の素材フォルダーが不正です: $relative"} }
         }
-        std.sys.Fs.read(path)?
+        path
     } catch {
         std.sys.IoError {..} => fail Error {message:"EPUB本文の素材を読み込めません: $relative"}
         e => fail e
+    }
+}
+
+priv fn epub_material(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,relative:str) -> str
+    needs {std.sys.Fs} fails {Error} {
+    if materials.images.get_cloned(relative) is .Some(image) { return image }
+    let path = publication_material_path(directory,relative)?
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError {..} => fail Error {message:"EPUB本文の素材を読み込めません: $relative"}
     }
     let (ext,mime) = if bytes.len()>=8 && std.bytes.eq(bytes[..8],[137u8,80u8,78u8,71u8,13u8,10u8,26u8,10u8]) {
         ("png","image/png")
@@ -66,12 +74,19 @@ priv struct InlineImage {
 }
 
 // Publication and archive checks must interpret the same local Markdown references.
-priv fn inline_images(line:str) -> Vec<InlineImage> {
+priv fn inline_images(line:str,skip_comments:bool=false) -> Vec<InlineImage> {
     let images = Vec.new<InlineImage>()
     if !line.contains("](<assets/epub/") { return images }
     let i = 0u64
     while i < line.len() {
         if line.byte(i) == 92 { i += 2; continue }
+        if skip_comments && line.byte(i) == 60 && line[i..].starts_with("<!--") {
+            let close = line[i+4..].find("-->") ?? line.len()
+            if close < line.len() {
+                i += 4+close+3
+                continue
+            }
+        }
         if line.byte(i) == 96 {
             let start = i
             while i < line.len() && line.byte(i) == 96 { i += 1 }
@@ -91,6 +106,8 @@ priv fn inline_images(line:str) -> Vec<InlineImage> {
         let path = close+3
         let end = path+(line[path..].find(">)") ?? line.len()-path)
         if end >= line.len() { break }
+        // A destination in angle brackets cannot continue on another line.
+        if line[path..end].contains("\n") || line[path..end].contains("\r") { i = path; continue }
         images.push(InlineImage {start:i,end:end+2,path:line[path..end].clone(),alt:line[label..close].clone()})
         i = end+2
     }

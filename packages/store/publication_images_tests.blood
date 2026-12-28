@@ -1,0 +1,133 @@
+namespace store
+
+test "EPUB import checks a cover without a manifest designation and a frontispiece before saving" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let temp = std.test.TempDir.with_prefix("spindle-import-illustrations")?
+        defer std.test.TempDir.close(move temp)?
+        let s = open(temp.path())?
+        let path = std.path.join(temp.path(),"旅.epub")
+        let png = std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?
+        for missing in ["art/front.png","art/cover.png","art/second.png",""] {
+            let zip = EpubZip {}
+            add_epub_text(mut zip,"mimetype","application/epub+zip")?
+            add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
+            add_epub_text(mut zip,"book.opf",r#"<package><metadata><title>旅</title></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>"#)?
+            add_epub_text(mut zip,"one.xhtml","""
+                <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+                <section epub:type="cover"><h1>海</h1><img src="art/cover.png"/></section>
+                <section epub:type="frontispiece"><h1>港</h1><img src="art/front.png"/><div><img src="art/second.png"/></div></section>
+                <h1>朝</h1><p>出発した。</p></body></html>
+                """)?
+            for image in ["art/cover.png","art/front.png","art/second.png"] {
+                if image != missing { add_epub_entry(mut zip,image,png)? }
+            }
+            std.sys.Fs.write(path,finish_epub(move zip)?)?
+            if !missing.is_empty() {
+                let error = try { let _ = import_epub(s,path)?; "" } catch { Error {message} => message }
+                assert error.contains(missing) && list(s)?.is_empty()
+                continue
+            }
+            let p = import_epub(s,path)?
+            assert p.chapters.len() == 1 && p.chapters[0].title == "朝" && p.chapters[0].body == "出発した。"
+            assert studio.get(p.meta,"EPUB 表紙").ends_with("art/cover.png")
+            assert studio.get(p.meta,"EPUB 口絵").ends_with("art/front.png")
+            let entries = read_epub_entries(std.sys.Fs.read(publish_epub(s,p.id)?)?)?
+            for image in ["EPUB/cover.png","EPUB/frontispiece.png"] {
+                assert std.bytes.eq(entries.get_cloned(image) ?? fail Error {message:image.clone()},png)
+            }
+        }
+    }
+}
+
+test "Markdown inline examples and incomplete destinations never consume the next line's image" {
+    let live = "![図](<assets/epub/page.png>)"
+    for before in ["![未完](<assets/epub/broken.png","<!-- $live -->","`$live`"] {
+        let images = inline_images("例 $before\r\n$live",true)
+        assert images.len() == 1 && images[0].path == "assets/epub/page.png"
+        assert images[0].start == "例 $before\r\n".len()
+    }
+}
+
+test "Markdown code in quotes and lists stops at its container and preserves the following illustration" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-markdown-code")?
+        defer std.test.TempDir.close(move temp)?
+        let example = "![例](<assets/epub/example.gif>)"
+        let live = "![図](<assets/epub/live.gif>)"
+        for block in ["> ~~~\n> $example\n> ~~~",">> ````md\n>> ```\n>> $example\n>> ````",
+                "  >   > ~~~\n  >   > $example\n  >   > ~~~","- ~~~\n  $example\n  ~~~",
+                "100. ~~~\n     $example\n     ~~~","> - ~~~\n>   $example\n>   ~~~",
+                "1. > ~~~\n   > $example\n   > ~~~",">     $example","- 項目\n\n      $example",
+                "2)\t日本語\n\t~~~\n\t$example\n\t~~~","100.\t日本語\n\t\t~~~\n\t\t$example\n\t\t~~~",
+                "> ~~~\n> $example","1. ~~~\n   $example","~~~\n> ~~~\n$example\n~~~"] {
+            assert markdown_image_links(temp.path(),block)? == block
+            let (_,chapters) = import_file_layout("# 旅\n\n## 朝\n$block\n\n## 夜\n船。",true,"旅")
+            assert chapters.len() == 2 && chapters[0].body == "$block\n\n"
+            assert chapters[1].title == "夜" && chapters[1].body == "船。"
+            let error = try { let _ = markdown_image_links(temp.path(),"$block\n$live")?; "" }
+                catch { Error {message} => message }
+            assert error.contains("assets/epub/live.gif")
+        }
+    }
+}
+
+test "Markdown resolves both EPUB images from ordinary and batch destinations without editing code or source" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let temp = std.test.TempDir.with_prefix("spindle-markdown-materials")?
+        defer std.test.TempDir.close(move temp)?
+        let s = open(temp.path())?
+        let zip = EpubZip {}
+        add_epub_text(mut zip,"mimetype","application/epub+zip")?
+        add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>"#)?
+        add_epub_text(mut zip,"OPS/book.opf",r#"<package><metadata><title>旅</title></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>"#)?
+        add_epub_text(mut zip,"OPS/one.xhtml",r#"<html><body><p>海に<img src="朝.gif" alt="朝"/>と<img src="夜%20%23%25.gif" alt="夜"/>。</p></body></html>"#)?
+        let gif = std.text.from_hex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")?
+        for image in ["OPS/朝.gif","OPS/夜 #%.gif"] { add_epub_entry(mut zip,image,gif)? }
+        let source = std.path.join(temp.path(),"海.epub")
+        std.sys.Fs.write(source,finish_epub(move zip)?)?
+        let p = import_epub(s,source)?
+        let example = "![例](<assets/epub/OPS/missing.gif>)"
+        let code = "\r\n~~~~\r\n$example\r\n~~~~\r\n`$example`\n\n    $example\n\\$example"
+        code.push("\n\n<pre class=\"example\">\n\n$example\n</pre>\n<!--\n$example\n-->")
+        code.push("\n\n説明 <!-- $example --> 注釈 <!-- $example -->")
+        code.push("\n説明 <!-- 補足\r\n$example\r\n--> 続き")
+        code.push("\n\n範囲 `例示\n$example` の終わり")
+        code.push("\n\n例 `開始\n    続き\n$example`\n\n補足 <!-- 開始\n\t中段\n$example -->")
+        code.push("\n\n> ~~~\n> $example\n> ~~~\n\n1. ```md\n   $example\n   ```")
+        p.chapters[0].body.push(code)
+        let live = "![朝](<assets/epub/OPS/朝.gif>)"
+        p.chapters[0].body.push("\n\n例 $live <!-- $live --> $live\n`<!--` $live\n\\<!-- $live -->")
+        p.chapters[0].body.push("\n\n本文\n    $live\n## $live\n    $example\n\n$live")
+        p.chapters[0].body.push("\n\n> $live\n> ~~~\n> $example\n> ~~~\n> $live\n\n- $live")
+        save(s,p)?
+        let md = publish_text(s,p.id,true)?
+        let job = studio.Job {id:new_id()?,project_id:p.id.clone(),operation:"Batch",ordinal:1,
+            options:[studio.Field {key:"完了後 Markdown",value:"On"}]}
+        let batch = publish_batch(s,job)?
+        assert batch.status == "Completed"
+        let ordered = studio.get(batch.options,"出力済み Markdown")
+        assert md != ordered
+        for path in [md,ordered] {
+            let text = std.sys.Fs.read_text(path)?
+            assert text.contains(code)
+            let link = "![朝](<../assets/epub/OPS/朝.gif>)"
+            assert text.contains("例 $link <!-- $live --> $link\n`<!--` $link\n\\<!-- $link -->")
+            assert text.contains("本文\n    $link\n## $link\n    $example\n\n$link")
+            assert text.contains("> $link\n> ~~~\n> $example\n> ~~~\n> $link\n\n- $link")
+            let exports = std.path.parent_view(path) ?? fail Error {message:"出力先がありません"}
+            for link in ["../assets/epub/OPS/朝.gif","../assets/epub/OPS/夜%20%23%25.gif"] {
+                assert text.contains("](<$link>)")
+                let file = "$exports/${epub_decode(link)?}"
+                assert std.bytes.eq(std.sys.Fs.read(file)?,gif)
+            }
+        }
+        assert load(s,p.id)?.chapters[0].body == p.chapters[0].body
+        assert std.sys.Fs.read_text(publish_text(s,p.id,false)?)?.contains(p.chapters[0].body)
+        let night = std.path.join(project_dir(s,p.id)?,"assets/epub/OPS/夜 #%.gif")
+        std.sys.Fs.rename(night,"${night}.old")?
+        let error = try { let _ = publish_text(s,p.id,true)?; "" } catch { Error {message} => message }
+        assert error.contains("assets/epub/OPS/夜 #%.gif")
+        let failed = publish_batch(s,job)?
+        assert failed.status == "Failed" && failed.error.contains("assets/epub/OPS/夜 #%.gif")
+    }
+}
