@@ -103,6 +103,7 @@ pub fn revised_chapter(mut p:Project,n:u64,replacement:str="") {
     for f in p.chapters[n].summary { p.chapters[n].stale_summary.push(f.key.clone()) }
     for f in p.chapters[n].state { p.chapters[n].stale_state.push(f.key.clone()) }
     for f in mut p.facts {
+        if f.source_chapters.contains(id) { f.superseded = true }
         if f.chapter_id != id || f.superseded { continue }
         // Preserve decisions and registered settings. Only a verified quote
         // can keep supporting an extracted identity while reanalysis is pending.

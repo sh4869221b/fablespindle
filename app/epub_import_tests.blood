@@ -59,9 +59,15 @@ test "library EPUB import opens the recovered outline and runs the normal projec
                 let _ = tick(mut b,mut l,models,disk)
             }
             pump(mut b,mut l,models,disk)?
+            assert b.work.workers.len() == 1 && b.work.jobs[0].stage == "作品情報"
+            assert b.work.workers[0].source_chapters == chapter_ids
+            app.model.answer(models,mut engine,synthesis_fixture())?
+            let _ = tick(mut b,mut l,models,disk)
+            pump(mut b,mut l,models,disk)?
             assert b.work.jobs[0].status == "Completed"
             assert b.work.project.entities.is_empty()
-            assert b.work.project.facts.len() == 1 && b.work.project.facts[0].chapter_id == chapter_ids[0]
+            assert b.work.project.facts.len() == 8 && b.work.project.facts[0].chapter_id == chapter_ids[0]
+            assert b.work.project.facts[1].source_chapters == chapter_ids && b.work.project.plot.is_empty()
             assert b.work.project.facts[0].evidence == "ミナは白い船に乗った。"
             go(mut b,.Analyze)
             action(mut b,mut l,models,disk,Action {id:"analysis-bulk"})?
@@ -94,7 +100,8 @@ test "library EPUB import opens the recovered outline and runs the normal projec
                 let _ = tick(mut b,mut l,models,disk)
             }
             pump(mut b,mut l,models,disk)?
-            assert b.work.project.facts.len() == 2 && b.work.project.facts[0].decision == "採用"
+            assert b.work.project.facts.len() == 9 && b.work.project.facts[0].decision == "採用"
+            assert b.work.project.facts[1].superseded && b.work.project.facts[1].decision == "未確認"
             assert studio.get(b.work.project.entities[0].fields,"職業").is_empty()
             action(mut b,mut l,models,disk,Action {id:"analysis-merge",index:0})?
             action(mut b,mut l,models,disk,Action {id:"confirm"})?

@@ -68,6 +68,17 @@ priv fn reconstruct_steps(mut b:Book,mut job:studio.Job) -> studio.Generation
     let steps = 0u64
     let latest = studio.Generation {id:"",project_id:"",operation:"",status:""}
     while job.status != "Completed" {
+        if job.stage == "作品情報" {
+            let (whole,opts) = step_request(b.work,b.work.project,job)?
+            assert whole.source_chapters.len() >= 2 && whole.source_chapters[0] == job.chapters[0]
+            assert whole.source_chapters[whole.source_chapters.len()-1] == job.chapters[job.chapters.len()-1]
+            assert whole.record.prompt.len()+whole.record.context.len()+opts.max_tokens.to_u64() <= opts.context.to_u64()
+            whole.record.output = synthesis_fixture()
+            whole.record.status = "生成完了"
+            latest = whole.record.clone()
+            let _ = advance_work(mut b.work.project,mut job,whole,b.work.settings)?
+            break
+        }
         let chapter = outline_find(b.work.project,job.chapter_id)
         let (run,opts) = analysis_request(b.work,b.work.project,job)?
         assert !opts.grammar.is_empty() && run.record.context.len() <= 6000

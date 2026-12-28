@@ -33,6 +33,10 @@ pub struct Fact {
     pub segment_start:u64 = std.u64.MAX
     pub observation:Option<Observation> = .None
     pub parts:Vec<u64> = []
+    // Whole-work suggestions refer to the actual sample and its generation,
+    // never to a fictitious byte range in a single chapter.
+    pub source_chapters:Vec<str> = []
+    pub source_generation:str = ""
 }
 
 test "older project JSON retains its chapters and starts without analysis or map data" {

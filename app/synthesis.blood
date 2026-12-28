@@ -1,0 +1,80 @@
+namespace app
+
+priv fn ordered_sources(p:studio.Project,ids:[str]) -> bool {
+    let next = 0u64
+    for c in p.chapters {
+        if next < ids.len() && ids[next] == c.id { next += 1 }
+    }
+    next == ids.len()
+}
+
+// Leave space for the ending of a long synopsis. Never cut an UTF-8 code point.
+priv fn synthesis_hint(text:str,limit:u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let half = (limit-3)/2
+    let start = text.floor_char_boundary(half)
+    let end = text.floor_char_boundary(text.len()-half+3)
+    "${text[..start]}…${text[end..]}"
+}
+
+priv fn chapter_hint(p:studio.Project,n:u64,j:studio.Job) -> str {
+    let c = p.chapters[n]
+    let summary = studio.get(studio.current_summary(c),"要約").trim()
+    if !summary.is_empty() && summary != "なし" { return "確定要約  $summary" }
+    let notes = ""
+    for f in p.facts {
+        if f.run_id != j.id || f.chapter_id != c.id || f.superseded || f.decision == "却下" ||
+            f.value.trim().is_empty() || f.value == "なし" || !f.detached_from.is_empty() { continue }
+        if f.category == "Summary" && f.key == "要約" { return "章要約候補  ${f.value}" }
+        if f.category == "Plot" || f.category == "Event" || (f.category == "Outline" && f.key == "要約") {
+            notes.push(" ${f.key} ${f.value}")
+        }
+    }
+    if !notes.is_empty() { return "抽出候補 $notes" }
+    "本文抜粋  ${synthesis_hint(c.body,128)}"
+}
+
+priv fn synthesis_request(p:studio.Project,j:studio.Job,info:inference.Capabilities,opts:inference.Options,prompt:str,budget:u64)
+    -> (Run,inference.Options) needs {std.sys.Random,std.sys.Clock} fails {store.Error} {
+    if !ordered_sources(p,j.chapters) { fail store.Error {message:"解析対象の章構成が変わりました。現在の本文を再解析してください"} }
+    let count = std.num.min(j.chapters.len(),budget/96)
+    if count < 2 { fail store.Error {message:"複数章の要点をまとめる文脈量が不足しています"} }
+    let part = std.num.min(480u64,budget/count)
+    let selected = Vec.new<str>()
+    let text = ""
+    // Spread samples over the entire manuscript, including both endpoints.
+    for i in 0..count {
+        let id = j.chapters[i*(j.chapters.len()-1)/(count-1)]
+        let n = outline_find(p,id)
+        if n >= p.chapters.len() || !p.chapters[n].analyzed || p.chapters[n].body.trim().is_empty() {
+            fail store.Error {message:"本文が変更されました。現在の本文を再解析してください"}
+        }
+        let label = "第${n+1}章  "
+        let hint = chapter_hint(p,n,j)
+        text.push("$label${synthesis_hint(hint,part-label.len()-1)}\n")
+        selected.push(id.clone())
+    }
+    let record = studio.Generation {id:store.new_id()?,project_id:p.id.clone(),job_id:j.id.clone(),
+        operation:"作品全体のプロット・テーマ・書誌候補",model:info.model_name.clone(),quantization:info.quantization.clone(),
+        prompt:prompt.clone(),context:text,parameters:"${info.backend}  ${opts.context} ctx  ${opts.max_tokens} tokens  temperature=${opts.temperature}  top_p=${opts.top_p}  試行 ${j.attempts}",
+        seed:opts.seed,status:"生成中",created:std.sys.Clock.wall().ns}
+    (Run {record,selected_key:"Postprocess",source_chapters:move selected,limit:opts.max_tokens},opts.clone())
+}
+
+priv fn synthesis_result(mut p:studio.Project,j:studio.Job,run:Run,fields:[studio.Field]) fails {store.Error} {
+    if run.record.job_id != j.id || run.record.project_id != p.id || run.source_chapters.len() < 2 ||
+        !ordered_sources(p,run.source_chapters) { fail store.Error {message:"作品全体の候補と参照章が一致しません"} }
+    for id in run.source_chapters {
+        let n = outline_find(p,id)
+        if !p.chapters[n].analyzed { fail store.Error {message:"参照した本文が変更されました。再解析してください"} }
+    }
+    for old in mut p.facts {
+        if !old.source_chapters.is_empty() { old.superseded = true }
+    }
+    for field in fields {
+        let plot = studio.ai.keys(.Plot).contains(field.key)
+        p.facts.push(studio.Fact {category:if plot { "Plot" } else { "Metadata" },name:"作品全体",key:field.key.clone(),value:field.value.clone(),
+            classification:"Inferred",run_id:j.id.clone(),model:run.record.model.clone(),created:run.record.created,chapter_id:"",
+            source_generation:run.record.id.clone(),source_chapters:run.source_chapters.clone()})
+    }
+}
