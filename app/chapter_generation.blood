@@ -7,15 +7,14 @@ priv fn summary_hint(fields:[studio.Field],limit:u64) -> str {
     "${value[..value.floor_char_boundary(limit-3)]}…"
 }
 
-// A section may have no state change, but an entire chapter with no
-// meaningful value must still fail the normal candidate validation.
+// A whole chapter with no changes needs explicit review before continuing.
 priv fn state_change(j:studio.Job,run:Run) -> studio.ai.StateChange {
     if run.kind != .Some(.State) { return .Required }
     if run.end < run.source.len() { return .Optional }
     if j.partial is .Some(previous) {
         for field in previous.fields { if field.value != "なし" { return .Optional } }
     }
-    .Required
+    .Review
 }
 
 // Only validated ranges enter the checkpoint. Summary events accumulate in
@@ -60,7 +59,7 @@ priv fn continue_written(mut j:studio.Job,c:studio.Chapter) {
     j.status = "Pending"
     restart_sections(mut j,c.body)
     if studio.current_summary(c).is_empty() { j.stage = "章要約" }
-    else if studio.current_state(c).is_empty() { j.stage = "物語状態" }
+    else if !c.state_unchanged && studio.current_state(c).is_empty() { j.stage = "物語状態" }
     else { next_chapter(mut j) }
 }
 

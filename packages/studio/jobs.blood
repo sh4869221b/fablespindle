@@ -47,8 +47,12 @@ pub fn job_index(jobs:[Job], id:str) -> u64 {
     jobs.len()
 }
 
+pub fn pending_unchanged(j:Job) -> bool {
+    (j.kind == "Series" || j.kind == "Batch") && j.stage == "物語状態" && get(j.options,"無変化の確認") == "On"
+}
+
 pub fn pending_plan(j: Job) -> bool {
-    j.kind == "Batch" && get(j.options,"候補の確認") == "On"
+    pending_unchanged(j) || (j.kind == "Batch" && get(j.options,"候補の確認") == "On")
 }
 
 pub fn job_change(mut j: Job, action: str) -> bool {

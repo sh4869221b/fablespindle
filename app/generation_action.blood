@@ -89,7 +89,11 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
             if kind == .Summary {
                 studio.ai.accept(mut b.work.project.chapters[n].summary,candidate)
                 b.work.project.chapters[n].stale_summary.clear()
+            } else if studio.ai.unchanged(candidate) {
+                if run.source.trim().is_empty() { fail store.Error {message:"本文が空の章は確認できません"} }
+                studio.analysis.confirm_unchanged(mut b.work.project,n)
             } else {
+                b.work.project.chapters[n].state_unchanged = false
                 studio.ai.accept(mut b.work.project.chapters[n].state,candidate)
                 b.work.project.chapters[n].stale_state.clear()
             }

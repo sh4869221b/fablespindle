@@ -258,10 +258,23 @@ pub fn reconcile(p:studio.Project,run_id:str,threshold:u32,merge_policy:str) -> 
     results
 }
 
+// Keep earlier values available for review, without copying preceding facts
+// into the chapter. The preceding chapter can itself be edited later.
+pub fn confirm_unchanged(mut p:studio.Project,n:u64) {
+    let id = p.chapters[n].id.clone()
+    p.chapters[n].state_unchanged = true
+    p.chapters[n].stale_state.clear()
+    for f in p.chapters[n].state { p.chapters[n].stale_state.push(f.key.clone()) }
+    for f in mut p.facts {
+        if f.chapter_id == id && f.decision == "採用" && target_category(f) == "State" { f.superseded = true }
+    }
+}
+
 // Resolve one chapter's reviewed changes, preferring values already adopted
 // into the chapter over extracted observations of the same field.
 pub fn chapter_state(p:studio.Project,chapter:u64) -> Vec<studio.Field> {
     let c = p.chapters[chapter]
+    if c.state_unchanged { return [] }
     let result = Vec.new<studio.Field>()
     for fact in p.facts {
         if fact.decision == "採用" && fact.observation.is_none() && fact.chapter_id == c.id && target_category(fact) == "State" &&

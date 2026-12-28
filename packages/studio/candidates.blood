@@ -4,7 +4,14 @@ namespace studio.ai
 pub enum Kind { Idea, Character, Setting, Relationship, Plot, Outline, Summary, State }
 
 @derive(Copy, Eq)
-pub enum StateChange { Required, Optional }
+pub enum StateChange { Required, Optional, Review }
+
+pub fn unchanged(candidate:Candidate) -> bool {
+    for key in keys(.State) {
+        if studio.get(candidate.fields,key) != "なし" { return false }
+    }
+    true
+}
 
 pub fn relations() -> Vec<str> {
     ["家族","友人","恋愛","敵対","ライバル","上司","部下","師弟","同僚","警戒","信頼","疑念","疎遠","和解","対立","その他"]
@@ -136,7 +143,7 @@ fn known(project: studio.Project, id: str) -> bool {
     false
 }
 
-fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, section:bool=false,
+fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, change:StateChange=.Required,
     target:str="") -> Candidate fails { Invalid } {
     if !node.is_object() { fail Invalid { kind: .Schema, message: "候補はJSONオブジェクトである必要があります" } }
     let expected = keys(kind)
@@ -202,8 +209,8 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, 
         fields.retain({ field => field.key == target })
         return Candidate {fields:move fields,refs:move refs}
     }
-    // An individual passage may contain no change to any state field.
-    if total < 4 && !(section && kind == .State) { fail Invalid { kind: .TooShort, message: "候補の内容が短すぎます" } }
+    let allowed = kind == .State && (change == .Optional || (change == .Review && meaningful == 0))
+    if total < 4 && !allowed { fail Invalid { kind: .TooShort, message: "候補の内容が短すぎます" } }
     if meaningful >= 3 {
         let first = ""
         let same = for field in fields {
@@ -223,7 +230,7 @@ pub fn validate(kind: Kind, multiple: bool, raw: str, project: studio.Project, c
         std.json.Bad { .. } => fail Invalid { kind: .Syntax, message: "JSONの構文が不正です" }
     }
     let root = doc.root()
-    if !multiple { return [parse_candidate(kind, root, project,change == .Optional,target)?] }
+    if !multiple { return [parse_candidate(kind, root, project,change,target)?] }
     if !root.is_array() || root.len() != 2 { fail Invalid { kind: .Schema, message: "異なる候補2件の配列が必要です" } }
     let candidates: Vec<Candidate> = []
     for i in 0..2 {

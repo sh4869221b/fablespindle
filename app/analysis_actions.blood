@@ -227,6 +227,7 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,_threshold:u32,existi
             },
             "State" => {
                 let previous = studio.get(studio.current_state(p.chapters[current]),f.key)
+                p.chapters[current].state_unchanged = false
                 let value = if f.value == "なし" { "なし" } else { studio.analysis.merge_state(f.key,previous,f.value) }
                 studio.set(mut p.chapters[current].state,f.key,value)
                 p.chapters[current].stale_state.retain({ key => key != f.key })

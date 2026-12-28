@@ -208,8 +208,17 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
         }
     } else if nav.dialog == "plan-review" {
         paragraph(mut f,.Overlay,mut y,b.work.confirm_text)
-        button(mut f,.Overlay,mut y,"手編集を残し、他の項目に生成案を使う","plan-keep",true)
-        button(mut f,.Overlay,mut y,"生成案を全項目に使う","plan-accept",false)
+        let i = studio.job_index(b.work.jobs,nav.key)
+        if i < b.work.jobs.len() && studio.pending_unchanged(b.work.jobs[i]) {
+            let n = outline_find(b.work.project,b.work.jobs[i].chapter_id)
+            if n < b.work.project.chapters.len() && b.work.project.chapters[n].body == b.work.jobs[i].source {
+                button(mut f,.Overlay,mut y,"変化なしを確認して再開","plan-accept",true)
+            }
+            button(mut f,.Overlay,mut y,"状態を再生成","plan-keep",false)
+        } else {
+            button(mut f,.Overlay,mut y,"手編集を残し、他の項目に生成案を使う","plan-keep",true)
+            button(mut f,.Overlay,mut y,"生成案を全項目に使う","plan-accept",false)
+        }
     } else if nav.dialog == "search-detail" {
         paragraph(mut f,.Overlay,mut y,b.work.confirm_text)
     } else if nav.dialog == "confirm" {
