@@ -315,6 +315,7 @@ priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,
         let image = epub_first_image(nodes,i,base)?
         if !image.is_empty() {
             let key = if cover { "EPUB 表紙" } else { "EPUB 口絵" }
+            let _ = sections.images.insert(image.clone())
             studio.set(mut meta,key,std.path.join(folder,image))
             let _ = sections.excluded.insert(i)
             return

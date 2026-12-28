@@ -48,7 +48,39 @@ priv fn text_boundaries(p:studio.Project,markdown:bool) -> bool {
     false
 }
 
-priv fn export_text_data(p:studio.Project,markdown:bool,named:bool) -> Vec<u8> {
+// Both ordinary and numbered Markdown files live in the project's exports
+// directory. Replace only matching destinations, retaining original line ends.
+priv fn markdown_image_links(directory:str,body:str) -> str needs {std.sys.Fs} fails {Error} {
+    let output = ""
+    let fence = ""
+    let start = 0u64
+    let cursor = 0u64
+    while start < body.len() {
+        let end = start
+        while end < body.len() && body.byte(end) != 10 && body.byte(end) != 13 { end += 1 }
+        let line = body[start..end]
+        let next = markdown_fence(line,fence)
+        if fence.is_empty() && next.is_empty() && markdown_indent(line) < 4 {
+            for image in inline_images(line) {
+                let _ = publication_material_path(directory,image.path)?
+                let finish = start+image.end-2
+                output.push(body[cursor..finish-image.path.len()])
+                output.push("../")
+                output.push(image.path.replace("%","%25").replace("#","%23").replace("?","%3F")
+                    .replace(" ","%20").replace("&","%26").replace("<","%3C").replace(">","%3E"))
+                cursor = finish
+            }
+        }
+        fence = next
+        start = end+1
+        if start < body.len() && body.byte(end) == 13 && body.byte(start) == 10 { start += 1 }
+    }
+    output.push(body[cursor..])
+    output
+}
+
+priv fn export_text_data(p:studio.Project,markdown:bool,named:bool,directory:str) -> Vec<u8>
+    needs {std.sys.Fs} fails {Error} {
     // Keep ordinary exports readable. Use explicit boundaries only when an
     // export would otherwise be ambiguous, including numbered batch filenames.
     let escaped = p.title.contains("\n") || p.title.contains("\r") ||
@@ -62,8 +94,11 @@ priv fn export_text_data(p:studio.Project,markdown:bool,named:bool) -> Vec<u8> {
         if markdown { output.push("## ") }
         output.push(text_title_line(chapter.title,escaped))
         output.push("\n\n")
-        if marked { output.push(text_escape_body(chapter.body,marker,true)) }
-        else { output.push(chapter.body) }
+        let body = if markdown && chapter.body.contains("](<assets/epub/") {
+            markdown_image_links(directory,chapter.body)?
+        } else { chapter.body }
+        if marked { output.push(text_escape_body(body,marker,true)) }
+        else { output.push(body) }
         if marked || !chapter.body.ends_with("\n") { output.push("\n") }
     }
     std.bytes.of_str(output)
@@ -83,8 +118,9 @@ priv fn publish_saved(s:ProjectStore,p:studio.Project,format:str,prefix:str) -> 
         "epub" => "epub",
         _ => fail Error { message:"対応していない出力形式です" }
     }
-    let bytes = if ext == "epub" { epub_data(p, project_dir(s,p.id)?, std.sys.Clock.wall())? }
-        else { export_text_data(p,ext == "md",!prefix.trim().is_empty()) }
+    let directory = project_dir(s,p.id)?
+    let bytes = if ext == "epub" { epub_data(p,directory,std.sys.Clock.wall())? }
+        else { export_text_data(p,ext == "md",!prefix.trim().is_empty(),directory)? }
     let path = export_destination(s,p,ext,prefix)?
     try {
         std.sys.Fs.write(path,bytes)?
