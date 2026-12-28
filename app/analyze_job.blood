@@ -27,7 +27,9 @@ priv fn analysis_job(b:Book,mode:str,scope_index:u64) -> studio.Job
     let j = new_job(s,"Analyze",studio.analysis.mode_label(kind))?
     j.stage = "本文解析"
     j.target = kind
-    if j.target == "Full Analysis" && scope_index == 1 { studio.set(mut j.options,"文体の対象","現在の章") }
+    if scope_index == 1 && (j.target == "Full Analysis" || j.target == "Reconstruct Project") {
+        studio.set(mut j.options,"文体の対象","現在の章")
+    }
     if scope_index == 4 { j.operation = "変更章の再解析" }
     let selected = s.nav.chapter
     if scope_index > 0 && selected >= s.project.chapters.len() { fail store.Error { message:"解析する章を選んでください" } }

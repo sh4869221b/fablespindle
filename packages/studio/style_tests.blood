@@ -61,3 +61,32 @@ test "writing style draft is separate from selected reusable profile and checks 
     assert restored.style_profiles.len() == 1 && restored.style_draft.is_some()
     assert field(restored,"人称") == "一人称"
 }
+
+test "soft breaks do not divide Japanese sentences, subjects, endings or decimal points" {
+    let p = studio.Project {id:"p",title:"海",chapters:[studio.Chapter {id:"c",title:"朝"}]}
+    for (flat,wrapped) in [
+        ("私は海を見た。","私は\n海を見た。"),
+        ("彼は船を待ちました。","彼\r\nは船を待ちまし\r\nた。"),
+        ("私は帰りません","私は帰りま\nせん"),
+        ("値は3.14です。次は朝だ。","値は3.\n14です。\n次は朝だ。"),
+        ("「出発しよう」","「出発し\nよう」")
+    ] {
+        p.chapters[0].body = flat.clone()
+        let a = analyze(p,"c")
+        p.chapters[0].body = wrapped.clone()
+        let b = analyze(p,"c")
+        assert std.json.encode(a.metrics) == std.json.encode(b.metrics)
+        assert studio.get(a.fields,"文末傾向") == studio.get(b.fields,"文末傾向")
+    }
+}
+
+test "style flushes unpunctuated paragraphs, conversations, chapter endings and heading boundaries" {
+    let p = studio.Project {id:"p",title:"空",chapters:[
+        studio.Chapter {id:"a",title:"朝",body:"夜が\n明けた\n\n海が光る\n「船に\n乗ろう」\n『はい』\n出る？着いた！\n夜の町"},
+        studio.Chapter {id:"b",title:"夜",body:"灯台\n## 見出し\n岬\n~~~\n境界外\n~~~\n浜辺"}
+    ]}
+    let profile = analyze(p,"")
+    assert profile.metrics.sentence_count == 10
+    assert profile.metrics.dialogue_characters == std.text.grapheme_count("「船に乗ろう」『はい』")
+    assert studio.get(profile.metrics.evidence,"過去形の文末") == "2"
+}

@@ -153,7 +153,7 @@ priv fn record_word(mut metrics:Metrics,mut distinct:Set<str>,move text:str,kind
     let _ = distinct.insert(key)
 }
 
-priv fn scan_line(mut scan:Scan,mut distinct:Set<str>,names:Map<u32,Vec<str>>,line:str) {
+priv fn scan_paragraph(mut scan:Scan,mut distinct:Set<str>,names:Map<u32,Vec<str>>,line:str) {
     let at = 0u64
     let third_end = 0u64
     let dialogue_last = false
@@ -223,20 +223,34 @@ priv fn scan_chapter(mut scan:Scan,mut distinct:Set<str>,names:Map<u32,Vec<str>>
     scan.quotes = 0
     scan.english_quote = false
     let fenced = false
+    let paragraph = ""
     for line in body.split("\n") {
         let stripped = line.trim()
-        if stripped.starts_with("```") || stripped.starts_with("~~~") { fenced = !fenced; continue }
-        if fenced || markdown_heading(stripped) { continue }
-        scan_line(mut scan,mut distinct,names,line)
+        let marker = stripped.starts_with("```") || stripped.starts_with("~~~")
+        let boundary = marker || fenced || stripped.is_empty() || markdown_heading(stripped)
+        // A Markdown soft break can split a word or inflection. Join prose
+        // before measuring it, but separate standalone lines of dialogue.
+        if !paragraph.is_empty() && (boundary || one_of(stripped,["「","『","“","\""]) ||
+            ends_any(paragraph.trim(),["」","』","”","\""])) {
+            scan_paragraph(mut scan,mut distinct,names,paragraph)
+            paragraph.clear()
+        }
+        if marker { fenced = !fenced }
+        if !boundary {
+            let end = if line.ends_with("\r") { line.len()-1 } else { line.len() }
+            paragraph.push(line[..end])
+        }
     }
+    if !paragraph.is_empty() { scan_paragraph(mut scan,mut distinct,names,paragraph) }
 }
 
-priv fn names_for_analysis(p:studio.Project) -> Map<u32,Vec<str>> {
+priv fn names_for_analysis(p:studio.Project,chapter_id:str) -> Map<u32,Vec<str>> {
     let names = Set.new<str>()
     for entity in p.entities {
         if entity.kind == "Character" { let _ = names.insert(entity.name.clone()) }
     }
     for fact in p.facts {
+        if !chapter_id.is_empty() && fact.chapter_id != chapter_id { continue }
         if fact.category == "Character" && studio.chronology.active(fact) && fact.classification == "Explicit" {
             let _ = names.insert(fact.name.clone())
         }
@@ -309,7 +323,7 @@ priv fn inferred_fields(scan:Scan) -> Vec<studio.Field> {
 pub fn analyze(p:studio.Project,chapter_id:str) -> Profile {
     let scan = Scan {}
     let distinct = Set.new<str>()
-    let names = names_for_analysis(p)
+    let names = names_for_analysis(p,chapter_id)
     let profile = Profile {scope:chapter_id.clone(),title:if chapter_id.is_empty() { "作品全体の文体候補" } else { "章の文体候補" }}
     for c in p.chapters {
         if !chapter_id.is_empty() && chapter_id != c.id { continue }
