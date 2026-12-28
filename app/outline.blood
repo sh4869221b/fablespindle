@@ -358,7 +358,14 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
             studio.normalize_chapter_title(mut ch)
             outline_set_target(mut ch,a+z)
             outline_merge_summary(mut ch,other)
-            outline_merge_state(mut ch,other)
+            if other.state_unchanged {
+                // The next chapter's stale values are retained for review
+                // only. Keep the earlier endpoint, including accepted facts
+                // whose chapter-level citations are retired by this merge.
+                for field in studio.analysis.chapter_state(b.work.project,n) {
+                    studio.set(mut ch.state,field.key,field.value)
+                }
+            } else { outline_merge_state(mut ch,other) }
             ch.state_unchanged = ch.state_unchanged && other.state_unchanged
             ch.updated = std.sys.Clock.wall().ns
             needs_review = shift_references(mut b.work.project,n+1,ChapterChange {target:ch.id.clone(),offset}) || detached

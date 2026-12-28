@@ -53,6 +53,39 @@ test "unchanged chapter needs a complete proposal and explicit review before a s
     }
 }
 
+test "unchanged chapter merge preserves the earlier endpoint despite obsolete fields in its successor" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-quiet-merge")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let id = store.new_id()?
+        b.work.project = quiet_chapters(id)
+        let fact = fact_for_test("State","章","人物状態","花は休憩中","Explicit")
+        fact.chapter_id = "a"
+        fact.decision = "採用"
+        fact.start = 0
+        fact.end = "花は灯台で休む。".len()
+        fact.evidence = "花は灯台で休む。"
+        b.work.project.facts.push(move fact)
+        studio.set(mut b.work.project.chapters[1].state,"現在地","旧市街")
+        studio.analysis.confirm_unchanged(mut b.work.project,1)
+        assert b.work.project.chapters[1].stale_state.contains("現在地")
+        editor_for(mut b,mut l,0)
+        assert outline_action(mut b,mut l,Action {id:"outline_merge"})?
+        assert outline_action(mut b,mut l,Action {id:"confirm"})?
+        store.save(db,b.work.project)?
+        let merged = store.load(store.open(temp.path())?,id)?
+        assert merged.chapters.len() == 1 && !merged.chapters[0].state_unchanged
+        assert !merged.chapters[0].stale_state.contains("現在地")
+        assert studio.get(studio.analysis.chapter_state(merged,0),"現在地") == "岬の灯台"
+        assert studio.get(studio.closing_state(merged),"人物状態") == "花は休憩中"
+        let context = studio.context.build(merged,1,"続きを執筆","続き",8192,768)?
+        assert context.contains("岬の灯台") && !context.contains("旧市街")
+    }
+}
+
 test "unchanged chapter in serial and batch production pauses through restart, then either resumes or requests fresh state" {
     provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
         for kind in ["Series","Batch"] {
