@@ -117,6 +117,9 @@ priv fn chronology_review_inspector(mut f:app.ui.Frame,s:AppState,mut side:f64) 
     chronology_fact(mut f,s,mut side,c.second)
     paragraph(mut f,.Right,mut side,"候補: ${c.suggested}（確度 ${c.confidence}%）")
     if !c.decision.is_empty() { caption(mut f,.Right,mut side,"確認結果: ${c.decision}") }
+    if !c.previous.is_empty() {
+        paragraph(mut f,.Right,mut side,"章順を変更する前の判定: ${c.previous}。現在の順序で再確認してください。")
+    }
     let decisions = studio.chronology.interpretations()
     for i in 0..decisions.len() {
         let item = card_item(.Button,decisions[i],"","chronology-decide",i)

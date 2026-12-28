@@ -81,6 +81,7 @@ pub struct SettingCandidate {
     pub second:u64
     pub suggested:str
     pub decision:str = ""
+    pub previous:str = ""
     pub severity:str
     pub confidence:u32
 }
@@ -186,13 +187,34 @@ priv fn compare_key(f:studio.Fact) -> bool {
     keys.contains(f.key)
 }
 
-priv fn review_decision(p:studio.Project,first:studio.Fact,second:studio.Fact) -> str {
+priv fn reviewed_text(p:studio.Project,f:studio.Fact) -> bool {
+    let n = chapter_index(p,f.chapter_id)
+    if n >= p.chapters.len() { return false }
+    let chapter = p.chapters[n]
+    return !chapter.deferred_revision.is_empty() || studio.analysis.citations_match(p,chapter.body,f)
+}
+
+priv fn review_decision(p:studio.Project,first:studio.Fact,second:studio.Fact) -> (str,str) {
     let a = source(first)
     let b = source(second)
-    for decision in p.chronology_reviews {
-        if same_source(decision.first,a) && same_source(decision.second,b) { return decision.interpretation.clone() }
+    // Old projects can contain both directions. The last saved decision
+    // always wins, even if an earlier one used the current chapter order.
+    let i = p.chronology_reviews.len()
+    while i > 0 {
+        i -= 1
+        let d = p.chronology_reviews[i]
+        let reverse = same_source(d.first,b) && same_source(d.second,a)
+        if !reverse && !(same_source(d.first,a) && same_source(d.second,b)) { continue }
+        let left = if reverse { 1u64 } else { 0u64 }
+        if (!d.quotes.is_empty() && (d.quotes.len() != 2 || d.quotes[left] != first.evidence ||
+            d.quotes[1-left] != second.evidence)) ||
+            (d.checked_text && (!reviewed_text(p,first) || !reviewed_text(p,second))) { return ("","") }
+        if reverse && d.interpretation != "抽出誤り" && d.interpretation != "別人物・別設定" {
+            return ("",d.interpretation.clone())
+        }
+        return (d.interpretation.clone(),"")
     }
-    ""
+    ("","")
 }
 
 pub fn setting_candidates(p:studio.Project) -> Vec<SettingCandidate> {
@@ -222,8 +244,9 @@ pub fn setting_candidates(p:studio.Project) -> Vec<SettingCandidate> {
         let before = p.facts[left]
         if before.value == f.value { continue }
         let (suggested,severity) = suggest(p,before,f)
-        results.push(SettingCandidate {first:left,second:i,suggested,severity,
-            confidence:std.num.min(before.confidence,f.confidence),decision:review_decision(p,before,f)})
+        let (decision,prior) = review_decision(p,before,f)
+        results.push(SettingCandidate {first:left,second:i,suggested,severity,decision,previous:move prior,
+            confidence:std.num.min(before.confidence,f.confidence)})
     }
     results
 }
@@ -232,9 +255,13 @@ pub fn save_interpretation(mut p:studio.Project,a:u64,b:u64,decision:str) -> boo
     if a >= p.facts.len() || b >= p.facts.len() || !interpretations().contains(decision) { return false }
     let left = source(p.facts[a])
     let right = source(p.facts[b])
-    p.chronology_reviews.retain({ d => !same_source(d.first,left) || !same_source(d.second,right) })
+    p.chronology_reviews.retain({ d => !(same_source(d.first,left) && same_source(d.second,right)) &&
+        !(same_source(d.first,right) && same_source(d.second,left)) })
     if decision == "未確認" { return true }
-    p.chronology_reviews.push(ReviewDecision {first:move left,second:move right,interpretation:decision.clone()})
+    let checked = reviewed_text(p,p.facts[a]) && reviewed_text(p,p.facts[b])
+    let quotes:Vec<str> = [p.facts[a].evidence.clone(),p.facts[b].evidence.clone()]
+    p.chronology_reviews.push(ReviewDecision {first:move left,second:move right,interpretation:decision.clone(),
+        quotes:move quotes,checked_text:checked})
     true
 }
 
