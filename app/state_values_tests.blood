@@ -69,4 +69,10 @@ test "state restoration updates a named person or item without erasing others or
     assert studio.analysis.merge_state("人物状態","こはる：負傷\nこはな：発熱","こはるは右手が回復") == "こはるは右手が回復\nこはな：発熱"
     assert studio.analysis.merge_state("人物状態","こはるは負傷\nこはなは発熱","こはるは回復") == "こはるは回復\nこはなは発熱"
     assert studio.analysis.merge_state("人物状態","ひがしが発熱\nひがたが休養","ひがし：回復") == "ひがし：回復\nひがたが休養"
+    assert studio.analysis.merge_state("人物状態","花は右手が負傷","花は回復") == "花は回復"
+    assert studio.analysis.merge_state("人物状態","こはるは負傷\nこはなは休養","こはるは右手が回復") == "こはるは右手が回復\nこはなは休養"
+    studio.set(mut p.chapters[0].state,"人物状態","花は右手が負傷")
+    studio.set(mut p.chapters[2].state,"人物状態","花は回復")
+    assert studio.get(studio.analysis.state_at(p,"c3",""),"人物状態") == "花は回復\n海は発熱"
+    assert studio.get(studio.closing_state(p),"人物状態") == "花は回復\n海は発熱"
 }
