@@ -1,0 +1,142 @@
+namespace app
+
+test "a damaged database offers a confirmed separate restore without writing on cancel invalid input or lock conflict" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-startup-restore")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let s = store.open(root)?
+        let p = studio.Project {id:store.new_id()?,title:"灯台",chapters:[
+            studio.Chapter {id:"c",title:"第一章",body:"島に船が着いた。"}]}
+        store.save(s,p)?
+        let source = store.backup(s,p.id)?
+        let folder = std.path.join(store.project_dir(s,p.id)?,"manuscript")
+        let original = std.path.join(folder,std.sys.Fs.list(folder)?[0].name)
+        let db = std.path.join(root,"app.db")
+        std.sys.Fs.rename(db,std.path.join(root,"healthy.db"))?
+        let damaged = "壊れたデータ".repeat(64)
+        std.sys.write_text(db,damaged)?
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let target = std.path.join(root,"recovered")
+        let l = app.layout.Layout {}
+        let copy_id = ""
+        for reopen in [false,true] {
+            let disk = app.disk.bus()
+            defer app.disk.release(move disk)
+            let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            b.work.enabled = true
+            scope {
+                let files = fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+                defer std.tasks.Task.join_ok(move files)
+                defer app.disk.shutdown(disk)
+                send_disk(mut b.work,disk,.Start)
+                idle_disk(mut b,mut l,disk,true)?
+                assert b.work.root.is_empty() && b.work.recovery_root == target && !b.work.opening
+                arrange(mut b,map_window(1280))
+                assert (for item in b.work.frame.items { if item.action == "restore_menu" { break true } } else { false })
+                assert (try action(mut b,mut l,models,disk,Action {id:"new"})).is_err()
+                if reopen {
+                    action(mut b,mut l,models,disk,Action {id:"open_recovered"})?
+                    idle_disk(mut b,mut l,disk)?
+                    assert b.work.library.len() == 1 && b.work.library[0].id == copy_id
+                    action(mut b,mut l,models,disk,Action {id:"open_project"})?
+                    idle_disk(mut b,mut l,disk)?
+                } else {
+                    for attempt in 0..4 {
+                        action(mut b,mut l,models,disk,Action {id:"restore_menu"})?
+                        action(mut b,mut l,models,disk,Action {id:"restore_path"})?
+                        b.field = app.editor.new(if attempt == 0 { std.path.join(root,"missing") } else { source.clone() })
+                        action(mut b,mut l,models,disk,Action {id:"apply"})?
+                        idle_disk(mut b,mut l,disk,attempt == 0)?
+                        if attempt == 0 {
+                            assert !std.sys.Fs.exists(target)? && b.work.nav.dialog.is_empty()
+                            continue
+                        }
+                        assert b.work.nav.dialog == "restore" && b.work.backup_path == source
+                        arrange(mut b,map_window(1280))
+                        let location = std.path.join(target,"projects")
+                        assert (for item in b.work.frame.items { if item.name == location { break true } } else { false })
+                        assert (for item in b.work.frame.items { if item.name == source { break true } } else { false })
+                        if attempt == 1 {
+                            action(mut b,mut l,models,disk,Action {id:"dismiss"})?
+                            assert !std.sys.Fs.exists(target)?
+                        } else if attempt == 2 {
+                            std.sys.Fs.create_dir(target)?
+                            std.sys.Fs.with_lock(std.path.join(target,"library.lock"),.ExclusiveNonBlocking) {
+                                action(mut b,mut l,models,disk,Action {id:"restore_copy"})?
+                                idle_disk(mut b,mut l,disk,true)?
+                                assert !std.sys.Fs.exists(std.path.join(target,"app.db"))? && !has_project(b.work)
+                            }?
+                        } else {
+                            action(mut b,mut l,models,disk,Action {id:"restore_copy"})?
+                            idle_disk(mut b,mut l,disk)?
+                            copy_id = b.work.project.id.clone()
+                            assert !copy_id.is_empty() && copy_id != p.id
+                        }
+                        assert std.sys.Fs.read_text(db)? == damaged && std.sys.Fs.read_text(original)? == "島に船が着いた。"
+                    }
+                }
+                assert b.work.root == target && b.work.recovery_root.is_empty()
+                assert b.work.project.id == copy_id && b.doc.body == "島に船が着いた。"
+                assert (try std.sys.Fs.with_lock(std.path.join(target,"library.lock"),.ExclusiveNonBlocking) { true }).is_err()
+                assert std.sys.Fs.read_text(db)? == damaged && std.sys.Fs.read_text(original)? == "島に船が着いた。"
+            }
+        }
+    }
+}
+
+test "a broken new project directory leaves the current work open and can be repaired in settings" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-project-path")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let s = store.open(root)?
+        let p = studio.Project {id:store.new_id()?,title:"灯台",chapters:[studio.Chapter {id:"c",title:"朝",body:"出港した。"}]}
+        store.save(s,p)?
+        let directory = store.project_dir(s,p.id)?
+        let broken = std.path.join(root,"new-books")
+        let fixed = std.path.join(root,"fixed")
+        let prefs = store.settings(s)?
+        prefs.projects = broken.clone()
+        let _ = store.set_settings(s,prefs)?
+        std.sys.Fs.rename(broken,std.path.join(root,"moved"))?
+        std.sys.write_text(broken,"別のファイル")?
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled = true
+        let l = app.layout.Layout {}
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        scope {
+            let files = fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.storage_warning.contains(broken) && b.work.library.len() == 1
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.doc.body == "出港した。" && b.work.settings.projects == broken
+            action(mut b,mut l,models,disk,Action {id:"new"})?
+            b.field.body = "第二作"
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.message.contains(broken) && b.work.project.id == p.id && b.doc.body == "出港した。"
+            assert !b.work.dirty && store.list(s)?.len() == 1 && store.settings(s)?.projects == broken
+            action(mut b,mut l,models,disk,Action {id:"settings"})?
+            action(mut b,mut l,models,disk,Action {id:"prefs-projects"})?
+            b.field.body = fixed.clone()
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.storage_warning.is_empty() && b.work.settings.projects == fixed
+            action(mut b,mut l,models,disk,Action {id:"new"})?
+            b.field.body = "第二作"
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.project.title == "第二作" && b.work.directory.starts_with("$fixed/")
+            assert store.project_dir(s,p.id)? == directory && std.sys.Fs.read_text(broken)? == "別のファイル"
+        }
+    }
+}
