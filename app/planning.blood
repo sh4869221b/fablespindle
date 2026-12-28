@@ -74,7 +74,7 @@ priv fn reverse_relation(relation: str,from:str,target:str) -> str {
     relation.clone()
 }
 
-priv fn add_link(mut entities:Vec<studio.Entity>,a:u64,b:u64,relation:str,now:i64,from_fact:bool=false) {
+priv fn add_link(mut entities:Vec<studio.Entity>,a:u64,b:u64,relation:str,now:i64,from_fact:bool=false,description:str="") {
     if a == b || a >= entities.len() || b >= entities.len() { return }
     let first = entities[a].id.clone()
     let second = entities[b].id.clone()
@@ -83,12 +83,14 @@ priv fn add_link(mut entities:Vec<studio.Entity>,a:u64,b:u64,relation:str,now:i6
     let forward_exists = for link in mut entities[a].links {
         if link.target == second && link.kind == relation {
             if configured { link.configured = true }
+            if !description.is_empty() { link.generated_description = description.clone() }
             break true
         }
     } else { false }
     let backward_exists = for link in mut entities[b].links {
         if link.target == first && link.kind == back {
             if configured { link.configured = true }
+            if !description.is_empty() { link.generated_description = description.clone() }
             break true
         }
     } else { false }
@@ -96,8 +98,10 @@ priv fn add_link(mut entities:Vec<studio.Entity>,a:u64,b:u64,relation:str,now:i6
     let second_name = entities[b].name.clone()
     reflect_link(mut entities,a,b,relation,second_name)
     reflect_link(mut entities,b,a,back,first_name)
-    if !forward_exists { entities[a].links.push(studio.Link { target:move second, kind:relation.clone(),configured }) }
-    if !back.is_empty() && !backward_exists { entities[b].links.push(studio.Link { target:move first, kind:move back,configured }) }
+    if !forward_exists { entities[a].links.push(studio.Link {
+        target:move second,kind:relation.clone(),configured,generated_description:description.clone() }) }
+    if !back.is_empty() && !backward_exists { entities[b].links.push(studio.Link {
+        target:move first,kind:move back,configured,generated_description:description.clone() }) }
     entities[a].updated = now
     entities[b].updated = now
 }
@@ -303,6 +307,9 @@ priv fn planning_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         let target = entity_index(s.project,link.target)
         let name = if target < s.project.entities.len() { s.project.entities[target].name.clone() } else { link.target.clone() }
         row(mut f,.Right,mut side,48.0,card_item(.Item,name,link.kind,"planning-follow",target))
+        if !link.generated_description.is_empty() {
+            paragraph(mut f,.Right,mut side,"採用したAIの説明（相手ID ${link.target}）\n${link.generated_description}")
+        }
         if !link.evidence.is_empty() {
             paragraph(mut f,.Right,mut side,"相手のID: ${link.target}\n関係の根拠: ${link.evidence}")
         }
@@ -443,6 +450,12 @@ priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sy
                 copy.created = now
                 copy.updated = now
                 copy.fields.retain({ field => field.key != "マインドマップID" })
+                // An existing item keeps its sole owner. Even a copied name
+                // without an ID could otherwise rebind on a later rename.
+                if copy.kind == "Character" || copy.kind == "Organization" {
+                    copy.fields.retain({ field => field.key != "所持品" })
+                    copy.links.retain({ link => link.kind != "所持品" })
+                }
                 // Keep the forward links with their evidence. add_link fills in
                 // the reverse links for the copy's new ID.
                 let links = copy.links.clone()
@@ -450,7 +463,7 @@ priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sy
                 let index = b.work.project.entities.len()-1
                 for link in links {
                     let target = entity_index(b.work.project,link.target)
-                    add_link(mut b.work.project.entities,index,target,link.kind,now)
+                    add_link(mut b.work.project.entities,index,target,link.kind,now,false,link.generated_description)
                 }
                 resolve_incoming(mut b.work.project,index,now)
                 b.work.nav.entity = index
@@ -520,7 +533,8 @@ priv fn apply_planning(mut s:AppState,kind:studio.ai.Kind,operation:str,entity_i
             s.project.entities[n].kind != "Character" || s.project.entities[target].kind != "Character" {
             fail store.Error { message:"生成対象の人物を確認できません" }
         }
-        add_link(mut s.project.entities,n,target,studio.get(candidate.fields,"関係"),std.sys.Clock.wall().ns)
+        add_link(mut s.project.entities,n,target,studio.get(candidate.fields,"関係"),std.sys.Clock.wall().ns,false,
+            studio.get(candidate.fields,"説明"))
         modified(mut s)
         return
     }
