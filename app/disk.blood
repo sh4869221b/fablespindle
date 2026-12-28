@@ -96,9 +96,16 @@ priv fn open_work(s: store.ProjectStore, move project: studio.Project) -> Reply
 }
 
 priv fn start_library(s:store.ProjectStore,root:str,open_id:str) -> Reply
-    needs {std.sys.Fs,std.sys.Clock} fails {store.Error} {
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let warning = s.startup_warning.clone()
+    try { store.resume_batches(s)? } catch {
+        store.Error {message} => {
+            if !warning.is_empty() { warning.push("\n") }
+            warning.push("一括制作の登録を再開できません。保存先を確認し、再起動してください。$message")
+        }
+    }
     .Started {jobs:store.recover_jobs(s)?,root:root.clone(),prefs:store.settings(s)?,works:store.list(s)?,
-        warning:s.startup_warning.clone(),open_id:open_id.clone()}
+        warning,open_id:open_id.clone()}
 }
 
 priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply

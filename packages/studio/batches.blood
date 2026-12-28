@@ -6,6 +6,7 @@ pub const MAX_SEED:u32 = 4294967294u32
 @derive(Show)
 pub struct Invalid { pub message:str }
 
+@derive(std.Json)
 pub struct Plan {
     pub name:str
     pub count:u64
