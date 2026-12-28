@@ -318,6 +318,19 @@ priv fn registered_nodes(entities:[studio.Entity]) -> Map<str,u64> {
     registered
 }
 
+priv fn map_link_registered(source:studio.Entity,target:studio.Entity,role:str,evidence:Option<str>) -> bool {
+    let field = relation_field(source.kind,role,target.kind)
+    if !field.is_empty() && !target.name.is_empty() && !relation_names(studio.get(source.fields,field)).contains(target.name) { return false }
+    for link in source.links {
+        if link.target != target.id || link.kind != role { continue }
+        // Registering an analysis-only link also makes it an explicit setting.
+        if source.kind == "Character" && target.kind == "Character" && !link.configured { return false }
+        if evidence is .Some(text) && link.evidence != text { return false }
+        return true
+    }
+    false
+}
+
 priv fn map_registration_needed(s:AppState) -> bool {
     if s.map.selected.is_empty() { return false }
     let registered = registered_nodes(s.project.entities)
@@ -333,13 +346,9 @@ priv fn map_registration_needed(s:AppState) -> bool {
         let .Some(z) = registered.lookup(edge.to_id) else { continue }
         let source = s.project.entities[a]
         let target = s.project.entities[z]
-        if !(for link in source.links {
-            if link.target == target.id && link.kind == edge.relation && link.evidence == edge.evidence { break true }
-        } else { false }) { return true }
+        if !map_link_registered(source,target,edge.relation,.Some(edge.evidence.clone())) { return true }
         let back = reverse_relation(edge.relation,source.kind,target.kind)
-        if !back.is_empty() && !(for link in target.links {
-            if link.target == source.id && link.kind == back { break true }
-        } else { false }) { return true }
+        if !back.is_empty() && !map_link_registered(target,source,back,.None) { return true }
     }
     false
 }
