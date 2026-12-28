@@ -62,8 +62,28 @@ priv fn markdown_underline(line:str) -> u64 {
     if at < line.len() { 0 } else if first == 61 { 1 } else { 2 }
 }
 
-// Look ahead only from a text line outside code. A bare rule, list item or
-// quoted line is not the title of an underlined heading.
+// A rule after a list or another rule does not turn that block into a title.
+priv fn markdown_block_marker(label:str) -> bool {
+    if label.is_empty() || label.starts_with(">") { return true }
+    let first = label.byte(0)
+    if first == 42 || first == 45 || first == 95 {
+        let marks = 0u64
+        for i in 0..label.len() {
+            let c = label.byte(i)
+            if c == first { marks += 1 }
+            else if c != 32 && c != 9 { marks = 0; break }
+        }
+        if marks >= 3 { return true }
+    }
+    let at = 0u64
+    while at < label.len() && at < 9 && label.byte(at) >= 48 && label.byte(at) <= 57 { at += 1 }
+    if at == 0 {
+        if first != 42 && first != 43 && first != 45 { return false }
+    } else if at == label.len() || (label.byte(at) != 46 && label.byte(at) != 41) { return false }
+    at+1 == label.len() || label.byte(at+1) == 32 || label.byte(at+1) == 9
+}
+
+// Look ahead only from a text line outside code.
 priv fn markdown_section(lines:[str],i:u64) -> (u64,str,bool) {
     let line = lines[i]
     let (level,name) = markdown_heading(line)
@@ -71,8 +91,7 @@ priv fn markdown_section(lines:[str],i:u64) -> (u64,str,bool) {
     let underline = markdown_underline(lines[i+1])
     if underline == 0 || markdown_indent(line) > 3 || markdown_underline(line) != 0 { return (0,"",false) }
     let label = line.trim()
-    if label.is_empty() || label.starts_with(">") || label.starts_with("- ") || label.starts_with("* ") ||
-        label.starts_with("+ ") || label == "***" || label == "___" { return (0,"",false) }
+    if markdown_block_marker(label) { return (0,"",false) }
     (underline,move label,true)
 }
 

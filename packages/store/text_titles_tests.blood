@@ -58,6 +58,11 @@ test "Markdown chapters accept indented ATX and setext titles without promoting 
         std.sys.write_text(path,"# 船\n\n## 朝\n\n出発。\n\n  ## 夜\n到着。")?
         let mixed = import_text(db,path)?
         assert mixed.chapters.len() == 2 && mixed.chapters[1].title == "夜"
+        let rules = "1. 乗船券を買う\n---\n2)\t荷物を預ける\n---\n*\t乗船\n---\n* * *\n---\n\n"
+        std.sys.write_text(path,"# 船\n\n朝\n---\n${rules}1.夜\n---\n到着。")?
+        let lists = import_text(db,path)?
+        assert lists.chapters.len() == 2 && lists.chapters[0].body == rules
+        assert lists.chapters[1].title == "1.夜"
         let book = studio.Project {id:new_id()?,title:"船",chapters:[
             studio.Chapter {id:"a",title:"旅",body:"朝\n===\n出航した。\n  ## 次は島\n"}
         ]}
