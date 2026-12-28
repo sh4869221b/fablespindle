@@ -1,5 +1,22 @@
 namespace store
 
+test "Markdown keeps comments and raw HTML blocks with heading examples verbatim" {
+    for block in ["<!--\n編集メモ\n---\n-->","  <!--\n\n## 非表示\n\n内容\n-->",
+        "<pre class=\"example\">\n\n  # 例\n章題の例\n===\n</PRE>",
+        "<div>\n  ## 補足\n見出し\n---\n</div>","<![CDATA[\n## 資料\n章題\n---\n]]>",
+        "<?note\n  ## 例\n?>","<script>\n\n# 例\n</script>"] {
+        let (title,chapters) = import_file_layout("# 本\n\n## 朝\n$block\n\n## 夜\n本文",true,"本")
+        assert title == "本" && chapters.len() == 2
+        assert chapters[0].title == "朝" && chapters[0].body == "$block\n\n"
+        assert chapters[1].title == "夜" && chapters[1].body == "本文"
+    }
+    let (_,after) = import_file_layout("<!-- 章題 -->\n 朝 <em>港</em>\n---\n光。\n\n 夜\n---\n月。",true,"旅")
+    assert after.len() == 3 && after[0].body == "<!-- 章題 -->\n"
+    assert after[1].title == "朝 <em>港</em>" && after[2].title == "夜"
+    let (_,matching) = import_file_layout("# 本\n\n## 朝\n\n<!--\n\n## 非表示\n\n内容\n-->\n\n## 夜\n\n本文\n",true,"本")
+    assert matching.len() == 2 && matching[0].body.contains("\n## 非表示\n")
+}
+
 test "Markdown keeps indented ATX and setext blocks inside list items across blank lines" {
     for item in ["- 項目\n\n  ## 補足\n  内容","1. 項目\n   ## 補足\n   内容",
         "- 項目\n\n  内側\n  ---\n  内容","- 項目\n  - 小項目\n\n  ## 補足\n  内容"] {
@@ -103,5 +120,11 @@ test "Markdown chapters accept indented ATX and setext titles without promoting 
         save(db,book)?
         let roundtrip = import_text(db,publish_text(db,book.id,true)?)?
         assert roundtrip.chapters.len() == 1 && roundtrip.chapters[0].body == book.chapters[0].body
+        book.chapters[0].body = "<!-- 編集中のメモ"
+        book.chapters.push(studio.Chapter {id:"b",title:"次",body:"航海。"})
+        save(db,book)?
+        let draft = import_text(db,publish_text(db,book.id,true)?)?
+        assert draft.chapters.len() == 2 && draft.chapters[0].body == book.chapters[0].body
+        assert draft.chapters[1].title == "次" && draft.chapters[1].body == "航海。"
     }
 }

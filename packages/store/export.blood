@@ -39,6 +39,9 @@ priv fn text_boundaries(p:studio.Project,markdown:bool) -> bool {
             }
             for line in lines {
                 if line.starts_with("## ") || !markdown_fence(line,"").is_empty() { return true }
+                // An unfinished comment or literal block can hide the next chapter.
+                let end = markdown_html_end(line.trim(),false)
+                if !end.is_empty() && end != "\n" && !std.text.lower(line).contains(end) { return true }
             }
         }
     }
