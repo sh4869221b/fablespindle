@@ -46,6 +46,14 @@ pub struct Mark {
 }
 
 @derive(std.Json)
+pub struct PlanReference {
+    pub id:str
+    pub name:str
+    pub chapter:bool = false
+    pub keys:Vec<str> = []
+}
+
+@derive(std.Json)
 pub struct Chapter {
     pub id: str
     pub title: str
@@ -57,6 +65,7 @@ pub struct Chapter {
     pub marks: Vec<Mark> = []
     pub analyzed: bool = false
     pub outline: Vec<Field> = []
+    pub outline_refs:Vec<PlanReference> = []
     pub summary: Vec<Field> = []
     pub state: Vec<Field> = []
     // A reader explicitly confirmed no change in this version of the chapter.
@@ -142,6 +151,7 @@ pub struct Project {
     pub idea: Vec<Field> = []
     pub entities: Vec<Entity> = []
     pub plot: Vec<Field> = []
+    pub plot_refs:Vec<PlanReference> = []
     pub plot_map_sources: Vec<PlotMapSource> = []
     pub chapters: Vec<Chapter> = []
     pub current: u64 = 0

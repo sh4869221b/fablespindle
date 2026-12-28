@@ -1,0 +1,59 @@
+namespace app
+
+priv fn outline_edit_keys() -> Vec<str> {
+    let keys = studio.ai.keys(.Outline)
+    for key in ["人物の変化","解決"] { keys.push(key.clone()) }
+    keys
+}
+
+priv fn plan_keys(candidate:studio.ai.Candidate,selected:str) -> Vec<str> {
+    if !selected.is_empty() { return [selected.clone()] }
+    let keys = Vec.new<str>()
+    for field in candidate.fields { keys.push(field.key.clone()) }
+    keys
+}
+
+// The model supplies a reference list for its whole answer. Associate it
+// with the accepted fields, never with an inferred occurrence of a name.
+priv fn plan_references(p:studio.Project,candidate:studio.ai.Candidate,selected:str)
+    -> Vec<studio.PlanReference> fails {store.Error} {
+    let keys = plan_keys(candidate,selected)
+    let refs = Vec.new<studio.PlanReference>()
+    if keys.is_empty() { return refs }
+    for id in candidate.refs {
+        let n = entity_index(p,id)
+        let c = outline_find(p,id)
+        if n < p.entities.len() {
+            refs.push(studio.PlanReference {id:id.clone(),name:p.entities[n].name.clone(),keys:keys.clone()})
+        } else if c < p.chapters.len() {
+            refs.push(studio.PlanReference {id:id.clone(),name:p.chapters[c].title.clone(),chapter:true,keys:keys.clone()})
+        } else { fail store.Error {message:"参照先が削除されました。候補を再生成してください（ID $id）"} }
+    }
+    refs
+}
+
+priv fn replace_plan_refs(mut previous:Vec<studio.PlanReference>,next:[studio.PlanReference],candidate:studio.ai.Candidate,selected:str) {
+    let keys = plan_keys(candidate,selected)
+    for link in mut previous { link.keys.retain({ key => !keys.contains(key) }) }
+    previous.retain({ link => !link.keys.is_empty() })
+    for link in next { previous.push(link.clone()) }
+}
+
+priv fn plan_reference_view(mut f:app.ui.Frame,area:app.ui.Region,p:studio.Project,mut y:f64,refs:[studio.PlanReference]) {
+    let seen = Set.new<str>()
+    let form = studio.plot_template(p)
+    for link in refs {
+        if !studio.visible_reference(link,form) || seen.contains(link.id) { continue }
+        if seen.is_empty() { caption(mut f,area,mut y,"採用した参照先") }
+        let _ = seen.insert(link.id.clone())
+        let name = "参照先なし（採用時：${link.name}）"
+        if link.chapter {
+            let n = outline_find(p,link.id)
+            if n < p.chapters.len() { name = chapter_heading(n,p.chapters[n].title) }
+        } else {
+            let n = entity_index(p,link.id)
+            if n < p.entities.len() { name = p.entities[n].name.clone() }
+        }
+        paragraph(mut f,area,mut y,"$name  ·  ID ${link.id}")
+    }
+}

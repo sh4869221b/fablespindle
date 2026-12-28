@@ -38,3 +38,8 @@ pub fn active_plot(p:Project) -> Vec<Field> {
     }
     visible
 }
+
+pub fn visible_reference(link:PlanReference,template:str) -> bool {
+    for key in link.keys { if active_plot_key(key,template) { return true } }
+    false
+}

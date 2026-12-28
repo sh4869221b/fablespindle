@@ -44,6 +44,7 @@ priv fn outline_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     if s.nav.page == .Plot {
         let template = studio.plot_template(p)
         caption(mut f,.Center,mut y,"構成テンプレート  ·  $template")
+        plan_reference_view(mut f,.Center,p,mut y,p.plot_refs)
         let stages = studio.plot_stages(template)
         for i in 0..stages.len() {
             plot_entry(mut f,p,mut y,stages[i],studio.plot_stage_key(template,stages[i]),"plot_edit_stage",i)
@@ -101,12 +102,13 @@ priv fn outline_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     button(mut f,.Right,mut side,"章を削除…","outline_delete",false)
     row(mut f,.Right,mut side,36.0,card_item(.Primary,"本文を執筆する","","outline_manuscript",n))
     caption(mut f,.Right,mut side,"章の詳細")
-    let keys = studio.ai.keys(.Outline)
+    let keys = outline_edit_keys()
     entry(mut f,.Right,mut side,keys[0],ch.title,"outline_edit",0)
     for i in 1..keys.len() {
         let key = keys[i]
         entry(mut f,.Right,mut side,key,studio.get(ch.outline,key),"outline_edit",i)
     }
+    plan_reference_view(mut f,.Right,p,mut side,ch.outline_refs)
     caption(mut f,.Right,mut side,"章 ID")
     paragraph(mut f,.Right,mut side,ch.id)
     caption(mut f,.Right,mut side,"制作状態")
@@ -265,7 +267,7 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
     } else if id == "outline_edit" {
         outline_mutable(b)?
         let n = b.work.nav.chapter
-        let keys = studio.ai.keys(.Outline)
+        let keys = outline_edit_keys()
         if n >= b.work.project.chapters.len() || cmd.index >= keys.len() { return true }
         let ch = b.work.project.chapters[n]
         let key = keys[cmd.index]
@@ -335,6 +337,7 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
             }
             ch.analyzed = false
             outline_merge_fields(mut ch.outline,other.outline)
+            for link in other.outline_refs { ch.outline_refs.push(link.clone()) }
             studio.normalize_chapter_title(mut ch)
             outline_set_target(mut ch,a+z)
             outline_merge_summary(mut ch,other)
@@ -399,7 +402,7 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
             let now = std.sys.Clock.wall().ns
             let next = studio.Chapter {
                 id:store.new_id()?, title:"${original.title}（後半）", status:original.status.clone(),
-                body:move after, outline:original.outline.clone(), created:now, updated:now
+                body:move after, outline:original.outline.clone(),outline_refs:original.outline_refs.clone(),created:now, updated:now
             }
             studio.normalize_chapter_title(mut next)
             let split = before.len()
@@ -468,6 +471,7 @@ priv fn check_plot_template(p:studio.Project,candidate:studio.ai.Candidate) fail
 priv fn apply_outline(mut b:Book,mut l:app.layout.Layout,run:Run,candidate:studio.ai.Candidate)
     needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
     if run.record.project_id != b.work.project.id { fail store.Error { message:"生成元の作品が開かれていません" } }
+    let refs = plan_references(b.work.project,candidate,run.selected_key)?
     if run.kind == .Some(.Plot) {
         if run.record.operation.contains("矛盾分析") { return }
         check_plot_template(b.work.project,candidate)?
@@ -484,6 +488,7 @@ priv fn apply_outline(mut b:Book,mut l:app.layout.Layout,run:Run,candidate:studi
             if value.is_empty() { fail store.Error { message:"部分再生成の対象が候補に含まれていません" } }
             studio.set(mut b.work.project.plot,run.selected_key,value)
         }
+        replace_plan_refs(mut b.work.project.plot_refs,refs,candidate,run.selected_key)
     } else if run.kind == .Some(.Outline) {
         let title = studio.get(candidate.fields,"タイトル")
         if title.is_empty() || title == "なし" { fail store.Error { message:"生成した章のタイトルがありません" } }
@@ -505,6 +510,7 @@ priv fn apply_outline(mut b:Book,mut l:app.layout.Layout,run:Run,candidate:studi
         for field in candidate.fields {
             if field.key != "タイトル" { studio.set(mut b.work.project.chapters[n].outline,field.key,field.value) }
         }
+        b.work.project.chapters[n].outline_refs = refs
         b.work.project.chapters[n].updated = now
         if new_chapter { editor_for(mut b,mut l,n) }
     } else { fail store.Error { message:"プロット・章構成の生成結果がありません" } }
