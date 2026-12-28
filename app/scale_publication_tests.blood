@@ -1,0 +1,76 @@
+namespace app
+
+// One long manuscript, not the independent one-chapter works in the batch test.
+test "one recovered million-character work publishes all hundred chapters through ordinary TXT Markdown and EPUB actions" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let temp = std.test.TempDir.with_prefix("spindle-long-publication")?
+        defer std.test.TempDir.close(move temp)?
+        let root = std.path.join(temp.path(),"library")
+        let s = store.open(root)?
+        let p = long_work()?
+        for c in mut p.chapters {
+            c.body.push("本日の航海記録を終えた。")
+        }
+        p.chapters[0].body.push("\n\n## 航路\n\n百の島を巡って、手紙を届ける。")
+        assert p.chapters.len() == 100
+        assert p.entities.len() >= 1000 && p.map.nodes.len() >= 1000
+        store.save(s,p)?
+        let middle = "五十番目の島で、手紙を一通受け取った。"
+        let last = "百番目の島で、最後の手紙を届けた。"
+        p.chapters[49].body.push("\n$middle")
+        p.chapters[99].body.push("\n$last")
+        store.draft(s,p)?
+        let saved = store.load(s,p.id)?
+        assert !saved.chapters[49].body.contains(middle) && !saved.chapters[99].body.contains(last)
+
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.enabled = true
+        let copies = store.open(std.path.join(temp.path(),"copies"))?
+        scope {
+            let files = fork { provide {std.mem.Arena} { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog == "recovery"
+            action(mut b,mut l,models,disk,Action {id:"recover"})?
+            assert b.work.dirty && b.work.project.chapters[49].body.ends_with(middle)
+            assert b.work.project.chapters[99].body.ends_with(last)
+            action(mut b,mut l,models,disk,Action {id:"save"})?
+            idle_disk(mut b,mut l,disk)?
+            assert !b.work.dirty && store.recovery(s,p.id)?.is_none()
+            let recovered = store.load(s,p.id)?
+            assert recovered.entities.len() == p.entities.len() && recovered.map.nodes.len() == p.map.nodes.len()
+            assert recovered.map.edges.len() == p.map.edges.len() && recovered.chapters.len() == 100
+            let chars = 0u64
+            for i in 0..p.chapters.len() {
+                let chapter = recovered.chapters[i]
+                chars += std.text.grapheme_count(chapter.body)
+                assert chapter.id == p.chapters[i].id && chapter.title == p.chapters[i].title && chapter.body == p.chapters[i].body
+            }
+            assert chars >= 1_000_000
+            go(mut b,.Export)
+            for format in [("txt",".txt"),("markdown",".md"),("epub",".epub")] {
+                action(mut b,mut l,models,disk,Action {id:format.0.clone()})?
+                idle_disk(mut b,mut l,disk)?
+                assert b.work.published.ends_with(format.1)
+                let copy = store.import_source(copies,b.work.published)?
+                assert copy.title == p.title && copy.chapters.len() == p.chapters.len()
+                for i in 0..p.chapters.len() {
+                    let chapter = p.chapters[i]
+                    assert copy.chapters[i].title == chapter.title && copy.chapters[i].body == chapter.body
+                }
+                assert copy.chapters[49].body.ends_with(middle) && copy.chapters[99].body.ends_with(last)
+                std.sys.Stdio.eprintln("format=${format.0} chars=$chars chapters=100 entities=${recovered.entities.len()} nodes=${recovered.map.nodes.len()}")
+            }
+            assert store.list(s)?.len() == 1 && store.list(copies)?.len() == 3
+        }
+    }
+}
