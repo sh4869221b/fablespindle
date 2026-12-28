@@ -7,7 +7,7 @@ test "EPUB import checks a cover without a manifest designation and a frontispie
         let s = open(temp.path())?
         let path = std.path.join(temp.path(),"旅.epub")
         let png = std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?
-        for missing in ["art/front.png","art/cover.png",""] {
+        for missing in ["art/front.png","art/cover.png","art/second.png",""] {
             let zip = EpubZip {}
             add_epub_text(mut zip,"mimetype","application/epub+zip")?
             add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
@@ -15,10 +15,10 @@ test "EPUB import checks a cover without a manifest designation and a frontispie
             add_epub_text(mut zip,"one.xhtml","""
                 <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
                 <section epub:type="cover"><h1>海</h1><img src="art/cover.png"/></section>
-                <section epub:type="frontispiece"><h1>港</h1><img src="art/front.png"/></section>
+                <section epub:type="frontispiece"><h1>港</h1><img src="art/front.png"/><div><img src="art/second.png"/></div></section>
                 <h1>朝</h1><p>出発した。</p></body></html>
                 """)?
-            for image in ["art/cover.png","art/front.png"] {
+            for image in ["art/cover.png","art/front.png","art/second.png"] {
                 if image != missing { add_epub_entry(mut zip,image,png)? }
             }
             std.sys.Fs.write(path,finish_epub(move zip)?)?

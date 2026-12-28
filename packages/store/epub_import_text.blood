@@ -228,20 +228,21 @@ priv fn epub_anchor(nodes:[EpubNode],anchor:str) -> Option<u64> {
     .None
 }
 
-priv fn epub_first_image(document:[EpubNode],at:u64,base:str) -> str fails {Error} {
+// Publishing uses the first supported image, but the entire section will
+// be excluded from the manuscript walk. Check every local image here.
+priv fn epub_illustrations(document:[EpubNode],at:u64,base:str,mut images:Set<str>,mut selected:str) fails {Error} {
     let node = document[at]
     if node.name == "img" || node.name == "image" {
         let src = epub_image_source(node)
-        if src.is_empty() { return "" }
+        if src.is_empty() { return }
         let target = epub_ref(base,src)?.path
+        let _ = images.insert(target.clone())
         let ext = std.text.lower((try std.path.extension(target)).ok() ?? "")
-        if ext == "jpg" || ext == "jpeg" || ext == "png" { return target }
+        if selected.is_empty() && (ext == "jpg" || ext == "jpeg" || ext == "png") { selected = move target }
     }
     for child in node.children {
-        let image = epub_first_image(document,child,base)?
-        if !image.is_empty() { return image }
+        epub_illustrations(document,child,base,mut images,mut selected)?
     }
-    ""
 }
 
 // A spine item can contain both navigation and chapters. Use the same
@@ -312,10 +313,10 @@ priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,
         front = label == "口絵"
     }
     if cover || front {
-        let image = epub_first_image(nodes,i,base)?
+        let image = ""
+        epub_illustrations(nodes,i,base,mut sections.images,mut image)?
         if !image.is_empty() {
             let key = if cover { "EPUB 表紙" } else { "EPUB 口絵" }
-            let _ = sections.images.insert(image.clone())
             studio.set(mut meta,key,std.path.join(folder,image))
             let _ = sections.excluded.insert(i)
             return
