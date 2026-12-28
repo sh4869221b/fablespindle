@@ -3,8 +3,8 @@ namespace app
 priv fn setting_response(kind:studio.ai.Kind,form:str,name:str,key:str,value:str) -> str {
     let fields = Vec.new<str>()
     for item in studio.ai.generation_keys(kind,form) {
-        let text = if item == "名前" { name.clone() }
-            else if item == key { value.clone() }
+        let text = if item == "名前" { name }
+            else if item == key { value }
             else if item == "説明" { "物語の設定。" }
             else if item == "登場章" || item == "関連章" || item == "初登場章" { "港" }
             else { "なし" }
@@ -44,8 +44,8 @@ test "each story bible kind generates and reviews its own fields and protects no
                 let (run,opts) = prepare_run(b.work,.Some(kind),operation,j)?
                 assert run.proposal_form == form && opts.grammar.contains(key) && run.record.prompt.contains(extra)
                 assert !opts.grammar.contains("ノート") && !opts.grammar.contains("出典")
-                let target = if editing { extra.clone() } else { key.clone() }
-                let expected = if editing { detail.clone() } else { value.clone() }
+                let target = if editing { extra } else { key }
+                let expected = if editing { detail } else { value }
                 b.work.model.output = setting_response(kind,form,name,target,expected)
                 b.work.generation.proposals = result_status(mut run,b.work.model,b.work.project,j)
                 assert b.work.generation.proposals.len() == 1
