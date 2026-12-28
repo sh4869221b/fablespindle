@@ -193,3 +193,36 @@ test "analysis bulk adoption leaves inference and conflicts for individual revie
         assert b.work.nav.page == .Manuscript && app.editor.selected(b.doc) == "港のミナ"
     }
 }
+
+test "reconstruction uses only the selected chapter for its style draft unless the whole work is requested" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project = studio.Project {id:"p",title:"海",chapters:[
+            studio.Chapter {id:"a",title:"出航",body:"私は船に乗りました。私は島へ渡りました。",updated:10},
+            studio.Chapter {id:"b",title:"到着",body:"「着いた」\n「早いね」",updated:20}],
+            style_selected:"saved",style_profiles:[studio.style.Profile {id:"saved",title:"採用中",
+                fields:[studio.Field {key:"文体",value:"常体"}]}]}
+        b.work.model.loaded = .Some(inference.Capabilities {model_name:"fake",device:"fake",backend:"fake",
+            architecture:"fake",quantization:"",context:12288})
+        b.work.nav.chapter = 1
+        for scope in [1u64,0u64] {
+            let j = analysis_job(b,"Reconstruct Project",scope)?
+            while j.status != "Completed" {
+                let (run,_) = analysis_request(b.work,b.work.project,j)?
+                run.record.output = "[]"
+                let _ = advance_work(mut b.work.project,mut j,run,b.work.settings)?
+            }
+            let .Some(profile) = b.work.project.style_draft else { assert false; return }
+            if scope == 1 {
+                assert profile.title == "到着の文体候補" && profile.scope == "b" && profile.sources.len() == 1
+                assert profile.sources[0].id == "b" && profile.metrics.dialogue_percent == 100.0
+                assert profile.metrics.sentence_count == 2 && profile.metrics.narration_characters == 0
+            } else {
+                assert profile.title == "作品全体の文体候補" && profile.scope.is_empty() && profile.sources.len() == 2
+                assert profile.metrics.sentence_count == 4 && profile.metrics.narration_characters > 0
+            }
+            assert b.work.project.style_selected == "saved" && b.work.project.style_profiles.len() == 1
+            assert studio.style.field(b.work.project,"文体") == "常体"
+        }
+    }
+}
