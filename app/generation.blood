@@ -54,8 +54,9 @@ priv fn sampling(s:AppState, context:u32) -> inference.Options fails { store.Err
     }
 }
 
-priv fn chapter_instruction(s:AppState,j:studio.Job) -> str {
+priv fn chapter_instruction(s:AppState,j:studio.Job) -> str fails {store.Error} {
     let c = s.project.chapters[s.nav.chapter]
+    let _ = outline_target(c)?
     let length = generation_value(s,4)
     let style = generation_value(s,5)
     let pov = generation_value(s,6)
@@ -142,7 +143,7 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
         catch { studio.map_ai.Invalid { message } => fail store.Error { message } }
     } else if kind is .Some(k) {
         structured_instruction(s,k,operation,multiple,id)
-    } else { chapter_instruction(s,j) }
+    } else { chapter_instruction(s,j)? }
     if kind.is_none() && j.kind != "Map" { instruction.push(studio.style.instruction(s.project,j.kind != "Rewrite")) }
     instruction.push(studio.profiles.instructions(s.settings,j))
     let derivative_state = if j.kind == "Derivative" && j.target == "続編" {
