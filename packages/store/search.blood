@@ -42,9 +42,7 @@ pub fn search_report(s:ProjectStore,query:str,project_id:str="") -> SearchReport
         }
     } catch {
         Error { message } => fail Error { message },
-        std.sys.IoError { path,kind } => fail Error { message:"検索中に原稿を読めませんでした: $path: $kind" },
         std.json.Bad { at,.. } => fail Error { message:"検索中に作品データを読めませんでした: $at" },
-        std.Malformed { at } => fail Error { message:"検索中に不正なUTF-8を検出しました: $at" },
         _ => fail Error { message:"検索中にデータベースを読めませんでした" }
     }
 }

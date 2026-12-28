@@ -176,15 +176,15 @@ priv fn chapter_path(directory: str, file: str) -> str {
     std.path.join(std.path.join(directory, "manuscript"), file)
 }
 
-priv fn load_project(row: ProjectRow, with_body: bool) -> studio.Project needs { sql.Db, std.sys.Fs } fails { sql.Error, std.json.Bad, std.sys.IoError, std.Malformed, Error } {
-    decode_project(row,chapter_rows(row.id)?,with_body)?
+priv fn load_project(row: ProjectRow, with_body: bool,current_only:bool=false) -> studio.Project needs { sql.Db, std.sys.Fs } fails { sql.Error, std.json.Bad, Error } {
+    decode_project(row,chapter_rows(row.id)?,with_body,current_only)?
 }
 
 priv fn chapter_rows(id:str) -> Vec<ChapterRow> needs { sql.Db } fails { sql.Error } {
     sql.query_as<ChapterRow>("SELECT id,file,data FROM chapters WHERE project_id=? ORDER BY position", [sql.text(id)])?
 }
 
-priv fn decode_project(row:ProjectRow, chapters:[ChapterRow], with_body:bool,current_only:bool=false) -> studio.Project needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.Malformed, Error } {
+priv fn decode_project(row:ProjectRow, chapters:[ChapterRow], with_body:bool,current_only:bool=false) -> studio.Project needs { std.sys.Fs } fails { std.json.Bad, Error } {
     let project = std.json.decode<studio.Project>(row.data)?
     if project.id != row.id { fail Error { message: "作品のIDが一致しません: ${row.id}" } }
     normalize_batch_model(mut project)
@@ -214,13 +214,11 @@ pub fn load(s: ProjectStore, id: str, current_only:bool=false) -> studio.Project
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             let row = sql.query_one<ProjectRow>("SELECT id,directory,data FROM projects WHERE id=?", [sql.text(id)])?
-            decode_project(row,chapter_rows(row.id)?,true,current_only)?
+            load_project(row,true,current_only)?
         }
     } catch {
         Error { message } => fail Error { message: message },
         std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
-        std.sys.IoError { path, kind } => fail Error { message: "ファイルの読み書きに失敗しました: ${path}: ${kind}" },
-        std.Malformed { at } => fail Error { message: "データの形式が不正です: ${at}" },
         e => fail Error { message: "作品を読み込めませんでした: ${id}: ${e}" }
     }
 }
@@ -257,8 +255,6 @@ pub fn list(s: ProjectStore) -> Vec<studio.Project> needs { std.sys.Fs, std.sys.
     } catch {
         Error { message } => fail Error { message: message },
         std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
-        std.sys.IoError { path, kind } => fail Error { message: "ファイルの読み書きに失敗しました: ${path}: ${kind}" },
-        std.Malformed { at } => fail Error { message: "データの形式が不正です: ${at}" },
         e => fail Error { message: "作品一覧を読み込めませんでした: ${e}" }
     }
 }
@@ -443,8 +439,6 @@ pub fn verify(s: ProjectStore) needs { std.sys.Fs, std.sys.Clock } fails { Error
     } catch {
         Error { message } => fail Error { message: message },
         std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
-        std.sys.IoError { path, kind } => fail Error { message: "ファイルの読み書きに失敗しました: ${path}: ${kind}" },
-        std.Malformed { at } => fail Error { message: "データの形式が不正です: ${at}" },
         e => fail Error { message: "保存データの整合性検証に失敗しました: ${e}" }
     }
 }
