@@ -130,7 +130,14 @@ pub fn cancel_slot(mut engine: Engine,index:u64) needs { Native } {
 
 pub fn cancel(mut engine: Engine) needs { Native } { cancel_slot(mut engine,0) }
 
-pub fn unload_model(mut engine: Engine) needs { Native } {
+pub fn unload_model(mut engine: Engine) needs { Native } fails { Error } {
+    if any_active(engine) { fail Error { kind:.Busy, message:"生成中です" } }
+    release_model(mut engine)
+}
+
+// Only service shutdown and cleanup after an unsuccessful load can tear
+// down the model without first checking the active generation slots.
+priv fn release_model(mut engine: Engine) needs { Native } {
     for session in mut engine.sessions { finish_session(mut session) }
     engine.sessions.clear()
     if engine.media is .Some(media) { Llama.vision_free(media) }
@@ -142,7 +149,7 @@ pub fn unload_model(mut engine: Engine) needs { Native } {
 }
 
 pub fn close(mut engine: Engine) needs { Native } {
-    unload_model(mut engine)
+    release_model(mut engine)
     close_embedding(mut engine)
     if engine.initialized {
         Llama.backend_free()
@@ -170,8 +177,7 @@ pub fn load_model(mut engine: Engine, selected: str, path: str) needs { Native, 
 }
 
 pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64) needs {Native,std.sys.Fs,std.sys.Stdio} fails {Error} {
-    if any_active(engine) { fail Error { kind: .Busy, message: "生成中です" } }
-    unload_model(mut engine)
+    unload_model(mut engine)?
     if selected == "fake" {
         engine.info = .Some(Capabilities {
             backend: "fake", device: "偽推論", model_name: "決定的偽推論",
@@ -232,10 +238,10 @@ pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64) needs {Nat
             max_sessions: if gpu && kv != 0 && total>0 { 4u64 } else { 1u64 }
         })
     } catch {
-        Error { message, kind } => { unload_model(mut engine); fail Error { message, kind } },
-        ProbeError { message, .. } => { unload_model(mut engine); fail Error { kind: .Model, message } },
-        std.sys.IoError { .. } => { unload_model(mut engine); fail Error { kind: .Model, message: "モデルファイルを開けません" } },
-        std.Malformed { .. } => { unload_model(mut engine); fail Error { kind: .Model, message: "モデルの情報を読み取れません" } }
+        Error { message, kind } => { release_model(mut engine); fail Error { message, kind } },
+        ProbeError { message, .. } => { release_model(mut engine); fail Error { kind: .Model, message } },
+        std.sys.IoError { .. } => { release_model(mut engine); fail Error { kind: .Model, message: "モデルファイルを開けません" } },
+        std.Malformed { .. } => { release_model(mut engine); fail Error { kind: .Model, message: "モデルの情報を読み取れません" } }
     }
 }
 

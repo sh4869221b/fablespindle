@@ -380,7 +380,7 @@ priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Updat
             .Loaded(move info)
         },
         .Unload => {
-            inference.unload_model(mut engine)
+            inference.unload_model(mut engine)?
             .Unloaded
         },
         .UnloadEmbedding => {
