@@ -166,8 +166,55 @@ priv fn epub_read_toc(files:[ImportedFile],items:[EpubItem],tocid:str) -> Vec<Ep
     result
 }
 
+priv fn epub_titles(nodes:[EpubNode],metadata:u64,mut p:studio.Project) {
+    // Refinements can precede or follow the titles they describe.
+    let types = Map.new<str,str>()
+    for i in nodes[metadata].children {
+        let node = nodes[i]
+        if node.name != "meta" || epub_attr(node,"property") != "title-type" { continue }
+        let ref = epub_attr(node,"refines")
+        if ref.starts_with("#") && ref.len() > 1 {
+            let _ = types.insert(ref[1..].clone(),epub_node_text(nodes,i).trim().clone())
+        }
+    }
+    let main = ""
+    let sub = ""
+    let plain = ""
+    let second = ""
+    let alternative = ""
+    for i in nodes[metadata].children {
+        if nodes[i].name != "title" { continue }
+        let value = epub_node_text(nodes,i).trim()
+        if value.is_empty() { continue }
+        let kind = types.get_cloned(epub_attr(nodes[i],"id")) ?? ""
+        if kind == "main" && main.is_empty() { main = value.clone() }
+        else if kind == "subtitle" && sub.is_empty() { sub = value.clone() }
+        else if kind.is_empty() {
+            if plain.is_empty() { plain = value.clone() }
+            else if second.is_empty() { second = value.clone() }
+        } else if kind != "subtitle" && alternative.is_empty() {
+            alternative = value.clone()
+        }
+    }
+    // Keep the legacy positional convention for untyped titles only.
+    if main.is_empty() {
+        // A book with only a short or expanded title still has a usable title.
+        main = if plain.is_empty() { alternative } else { plain }
+        if sub.is_empty() { sub = second }
+    }
+    if !main.is_empty() {
+        p.title = main.clone()
+        studio.set(mut p.meta,"EPUB タイトル",main)
+    }
+    if !sub.is_empty() {
+        studio.set(mut p.meta,"EPUB サブタイトル",sub)
+        studio.set(mut p.meta,"仮タイトル",sub)
+    }
+}
+
 priv fn epub_metadata(nodes:[EpubNode],root:u64,mut p:studio.Project) -> str fails {Error} {
     let metadata = epub_required(nodes,root,"metadata")?
+    epub_titles(nodes,metadata,mut p)
     let cover = ""
     for i in nodes[metadata].children {
         let node = nodes[i]
@@ -178,7 +225,6 @@ priv fn epub_metadata(nodes:[EpubNode],root:u64,mut p:studio.Project) -> str fai
         }
         if value.is_empty() { continue }
         let key = match node.name {
-            "title" => "EPUB タイトル",
             "creator" => "EPUB 著者",
             "language" => "EPUB 言語",
             "publisher" => "EPUB 出版社",
@@ -191,20 +237,6 @@ priv fn epub_metadata(nodes:[EpubNode],root:u64,mut p:studio.Project) -> str fai
             _ => ""
         }
         if key.is_empty() { continue }
-        if node.name == "title" {
-            let subtitle = false
-            let id = epub_attr(node,"id")
-            for m in nodes[metadata].children {
-                if nodes[m].name == "meta" && !id.is_empty() && epub_attr(nodes[m],"refines") == "#$id" &&
-                    epub_attr(nodes[m],"property") == "title-type" && epub_node_text(nodes,m).trim() == "subtitle" { subtitle = true }
-            }
-            if subtitle || !studio.get(p.meta,key).is_empty() {
-                studio.set(mut p.meta,"EPUB サブタイトル",value)
-                studio.set(mut p.meta,"仮タイトル",value)
-                continue
-            }
-            p.title = value.clone()
-        }
         let old = studio.get(p.meta,key)
         let joined = if old.is_empty() { value.clone() } else { "$old、$value" }
         studio.set(mut p.meta,key,joined)

@@ -1,0 +1,83 @@
+namespace store
+
+test "EPUB structure uses the OPS namespace for toc anchors, chapters and colophon, never the literal prefix" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let temp = std.test.TempDir.with_prefix("spindle-epub-namespace")?
+        defer std.test.TempDir.close(move temp)?
+        let s = open(temp.path())?
+        for prefix in ["epub","ep"] {
+            let zip = EpubZip {}
+            add_epub_text(mut zip,"mimetype","application/epub+zip")?
+            add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
+            add_epub_text(mut zip,"book.opf","""
+                <package><metadata><title>海</title></metadata>
+                <manifest><item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/>
+                <item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="one"/></spine></package>
+                """)?
+            add_epub_text(mut zip,"nav.xhtml","""
+                <html xmlns:${prefix}="http://www.idpf.org/2007/ops"><body>
+                <nav xmlns:epub="urn:other" epub:type="toc"><a href="one.xhtml#b">別の目次</a></nav>
+                <nav ${prefix}:type="toc"><ol><li><a href="one.xhtml#a">朝</a></li>
+                <li><a href="one.xhtml#b">夕</a></li></ol></nav>
+                </body></html>
+                """)?
+            add_epub_text(mut zip,"one.xhtml","""
+                <html xmlns:${prefix}="http://www.idpf.org/2007/ops"><body>
+                <section ${prefix}:type="chapter" id="a"><p>太陽<span ${prefix}:type="pagebreak">1</span>が昇る。</p></section>
+                <section ${prefix}:type="chapter" id="b"><p>日が沈む。</p>
+                <section xmlns:epub="urn:other" epub:type="colophon"><p>月が出た。</p></section></section>
+                <section ${prefix}:type="colophon"><h1>奥付</h1><p>初版</p></section>
+                </body></html>
+                """)?
+            let path = std.path.join(temp.path(),"$prefix-book.epub")
+            std.sys.Fs.write(path,finish_epub(move zip)?)?
+            let p = import_epub(s,path)?
+            assert studio.get(p.meta,"EPUB 取込目次") == "朝\n夕"
+            assert p.chapters.len() == 2
+            assert p.chapters[0].title == "朝" && p.chapters[0].body == "太陽が昇る。"
+            assert p.chapters[1].title == "夕" && p.chapters[1].body == "日が沈む。\n\n月が出た。"
+            assert studio.get(p.meta,"EPUB 奥付") == "初版"
+        }
+    }
+}
+
+test "EPUB title refinements survive reordering, alternatives, republication and untyped legacy titles" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let temp = std.test.TempDir.with_prefix("spindle-epub-titles")?
+        defer std.test.TempDir.close(move temp)?
+        let s = open(temp.path())?
+        let path = std.path.join(temp.path(),"book.epub")
+        let main = r#"<dc:title id="m">海の旅</dc:title>"#
+        let sub = r#"<dc:title id="s">船長の記録</dc:title>"#
+        let short = r#"<dc:title id="a">旅</dc:title>"#
+        let short_type = r##"<meta refines="#a" property="title-type">short</meta>"##
+        let main_type = r##"<meta refines="#m" property="title-type">main</meta>"##
+        let sub_type = r##"<meta refines="#s" property="title-type">subtitle</meta>"##
+        let types = "$short_type$main_type$sub_type"
+        let other = "<dc:title id=\"b\">別題</dc:title><meta refines=\"#b\" property=\"title-type\">expanded</meta>"
+        let legacy = "<dc:title>海の旅</dc:title>"
+        let only_alternative = "<dc:title id=\"a\">海の旅</dc:title><meta refines=\"#a\" property=\"title-type\">expanded</meta>"
+        for titles in ["$short$main$sub$types$other","$types$sub$short$main$other","$main$sub$short$types",
+                "$short_type$main_type$short$main",legacy,"$legacy<dc:title>船長の記録</dc:title>",only_alternative,
+                "$short$short_type$legacy","$sub$sub_type$legacy"] {
+            let zip = EpubZip {}
+            add_epub_text(mut zip,"mimetype","application/epub+zip")?
+            add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
+            add_epub_text(mut zip,"book.opf","""
+                <package><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">$titles</metadata>
+                <manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="one"/></spine></package>
+                """)?
+            add_epub_text(mut zip,"one.xhtml","<html><body><h1>朝</h1><p>出発。</p></body></html>")?
+            std.sys.Fs.write(path,finish_epub(move zip)?)?
+            let p = import_epub(s,path)?
+            let again = import_epub(s,publish_epub(s,p.id)?)?
+            let subtitle = if titles.contains("船長の記録") { "船長の記録" } else { "" }
+            for book in [p,again] {
+                assert book.title == "海の旅" && studio.get(book.meta,"EPUB タイトル") == "海の旅"
+                assert studio.get(book.meta,"EPUB サブタイトル") == subtitle && studio.get(book.meta,"仮タイトル") == subtitle
+            }
+        }
+    }
+}

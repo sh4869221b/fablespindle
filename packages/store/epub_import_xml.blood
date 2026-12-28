@@ -61,11 +61,18 @@ priv fn epub_parse(bytes:[u8],path:str) -> Vec<EpubNode> needs {ImportXml,std.Un
                 let attr = ImportXml.first_attr(reader)
                 if attr == 1 {
                     loop {
-                        let name = if xml_text(ImportXml.local(reader))? == "href" &&
-                            xml_text(ImportXml.namespace_uri(reader))? == "http://www.w3.org/1999/xlink" {
-                            "xlink:href"
-                        } else { xml_text(ImportXml.name(reader))? }
-                        node.attrs.push(studio.Field {key:name,value:xml_text(ImportXml.value(reader))?})
+                        let local = xml_text(ImportXml.local(reader))?
+                        let uri = xml_text(ImportXml.namespace_uri(reader))?
+                        let qualified = xml_text(ImportXml.name(reader))?
+                        // Prefixes are local aliases, including when an unrelated
+                        // namespace reuses the literal prefix "epub".
+                        let name = if local == "type" && uri == "http://www.idpf.org/2007/ops" { "epub:type" }
+                            else if local == "href" && uri == "http://www.w3.org/1999/xlink" { "xlink:href" }
+                            else if qualified == "epub:type" || qualified == "xlink:href" { "" }
+                            else { qualified }
+                        if !name.is_empty() {
+                            node.attrs.push(studio.Field {key:name,value:xml_text(ImportXml.value(reader))?})
+                        }
                         if ImportXml.next_attr(reader) != 1 { break }
                     }
                     let _ = ImportXml.parent(reader)
