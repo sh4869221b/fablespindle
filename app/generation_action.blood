@@ -72,12 +72,13 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
             }
             let plot = Vec.new<studio.Field>()
             check_plot_template(b.work.project,candidate)?
+            let refs = plan_references(b.work.project,candidate,"")?
             studio.ai.accept(mut plot,candidate)
             studio.set(mut plot,"構成テンプレート",studio.plot_template(b.work.project))
             run.record.status = "派生作品に採用"
             run.record.proposal = .None
             send_disk(mut b.work,disk,.Derive {parent:run.record.project_id.clone(),relation:run.derivative.clone(),
-                plot:move plot,state:run.derivative_state.clone(),record:run.record.clone()})
+                plot:move plot,refs:move refs,state:run.derivative_state.clone(),record:run.record.clone()})
             b.work.opening = true
             return
         }

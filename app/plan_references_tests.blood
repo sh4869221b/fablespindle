@@ -1,0 +1,165 @@
+namespace app
+
+test "confirmed chapter references move with a merge and a split at zero but leave parent IDs alone" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-merged-plan")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        let b = selection_book("最初の港。")
+        let l = app.layout.Layout {}
+        let link = studio.PlanReference {id:"later",name:"次の港",chapter:true,keys:["目的"]}
+        b.work.project.id = store.new_id()?
+        b.work.project.plot_refs = [link.clone(),studio.PlanReference {id:"later",name:"親の港",chapter:true,keys:["目的"],
+            parent:.Some(studio.ParentChapter {project_id:"parent",title:"航路"})}]
+        b.work.project.chapters.push(studio.Chapter {id:"later",title:"次の港",body:"再会した。",outline_refs:[link.clone()]})
+        b.work.project.chapters.push(studio.Chapter {id:"third",title:"海峡",outline_refs:[link.clone()]})
+        assert outline_action(mut b,mut l,Action {id:"outline_merge"})?
+        assert outline_action(mut b,mut l,Action {id:"confirm"})?
+        store.save(db,b.work.project)?
+        let p = store.load(db,b.work.project.id)?
+        assert p.chapters.len() == 2 && p.plot_refs[0].id == "c" && p.plot_refs[1].id == "later"
+        for ch in p.chapters { assert ch.outline_refs[0].id == "c" }
+        assert outline_action(mut b,mut l,Action {id:"outline_split"})?
+        b.field = app.editor.new("0")
+        assert outline_action(mut b,mut l,Action {id:"apply"})?
+        let target = b.work.project.chapters[1].id.clone()
+        assert target != "c" && b.work.project.chapters[1].body.contains("再会した。")
+        assert b.work.project.plot_refs[0].id == target && b.work.project.plot_refs[1].id == "later"
+        for ch in b.work.project.chapters { assert ch.outline_refs[0].id == target }
+    }
+}
+
+test "derivative plot references distinguish the parent snapshot from copied or newly created local chapters" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-parent-plan")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        let parent = studio.Project {id:store.new_id()?,title:"雪の中",chapters:[
+            studio.Chapter {id:"shared",title:"山道",body:"首をかしげた。",state:[studio.Field {key:"位置",value:"山頂"}],
+                summary:[studio.Field {key:"要約",value:"船長を見つけた。"},studio.Field {key:"概要",value:"古い情報"}],
+                stale_summary:["概要"]}]}
+        store.save(db,parent)?
+        let proposal = studio.ai.Candidate {refs:["shared"],fields:[studio.Field {key:"結末",value:"船長と別れる。"}]}
+        let refs = plan_references(parent,proposal,"")?
+        for kind in studio.derivative_types() {
+            let saved = store.derive_project(db,parent.id,kind,proposal.fields,.None,refs)?
+            let p = store.load(db,saved.id)?
+            assert p.plot_refs.len() == 1 && p.plot_refs[0].id == "shared"
+            if !p.chapters.is_empty() {
+                assert p.plot_refs[0].parent.is_none() && p.chapters[0].id == "shared"
+                continue
+            }
+            assert p.plot_refs[0].parent is .Some(origin) && origin.project_id == parent.id
+            p.chapters.push(studio.Chapter {id:"shared",title:"別の章"})
+            let text = studio.context.build(p,0,"単章生成","次の旅",8192,768)?
+            assert text.contains("船長を見つけた。") && text.contains("山道") && text.contains(parent.id)
+            assert !text.contains("古い情報") && !text.contains("首をかしげた。")
+            let f = app.ui.Frame {}
+            app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:false})
+            let y = 10.0
+            plan_reference_view(mut f,.Center,p,mut y,p.plot_refs)
+            assert (for item in f.items {
+                if item.name.contains("親作品「雪の中」") && item.name.contains("山道") && !item.name.contains("別の章") { break true }
+            } else { false })
+        }
+        parent.chapters.clear()
+        store.save(db,parent)?
+        assert (try store.derive_project(db,parent.id,"外伝",proposal.fields,.None,refs)).is_err()
+    }
+}
+
+test "adopted plot and outline references follow stable IDs through save, rename, partial edits and deletion" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-proposal-ids")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        let l = app.layout.Layout {}
+        for kind in [studio.ai.Kind.Plot,.Outline] {
+            let b = selection_book("二人は町で会った。")
+            b.work.project.id = store.new_id()?
+            b.work.project.entities = [
+                studio.Entity {id:"other-id",name:"葵",updated:50,fields:[studio.Field {key:"職業",value:"仕立屋"}]},
+                studio.Entity {id:"chosen-id",name:"葵",fields:[studio.Field {key:"職業",value:"航海士"}]}]
+            let op = if kind == .Plot { "プロットを生成" } else { "章構成を再生成" }
+            let j = request_job(b.work,.Some(kind),op)?
+            let (run,_) = prepare_run(b.work,.Some(kind),op,j)?
+            b.work.model.output = response(kind).replace("[]","[\"chosen-id\"]").replace("郵便船が島に帰る","葵の帰郷を描く").replace("配達員が灯台に着く。","葵が灯台に着く。")
+            let choices = result_status(mut run,b.work.model,b.work.project,j)
+            assert choices.len() == 1 && choices[0].refs[0] == "chosen-id"
+            apply_outline(mut b,mut l,run,choices[0])?
+            if kind == .Plot {
+                let one = Run {kind:.Some(.Plot),record:run.record.clone(),selected_key:"結末"}
+                apply_outline(mut b,mut l,one,studio.ai.Candidate {fields:[studio.Field {key:"結末",value:"店を開いた。"}],refs:[]})?
+                assert b.work.project.plot_refs.len() == 1 && !b.work.project.plot_refs[0].keys.contains("結末")
+            }
+            rename_entity(mut b.work.project,1,"花",12)
+            store.save(db,b.work.project)?
+            b.work.project = store.load(db,b.work.project.id)?
+            let refs = if kind == .Plot { b.work.project.plot_refs.clone() } else { b.work.project.chapters[0].outline_refs.clone() }
+            assert refs.len() == 1 && refs[0].id == "chosen-id" && refs[0].name == "葵"
+            let context = studio.context.build(b.work.project,0,"単章生成","執筆",8192,768)?
+            assert context.contains("chosen-id") && context.contains("航海士") && context.contains("花")
+            assert !context.contains("other-id") && !context.contains("仕立屋")
+            let explicit = studio.context.build(b.work.project,0,"単章生成","ID=other-id も登場させる",8192,768)?
+            assert explicit.contains("other-id") && explicit.contains("仕立屋") && explicit.contains("航海士")
+            let similar = studio.context.build(b.work.project,0,"単章生成","ID=other-id-2",8192,768)?
+            assert !similar.contains("仕立屋")
+            b.work.nav.page = if kind == .Plot { .Plot } else { .Outline }
+            let frame = app.ui.Frame {}
+            let y = 20.0
+            let side = 20.0
+            app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+            outline_view(mut frame,b.work,mut y,mut side)
+            assert (for item in frame.items { if item.name.contains("花") && item.name.contains("chosen-id") { break true } } else { false })
+            b.work.project.entities.retain({ e => e.id != "chosen-id" })
+            store.save(db,b.work.project)?
+            b.work.project = store.load(db,b.work.project.id)?
+            let after = studio.context.build(b.work.project,0,"単章生成","執筆",8192,768)?
+            assert !after.contains("other-id") && !after.contains("仕立屋")
+            assert (try apply_outline(mut b,mut l,run,choices[0])).is_err()
+            let hits = Vec.new<studio.semantic.Hit>()
+            for chunk in studio.semantic.chunks(b.work.project) {
+                if chunk.kind == "Entity" { hits.push(studio.semantic.Hit {source:chunk.clone(),similarity:0.99,rank:0.99}) }
+            }
+            assert !hits.is_empty() && studio.context.semantic_rank(b.work.project,0,"葵",hits).is_empty()
+            let named = studio.context.semantic_rank(b.work.project,0,"ID=other-id の人物を使う",hits)
+            assert !named.is_empty() && named[0].source.target_id == "other-id"
+            assert studio.context.semantic_rank(b.work.project,0,"ID=new-other-id",hits).is_empty()
+        }
+    }
+}
+
+test "reverse engineered character change and resolution are editable in chapter detail and feed writing after reload" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-outline-details")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        let b = selection_book("港のミナは決心した。")
+        let l = app.layout.Layout {}
+        b.work.project.id = store.new_id()?
+        b.work.project.chapters[0].id = "c1"
+        b.work.nav.page = .Outline
+        for key in ["人物の変化","解決"] {
+            let i = b.work.project.facts.len()
+            b.work.project.facts.push(fact_for_test("Outline","章",key,"$key の候補","Inferred"))
+            apply_analysis_fact(mut b.work.project,i,75,"",false)?
+            let frame = app.ui.Frame {}
+            let y = 20.0
+            let side = 20.0
+            app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+            outline_view(mut frame,b.work,mut y,mut side)
+            let index = for item in frame.items {
+                if item.action == "outline_edit" && item.name == key && item.value == "$key の候補" { break item.index }
+            } else { std.u64.MAX }
+            assert index != std.u64.MAX && outline_action(mut b,mut l,Action {id:"outline_edit",index})?
+            assert b.field.body == "$key の候補"
+            b.field = app.editor.new("$key の編集済み内容")
+            assert outline_action(mut b,mut l,Action {id:"apply"})?
+        }
+        store.save(db,b.work.project)?
+        let saved = store.load(db,b.work.project.id)?
+        let context = studio.context.build(saved,0,"単章生成","次の場面",8192,768)?
+        assert context.contains("人物の変化 の編集済み内容") && context.contains("解決 の編集済み内容")
+        assert !context.contains("の候補")
+    }
+}

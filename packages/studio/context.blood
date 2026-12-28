@@ -126,8 +126,77 @@ fn linked_chapter(entity:studio.Entity,id:str) -> bool {
     false
 }
 
+priv struct PlanFocus {
+    ids:Set<str> = Set.new<str>()
+    names:Set<str> = Set.new<str>()
+    chapters:Set<str> = Set.new<str>()
+    titles:Set<str> = Set.new<str>()
+}
+
+priv fn id_byte(b:u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95
+}
+
+priv fn explicit_id(text:str,id:str) -> bool {
+    if id.is_empty() { return false }
+    let at = 0u64
+    while at < text.len() {
+        let start = at+(text[at..].find(id) ?? return false)
+        at = start+id.len()
+        if (start == 0 || !id_byte(text.byte(start-1))) && (at == text.len() || !id_byte(text.byte(at))) { return true }
+    }
+    false
+}
+
+priv fn focus_link(mut plan:PlanFocus,link:studio.PlanReference) {
+    if link.parent.is_some() { return }
+    if link.chapter {
+        let _ = plan.chapters.insert(link.id.clone())
+        let _ = plan.titles.insert(link.name.clone())
+    } else {
+        let _ = plan.ids.insert(link.id.clone())
+        let _ = plan.names.insert(link.name.clone())
+    }
+}
+
+// A name captured at adoption prevents a later namesake silently taking the
+// place of a renamed or deleted reference. Only IDs establish a positive match.
+priv fn plan_focus(p:studio.Project,chapter:u64,subject:str,instruction:str) -> PlanFocus {
+    let plan = PlanFocus {}
+    let form = studio.plot_template(p)
+    for link in p.plot_refs {
+        if studio.visible_reference(link,form) { focus_link(mut plan,link) }
+    }
+    if chapter < p.chapters.len() {
+        for link in p.chapters[chapter].outline_refs { focus_link(mut plan,link) }
+    }
+    if !plan.names.is_empty() {
+        for e in p.entities {
+            if plan.ids.contains(e.id) { let _ = plan.names.insert(e.name.clone()) }
+        }
+        if !subject.is_empty() { let _ = plan.ids.insert(subject.clone()) }
+        for e in p.entities {
+            if plan.names.contains(e.name) && explicit_id(instruction,e.id) { let _ = plan.ids.insert(e.id.clone()) }
+        }
+    }
+    if !plan.titles.is_empty() {
+        for c in p.chapters {
+            if plan.chapters.contains(c.id) { let _ = plan.titles.insert(c.title.clone()) }
+        }
+    }
+    plan
+}
+
+priv fn namesake(plan:PlanFocus,e:studio.Entity) -> bool {
+    !e.name.is_empty() && plan.names.contains(e.name) && !plan.ids.contains(e.id)
+}
+
+priv fn same_title(plan:PlanFocus,c:studio.Chapter,instruction:str) -> bool {
+    !c.title.is_empty() && plan.titles.contains(c.title) && !plan.chapters.contains(c.id) && !explicit_id(instruction,c.id)
+}
+
 fn entity_scores(p: studio.Project, chapter: u64, instruction: str, analysis: bool, operation: str,
-    subject:str = "") -> Vec<u32> {
+    plan:PlanFocus,subject:str = "") -> Vec<u32> {
     let scores = Vec.filled<u32>(p.entities.len(),0)
     let focus = instruction.clone()
     focus.push(" ")
@@ -150,7 +219,8 @@ fn entity_scores(p: studio.Project, chapter: u64, instruction: str, analysis: bo
     let active = studio.active_plot(p)
     for i in 0..p.entities.len() {
         let entity = p.entities[i]
-        let score = 0u32
+        if namesake(plan,entity) { continue }
+        let score = if plan.ids.contains(entity.id) { 512u32 } else { 0u32 }
         if mentions(instruction,entity) { score += 100 }
         if mentions(focus,entity) { score += 60 }
         if chapter < p.chapters.len() {
@@ -172,6 +242,7 @@ fn entity_scores(p: studio.Project, chapter: u64, instruction: str, analysis: bo
     let direct = Vec.new<u64>()
     for j in 0..p.entities.len() { if scores[j] >= 15 { direct.push(j) } }
     for i in 0..p.entities.len() {
+        if namesake(plan,p.entities[i]) { continue }
         for j in direct {
             if i != j && related(p.entities[i],p.entities[j]) {
                 scores[i] += 40
@@ -193,13 +264,13 @@ fn entity_title(kind: str) -> str {
     }
 }
 
-fn entities(mut text: str, limit: u64, p: studio.Project, scores: [u32]) {
+fn entities(mut text: str, limit: u64, p: studio.Project, scores: [u32],plan:PlanFocus) {
     let added = Vec.filled<bool>(p.entities.len(),false)
     let count = 0u64
     while count < 8 && text.len()+24 < limit {
         let best = p.entities.len()
         for i in 0..p.entities.len() {
-            if added[i] { continue }
+            if added[i] || namesake(plan,p.entities[i]) { continue }
             if best == p.entities.len() || scores[i] > scores[best] ||
                 (scores[i] == scores[best] && p.entities[i].updated > p.entities[best].updated) {
                 best = i
@@ -287,7 +358,18 @@ fn chapter_mentioned(chapter: studio.Chapter, value: str) -> bool {
         (chapter.id.len() >= 2 && value.contains(chapter.id))
 }
 
-fn summaries(mut text: str, limit: u64, p: studio.Project, chapter: u64, instruction: str, scores: [u32]) {
+fn summaries(mut text: str, limit: u64, p: studio.Project, chapter: u64, instruction: str, scores: [u32],plan:PlanFocus) {
+    let form = studio.plot_template(p)
+    let cap = if chapter > 0 { text.len()+(limit-text.len())/2 } else { limit }
+    for link in p.plot_refs {
+        if link.parent is .Some(parent) && studio.visible_reference(link,form) {
+            // Only local sources may publish an ID= marker for new proposals.
+            let before = text.len()
+            line(mut text,cap,"[親作品の章（採用時） / 作品=${parent.project_id} / 章=${link.id}]",
+                "「${parent.title}」${link.name}",128)
+            if text.len() > before { fields(mut text,cap,parent.summary,240,true) }
+        }
+    }
     let end = std.num.min(chapter,p.chapters.len())
     let recent = end
     while recent > 0 {
@@ -302,9 +384,10 @@ fn summaries(mut text: str, limit: u64, p: studio.Project, chapter: u64, instruc
     let relevant = Vec.new<u64>()
     for j in 0..p.entities.len() { if scores[j] >= 35 { relevant.push(j) } }
     for i in 0..end {
-        if i == recent || !has_summary(p.chapters[i]) { continue }
+        if i == recent || !has_summary(p.chapters[i]) || same_title(plan,p.chapters[i],instruction) { continue }
         let previous = p.chapters[i]
-        let score = if chapter_mentioned(previous,instruction) { 100u32 } else { 0u32 }
+        let score = if plan.chapters.contains(previous.id) { 512u32 } else { 0u32 }
+        if chapter_mentioned(previous,instruction) { score += 100 }
         if chapter < p.chapters.len() {
             for field in p.chapters[chapter].outline {
                 if chapter_mentioned(previous,field.value) { score += 60; break }
@@ -330,7 +413,7 @@ fn summaries(mut text: str, limit: u64, p: studio.Project, chapter: u64, instruc
     while index > 0 && count < 2 && text.len()+25 < limit {
         index -= 1
         let c = p.chapters[index]
-        if !has_summary(c) { continue }
+        if !has_summary(c) || (index != recent && same_title(plan,c,instruction)) { continue }
         count += 1
         let cap = std.num.min(limit,text.len()+std.num.max(120,(limit-text.len())/2))
         add_summary(mut text,cap,c)
@@ -378,12 +461,13 @@ pub fn build_range(p: studio.Project, chapter: u64, operation: str, instruction:
     if chapter == 0 || p.chapters.is_empty() {
         state(mut text,section_end(text,budget,15),p,chapter)
     }
-    let scores = entity_scores(p,chapter,instruction,analysis,operation,subject)
+    let plan = plan_focus(p,chapter,subject,instruction)
+    let scores = entity_scores(p,chapter,instruction,analysis,operation,plan,subject)
     if analysis && chapter < p.chapters.len() {
         end = excerpt(mut text,section_end(text,budget,45),p.chapters[chapter],false,start)
         if end == start { fail TooLong {message:"要約・状態更新の対象本文と文脈量を確認してください"} }
     }
-    if entity_edit { entities(mut text,section_end(text,budget,36),p,scores) }
+    if entity_edit { entities(mut text,section_end(text,budget,36),p,scores,plan) }
     metadata(mut text,section_end(text,budget,if idea { 25 } else if writing || analysis { 10 } else { 12 }),p,writing)
     if !analysis && !writing && !p.idea.is_empty() {
         let cap = section_end(text,budget,if idea { 32 } else { 12 })
@@ -413,7 +497,7 @@ pub fn build_range(p: studio.Project, chapter: u64, operation: str, instruction:
         state(mut text,section_end(text,budget,if writing { 15 } else if analysis { 8 } else { 6 }),p,chapter)
     }
     if !entity_edit {
-        entities(mut text,section_end(text,budget,if analysis { 12 } else if writing { 20 } else { 22 }),p,scores)
+        entities(mut text,section_end(text,budget,if analysis { 12 } else if writing { 20 } else { 22 }),p,scores,plan)
     }
     if writing {
         if recent_index(p,chapter) is .Some(index) {
@@ -426,7 +510,7 @@ pub fn build_range(p: studio.Project, chapter: u64, operation: str, instruction:
         line(mut text,plot_limit,"[プロット]","既存の構成",40)
         fields(mut text,plot_limit,visible,140)
     }
-    summaries(mut text,section_end(text,budget,if analysis || writing { 8 } else { 10 }),p,chapter,instruction,scores)
+    summaries(mut text,section_end(text,budget,if analysis || writing { 8 } else { 10 }),p,chapter,instruction,scores,plan)
     (text,end)
 }
 
@@ -434,7 +518,8 @@ pub fn build_range(p: studio.Project, chapter: u64, operation: str, instruction:
 // by ordinary generation and with distance from the current chapter.
 pub fn semantic_rank(p:studio.Project,chapter:u64,query:str,hits:[studio.semantic.Hit]) -> Vec<studio.semantic.Hit> {
     let out=Vec.new<studio.semantic.Hit>()
-    let scores=entity_scores(p,chapter,query,false,"意味検索")
+    let plan=plan_focus(p,chapter,"",query)
+    let scores=entity_scores(p,chapter,query,false,"意味検索",plan)
     for original in hits {
         if original.source.project_id!=p.id {continue}
         if original.source.chapter!=std.u64.MAX && original.source.chapter>=chapter {continue}
@@ -442,13 +527,20 @@ pub fn semantic_rank(p:studio.Project,chapter:u64,query:str,hits:[studio.semanti
         hit.rank=hit.similarity
         if hit.source.kind=="Entity" {
             let n=studio.chronology.entity_index(p,hit.source.target_id)
-            if n>=scores.len() {continue}
+            if n>=scores.len() || namesake(plan,p.entities[n]) {continue}
             if scores[n]>0 {
                 hit.rank+=std.num.min(0.12,scores[n].to_f64()/1000.0)
                 hit.reason.push("・関連設定")
             }
         }
         if hit.source.chapter!=std.u64.MAX {
+            if hit.source.chapter>=p.chapters.len() {continue}
+            let source=p.chapters[hit.source.chapter]
+            if same_title(plan,source,query) {continue}
+            if plan.chapters.contains(source.id) {
+                hit.rank+=0.12
+                hit.reason.push("・採用した章参照")
+            }
             let distance=chapter-hit.source.chapter
             hit.rank+=0.08/distance.to_f64()
             hit.reason.push("・直近性")

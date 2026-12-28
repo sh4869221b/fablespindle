@@ -25,7 +25,7 @@ pub enum Request {
     Restore(str),
     InspectBackup(str),
     Duplicate(str),
-    Derive {parent:str,relation:str,plot:Vec<studio.Field>,state:Vec<studio.Field>,record:studio.Generation},
+    Derive {parent:str,relation:str,plot:Vec<studio.Field>,refs:Vec<studio.PlanReference>,state:Vec<studio.Field>,record:studio.Generation},
     Publish(studio.Job),
     BatchExport(studio.Job),
     Remove(str),
@@ -187,8 +187,8 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             store.save(s,project)?
             open_work(s,project.clone())?
         },
-        .Derive {parent,relation,plot,state,record} => {
-            let p = store.derive_project(s,parent,relation,plot,.Some(state.clone()))?
+        .Derive {parent,relation,plot,refs,state,record} => {
+            let p = store.derive_project(s,parent,relation,plot,.Some(state.clone()),refs)?
             store.record(s,record)?
             open_work(s,move p)?
         },
