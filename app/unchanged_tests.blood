@@ -44,7 +44,7 @@ test "unchanged chapter needs a complete proposal and explicit review before a s
         b.work.project.chapters.push(studio.Chapter {id:"c",title:"翌日"})
         let (next,_) = step_request(b.work,b.work.project,series)?
         assert next.record.context.contains("岬の灯台")
-        let _ = b.work.project.chapters.pop()
+        let _ = b.work.project.chapters.pop()?
         studio.set(mut b.work.project.chapters[0].state,"現在地","海辺の町")
         assert studio.get(studio.closing_state(b.work.project),"現在地") == "海辺の町"
         app.editor.insert(mut b.doc,"花は南へ向かった。")
@@ -65,6 +65,7 @@ test "unchanged chapter in serial and batch production pauses through restart, t
             let disk = app.disk.bus()
             defer app.disk.release(move disk)
             let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            b.work.enabled = true
             let l = app.layout.Layout {}
             let p = quiet_chapters(store.new_id()?)
             p.chapters[1].body = passage_body()

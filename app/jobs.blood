@@ -197,7 +197,6 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
         }
     }
     else if b.work.nav.page == .Batch { i = selected_batch(b.work) }
-    if cmd.id == "job-plan-loaded" { i = studio.job_index(b.work.jobs,cmd.name) }
     if i >= b.work.jobs.len() { return true }
     let j = b.work.jobs[i].clone()
     b.work.selected_job = j.id.clone()
@@ -208,7 +207,7 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
     if in_flight && !(cmd.id == "job-stop-current" || cmd.id == "job-pause-current" || cmd.id == "job-pause" || cmd.id == "job-cancel" || cmd.id == "job-resume") {
         fail store.Error { message:"停止が完了してから操作してください" }
     }
-    if cmd.id == "job-plan-review" || cmd.id == "job-plan-loaded" {
+    if cmd.id == "job-plan-review" {
         if j.status != "Paused" || !studio.pending_plan(j) || !safe_switch(mut b.work) { return true }
         if b.work.project.id == j.project_id { compare_plan(mut b,disk,j.id)? }
         else {
