@@ -109,6 +109,16 @@ priv fn library_preview(mut f: app.ui.Frame, s: AppState, mut side: f64, index: 
 
 priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
     if s.nav.page == .Library {
+        if !s.recovery_root.is_empty() {
+            heading(mut f,.Center,mut y,"本棚を開けませんでした")
+            paragraph(mut f,.Center,mut y,s.storage_warning)
+            paragraph(mut f,.Center,mut y,"元のデータを残し、バックアップから別の本棚に復元できます。")
+            caption(mut f,.Center,mut y,"復旧用の本棚")
+            paragraph(mut f,.Center,mut y,s.recovery_root)
+            button(mut f,.Center,mut y,"バックアップから復元…","restore_menu",true)
+            button(mut f,.Center,mut y,"前に復旧した本棚を開く","open_recovered",false)
+            return
+        }
         button(mut f,.Center,mut y,"TXT・Markdown・EPUB を取り込む…","import_text",false)
         button(mut f,.Center,mut y,"Project Package を取り込む…","import_text",false)
         if s.library.is_empty() {

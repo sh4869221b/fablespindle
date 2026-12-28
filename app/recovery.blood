@@ -31,10 +31,14 @@ priv fn archive_view(mut f: app.ui.Frame,s: AppState,mut y:f64) {
         paragraph(mut f,.Overlay,mut y,"復元元")
         paragraph(mut f,.Overlay,mut y,s.backup_path)
         paragraph(mut f,.Overlay,mut y,"新しい作品の保存先")
-        paragraph(mut f,.Overlay,mut y,s.settings.projects)
+        if s.recovery_root.is_empty() { paragraph(mut f,.Overlay,mut y,s.settings.projects) }
+        else {
+            paragraph(mut f,.Overlay,mut y,std.path.join(s.recovery_root,"projects"))
+            paragraph(mut f,.Overlay,mut y,"元の本棚には書き込まず、復旧用の本棚を作成します。")
+        }
         paragraph(mut f,.Overlay,mut y,"作品の設定・章・素材・生成履歴を新しい ID で復元します。現在の作品とアプリの環境設定は保持されます。")
         button(mut f,.Overlay,mut y,"新しい作品に復元","restore_copy",true)
-        if s.backup_prefs.is_some() {
+        if s.backup_prefs.is_some() && s.recovery_root.is_empty() {
             button(mut f,.Overlay,mut y,"環境設定を別途復元…","restore_settings",false)
         }
     } else if kind == "prefs_confirm" {

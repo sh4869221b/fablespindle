@@ -164,15 +164,26 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 }
                 notice(mut b.work,message,true)
             },
-            .Started { jobs,root,prefs,works,warning } => {
+            .RecoveryOnly {destination,message} => {
+                b.work.opening = false
+                b.work.recovery_root = move destination
+                b.work.storage_warning = message.clone()
+                notice(mut b.work,message,true)
+            },
+            .Started { jobs,root,prefs,works,warning,open_id } => {
                 b.work.jobs = move jobs
                 b.work.root = move root
+                b.work.recovery_root.clear()
                 b.work.settings = move prefs
                 b.work.library = move works
                 b.work.opening = false
                 b.work.storage_warning = warning.clone()
                 if warning.is_empty() { notice(mut b.work,"ローカル  ·  準備完了",false) }
                 else { notice(mut b.work,warning,true) }
+                if !open_id.is_empty() {
+                    b.work.opening = true
+                    send_disk(mut b.work,disk,.Open(move open_id))
+                }
             },
             .Rescue { project,message } => {
                 b.work.opening = false
@@ -275,6 +286,7 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
             },
             .BackupSettings(prefs) => {
                 b.work.backup_prefs = .Some(move prefs)
+                notice(mut b.work,"復元元を確認しました",false)
                 dialog(mut b,"restore","別の作品として復元","",0)
             },
             .Failed { message,saving } => {
@@ -302,6 +314,21 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         return
     }
     if b.work.opening { return }
+    if !b.work.recovery_root.is_empty() {
+        if cmd.id == "dismiss" { dismiss(mut b); return }
+        if cmd.id == "open_recovered" {
+            b.work.opening = true
+            send_disk(mut b.work,disk,.OpenRecovered)
+            return
+        }
+        if cmd.id == "restore_menu" || cmd.id == "restore_path" || cmd.id == "restore_last" ||
+            (cmd.id == "apply" && b.work.nav.key == "restore_path") ||
+            (cmd.id == "restore_copy" && b.work.nav.dialog == "restore") {
+            let _ = recovery_action(mut b,mut l,disk,cmd)
+            return
+        }
+        fail store.Error {message:b.work.storage_warning.clone()}
+    }
     if b.work.enabled && b.work.root.is_empty() { fail store.Error { message:b.work.message.clone() } }
     if cmd.id == "analyze-full" || cmd.id == "analyze-selection" || cmd.id == "analyze-chapter" || cmd.id == "review-novel" {
         let selected = cmd.id == "analyze-selection"
@@ -442,10 +469,9 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
             let now = std.sys.Clock.wall().ns
             let p = studio.Project { id: store.new_id()?, title:value.clone(), created:now, updated:now, opened:now }
             dismiss(mut b)
-            b.work.history.clear()
-            b.work.directory = ""
-            opened(mut b,mut l,move p)
-            save(mut b.work,disk)
+            // Keep the current project usable when only the new location fails.
+            b.work.opening = true
+            send_disk(mut b.work,disk,.Create(move p))
         }
     }
 }

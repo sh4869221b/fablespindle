@@ -2,6 +2,8 @@ namespace app.disk
 
 pub enum Request {
     Start,
+    OpenRecovered,
+    Create(studio.Project),
     Search(str),
     Import(str),
     AnalyzeStyle {project_id:str,chapter_id:str},
@@ -39,7 +41,8 @@ pub enum Reply {
     Compared(app.AnalysisComparison),
     BatchCreated { id:str,jobs:Vec<studio.Job>,works:Vec<studio.Project> },
     JobError { id:str, message:str, runs:Vec<studio.Generation> },
-    Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project>, warning:str },
+    RecoveryOnly { destination:str, message:str },
+    Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project>, warning:str, open_id:str },
     Opened { project: studio.Project, directory: str, history: Vec<studio.Generation>, recovery: Option<studio.Project>, works: Vec<studio.Project> },
     Rescue { project:studio.Project, message:str },
     Saved { id: str, directory: str, works: Vec<studio.Project>, archive:str, decisions:Vec<str> },
@@ -90,6 +93,12 @@ priv fn open_work(s: store.ProjectStore, move project: studio.Project) -> Reply
     active.opened = store.visit(s,id)?
     .Opened { project:move active, directory:store.project_dir(s,id)?, history:store.history(s,id)?,
         recovery:move recovery, works:store.list(s)? }
+}
+
+priv fn start_library(s:store.ProjectStore,root:str,open_id:str) -> Reply
+    needs {std.sys.Fs,std.sys.Clock} fails {store.Error} {
+    .Started {jobs:store.recover_jobs(s)?,root:root.clone(),prefs:store.settings(s)?,works:store.list(s)?,
+        warning:s.startup_warning.clone(),open_id:open_id.clone()}
 }
 
 priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
@@ -163,7 +172,12 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             store.checkpoint(s,project,job,runs)?
             .JobSaved { job:job.clone(), project:project.clone(), runs:runs.clone(),comparison:.{} }
         },
-        .Start => .Started { jobs:store.recover_jobs(s)?,root:root.clone(), prefs:store.settings(s)?, works:store.list(s)?,warning:s.startup_warning.clone() },
+        .Start => start_library(s,root,"")?,
+        .OpenRecovered => fail store.Error {message:"本棚は既に開いています"},
+        .Create(project) => {
+            store.save(s,project)?
+            open_work(s,project.clone())?
+        },
         .Derive {parent,relation,plot,state,record} => {
             let p = store.derive_project(s,parent,relation,plot,.Some(state.clone()))?
             store.record(s,record)?
@@ -251,6 +265,86 @@ priv fn checkpoint_failed(s:store.ProjectStore,job:studio.Job,runs:[studio.Gener
     .JobError {id:job.id.clone(),message:move detail,runs:move attempts}
 }
 
+priv fn serve(b:Bus,s:store.ProjectStore,root:str,move first:Reply)
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.Unsafe,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,std.mem.Arena} {
+    let _ = b.replies.send(move first)
+    loop {
+        let .Ok(command) = try b.commands.recv() else { break }
+        let reply = try { execute(s,root,command)? } catch {
+            store.Error { message } => match command {
+                .BeginJob(j) | .Publish(j) | .BatchExport(j) | .AnalyzeEmpty {job:j,..} => Reply.JobError { id:j.id.clone(),message,runs:[] },
+                .Checkpoint { job,runs,.. } => checkpoint_failed(s,job,runs,message),
+                .AnalyzeResult {job,run,..} => checkpoint_failed(s,job,[run.record.clone()],message),
+                _ => Reply.Failed { message, saving:command is .Save { .. } | .Draft { .. } }
+            }
+        }
+        let _ = b.replies.send(move reply)
+    }
+}
+
+// The original library stays locked, but no command in this loop can write
+// to it. Once the user confirms a destination, hold its lock for the entire
+// normal worker session as well.
+priv fn open_recovered(b:Bus,root:str,destination:str,source:Option<str>)
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.Unsafe,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,std.mem.Arena} fails {store.Error,std.sys.IoError} {
+    let db = std.path.join(destination,"app.db")
+    let lock = std.path.join(destination,"library.lock")
+    if source is .Some(path) {
+        let _ = store.backup_settings(path)?
+        let origin = std.sys.Fs.resolve(path)?
+        let parent = std.sys.Fs.resolve(root)?
+        if origin == parent || std.path.is_under_in(std.path.host_flavor(),parent,origin) {
+            fail store.Error {message:"復旧先をバックアップの内側に作成できません"}
+        }
+        if !std.sys.Fs.exists(destination)? { std.sys.Fs.create_dir(destination)? }
+    } else if !std.sys.Fs.exists(db)? {
+        fail store.Error {message:"復旧済みの本棚がありません。先にバックアップを指定してください"}
+    }
+    if std.sys.Fs.lstat(destination)?.kind != .Dir ||
+        (std.sys.Fs.exists(lock)? && std.sys.Fs.lstat(lock)?.kind != .File) {
+        fail store.Error {message:"復旧先を確認してください: $destination"}
+    }
+    std.sys.Fs.with_lock(lock,.ExclusiveNonBlocking) {
+        if source.is_some() {
+            for entry in std.sys.Fs.list(destination)? {
+                if entry.name != "library.lock" {
+                    fail store.Error {message:"復旧先にデータがあります。復旧済みの本棚を開いてから復元してください: $destination"}
+                }
+            }
+        } else if std.sys.Fs.lstat(db)?.kind != .File {
+            fail store.Error {message:"復旧した本棚のデータベースが不正です"}
+        }
+        let s = store.open(destination)?
+        let id = if source is .Some(path) { store.restore(s,path)?.id.clone() } else { "" }
+        serve(b,s,destination,start_library(s,destination,id)?)
+    }?
+}
+
+priv fn recovery_only(b:Bus,root:str,message:str)
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.Unsafe,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,std.mem.Arena} {
+    let destination = std.path.join(root,"recovered")
+    let _ = b.replies.send(.RecoveryOnly {destination:destination.clone(),message:message.clone()})
+    loop {
+        let .Ok(command) = try b.commands.recv() else { break }
+        try {
+            match command {
+                .InspectBackup(path) => {
+                    let prefs = store.backup_settings(path)?
+                    let _ = b.replies.send(.BackupSettings(move prefs))
+                },
+                .Restore(path) => { open_recovered(b,root,destination,.Some(path.clone()))?; break },
+                .OpenRecovered => { open_recovered(b,root,destination,.None)?; break },
+                _ => fail store.Error {message:"本棚を開けないため復旧操作だけを利用できます"}
+            }
+        } catch {
+            store.Error {message:reason} => { let _ = b.replies.send(.Failed {message:reason,saving:false}) },
+            std.sys.IoError {kind,..} => {
+                let _ = b.replies.send(.Failed {message:"復旧先の使用状況と権限を確認してください: $destination（$kind）",saving:false})
+            }
+        }
+    }
+}
+
 // All SQLite and manuscript I/O runs serially here, including the final flush.
 pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, std.mem.Arena } {
     let .Ok(first) = try b.commands.recv() else { return }
@@ -258,19 +352,14 @@ pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random,
         std.sys.Fs.make_dir_all(root)?
         // A second process must not publish a stale in-memory copy of the library.
         std.sys.Fs.with_lock(std.path.join(root,"library.lock"),.ExclusiveNonBlocking) {
-            let s = store.open(root)?
-            let _ = b.replies.send(execute(s,root,first)?)
-            loop {
-                let .Ok(command) = try b.commands.recv() else { break }
-                let reply = try { execute(s,root,command)? } catch {
-                    store.Error { message } => match command {
-                        .BeginJob(j) | .Publish(j) | .BatchExport(j) | .AnalyzeEmpty {job:j,..} => Reply.JobError { id:j.id.clone(),message,runs:[] },
-                        .Checkpoint { job,runs,.. } => checkpoint_failed(s,job,runs,message),
-                        .AnalyzeResult {job,run,..} => checkpoint_failed(s,job,[run.record.clone()],message),
-                        _ => Reply.Failed { message, saving:command is .Save { .. } | .Draft { .. } }
-                    }
+            try {
+                let s = store.open(root)?
+                serve(b,s,root,execute(s,root,first)?)
+            } catch {
+                store.Error {message} => {
+                    if first is .Start { recovery_only(b,root,message) }
+                    else { fail store.Error {message} }
                 }
-                let _ = b.replies.send(move reply)
             }
         }?
     } catch {

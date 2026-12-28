@@ -54,10 +54,11 @@ priv fn configured_dirs(s: ProjectStore, prefs: studio.Settings) -> studio.Setti
 }
 
 priv fn create_dirs(paths: studio.Settings, previous: studio.Settings) -> str needs { std.sys.Fs } fails { Error } {
-    ensure_dir(paths.projects)?
     let warning = ""
-    // An unavailable existing location must not prevent repairing the other one.
-    for (label,path,old) in [("モデル",paths.models.clone(),previous.models.clone()),("キャッシュ",paths.cache.clone(),previous.cache.clone())] {
+    // Existing projects have their own stored directories. Keep those
+    // available while the user repairs a broken default for new projects.
+    for (label,path,old) in [("新規作品の保存先",paths.projects.clone(),previous.projects.clone()),
+        ("モデル",paths.models.clone(),previous.models.clone()),("キャッシュ",paths.cache.clone(),previous.cache.clone())] {
         try { ensure_dir(path)? } catch {
             Error {message} => {
                 if path != old { fail Error {message:"${label}：$message"} }
