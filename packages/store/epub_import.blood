@@ -181,6 +181,7 @@ priv fn epub_titles(nodes:[EpubNode],metadata:u64,mut p:studio.Project) {
     let sub = ""
     let plain = ""
     let second = ""
+    let alternative = ""
     for i in nodes[metadata].children {
         if nodes[i].name != "title" { continue }
         let value = epub_node_text(nodes,i).trim()
@@ -191,11 +192,14 @@ priv fn epub_titles(nodes:[EpubNode],metadata:u64,mut p:studio.Project) {
         else if kind.is_empty() {
             if plain.is_empty() { plain = value.clone() }
             else if second.is_empty() { second = value.clone() }
+        } else if kind != "subtitle" && alternative.is_empty() {
+            alternative = value.clone()
         }
     }
     // Keep the legacy positional convention for untyped titles only.
     if main.is_empty() {
-        main = plain
+        // A book with only a short or expanded title still has a usable title.
+        main = if plain.is_empty() { alternative } else { plain }
         if sub.is_empty() { sub = second }
     }
     if !main.is_empty() {

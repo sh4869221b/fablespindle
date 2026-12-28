@@ -51,15 +51,16 @@ test "EPUB title refinements survive reordering, alternatives, republication and
         let main = r#"<dc:title id="m">海の旅</dc:title>"#
         let sub = r#"<dc:title id="s">船長の記録</dc:title>"#
         let short = r#"<dc:title id="a">旅</dc:title>"#
-        let types = """
-            <meta refines="#a" property="title-type">short</meta>
-            <meta refines="#m" property="title-type">main</meta>
-            <meta refines="#s" property="title-type">subtitle</meta>
-            """
+        let short_type = r##"<meta refines="#a" property="title-type">short</meta>"##
+        let main_type = r##"<meta refines="#m" property="title-type">main</meta>"##
+        let sub_type = r##"<meta refines="#s" property="title-type">subtitle</meta>"##
+        let types = "$short_type$main_type$sub_type"
         let other = "<dc:title id=\"b\">別題</dc:title><meta refines=\"#b\" property=\"title-type\">expanded</meta>"
         let legacy = "<dc:title>海の旅</dc:title>"
+        let only_alternative = "<dc:title id=\"a\">海の旅</dc:title><meta refines=\"#a\" property=\"title-type\">expanded</meta>"
         for titles in ["$short$main$sub$types$other","$types$sub$short$main$other","$main$sub$short$types",
-                "$types$short$main",legacy,"$legacy<dc:title>船長の記録</dc:title>"] {
+                "$short_type$main_type$short$main",legacy,"$legacy<dc:title>船長の記録</dc:title>",only_alternative,
+                "$short$short_type$legacy","$sub$sub_type$legacy"] {
             let zip = EpubZip {}
             add_epub_text(mut zip,"mimetype","application/epub+zip")?
             add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
