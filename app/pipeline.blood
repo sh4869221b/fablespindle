@@ -122,7 +122,10 @@ pub fn advance_work(mut p:studio.Project,mut j:studio.Job,run:Run,prefs:studio.S
     j.error = ""
     j.rate = run.record.tokens_sec
     if j.stage == "詳細レビュー" { checks_result(mut p,mut j,run)? }
-    else if j.stage == "作品情報" { post_result(mut p,mut j,run)? }
+    else if j.stage == "作品情報" {
+        post_result(mut p,mut j,run)?
+        if j.kind == "Analyze" { comparison = complete_analysis(p,mut j,prefs) }
+    }
     else if j.stage == "本文解析" {
         comparison = analysis_result(mut p,mut j,run,prefs)?
         if j.status == "Completed" && j.kind == "Batch" {
@@ -174,7 +177,7 @@ priv fn checkpoint_work(mut s:AppState,disk:app.disk.Bus,w:Work,completed:Run) n
     let failed = run.record.status != "生成完了"
     let message = run.record.status.clone()
     if !halted && !failed {
-        if j.stage == "本文解析" {
+        if j.stage == "本文解析" || (j.stage == "作品情報" && j.kind == "Analyze") {
             s.committing.push(j.id.clone())
             send_disk(mut s,disk,.AnalyzeResult {project:move p,job:move j,run:move run,prefs:s.settings.clone()})
             return

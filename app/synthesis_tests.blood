@@ -1,0 +1,113 @@
+namespace app
+
+priv fn synthesis_fixture() -> str {
+    r#"{"発端":"花は港を出る。","展開":"荒天の海を渡る。","転換点":"沖で遭難者を救う。","結末":"皆で港に帰る。","主題":"人を支える勇気","タイトル":"帰りの灯","あらすじ":"出港した花は遭難者を救い、皆で帰港する。"}"#
+}
+
+test "project reconstruction links separate chapter summaries to reviewable plot, theme and synopsis after resume" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-plot-synthesis")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        let b = selection_book("出港した。これは長い地の文。")
+        b.work.project.id = store.new_id()?
+        b.work.project.chapters.push(studio.Chapter {id:"d",title:"救助",body:"遭難者を救助した。本文だけにある情景。"})
+        b.work.project.chapters.push(studio.Chapter {id:"e",title:"帰路",body:"全員が帰港した。本文だけにある会話。"})
+        studio.set(mut b.work.project.plot,"発端","手書きの発端")
+        studio.set(mut b.work.project.idea,"テーマ","手書きのテーマ")
+        let j = analysis_job(b,"Reconstruct Project",0)?
+        while j.stage == "本文解析" {
+            let (run,_) = step_request(b.work,b.work.project,j)?
+            run.record.output = "[]"
+            if run.selected_key == "Chapter Summary" {
+                let summary = if j.cursor == 0 { "出港した。" } else if j.cursor == 1 { "遭難者を救助した。" } else { "全員が帰港した。" }
+                run.record.output = "[{\"category\":\"Summary\",\"name\":\"章\",\"key\":\"要約\",\"value\":\"$summary\",\"classification\":\"Explicit\",\"confidence\":95,\"evidence\":\"$summary\"}]"
+            } else if run.selected_key == "Plot Elements" && j.cursor == 0 {
+                run.record.output = r#"[{"category":"Plot","name":"第1章","key":"発端","value":"出港した。","classification":"Explicit","confidence":95,"evidence":"出港した。"}]"#
+            }
+            let _ = advance_work(mut b.work.project,mut j,run,b.work.settings)?
+        }
+        assert j.stage == "作品情報" && j.cursor == 3 && j.status == "Pending"
+        assert studio.job_change(mut j,"pause")
+        store.checkpoint(db,b.work.project,j,[])?
+        let again = store.open(tmp.path())?
+        let p = store.load(again,j.project_id)?
+        j = store.jobs(again)?[0].clone()
+        assert studio.job_change(mut j,"resume")
+        let (run,opts) = step_request(b.work,p,j)?
+        assert run.source_chapters == j.chapters && run.record.chapter_id.is_empty()
+        assert run.record.context.contains("出港した。") && run.record.context.contains("遭難者を救助した。")
+        assert run.record.context.contains("全員が帰港した。") && !run.record.context.contains("本文だけ")
+        assert run.record.context.len()+run.record.prompt.len()+opts.max_tokens.to_u64() < opts.context.to_u64()
+        run.record.output = "{}"
+        assert (try advance_work(mut p,mut j,run,b.work.settings)).is_err()
+        assert p.facts.len() == 4 && j.stage == "作品情報"
+        run.record.output = synthesis_fixture()
+        let result = advance_work(mut p,mut j,run,b.work.settings)?
+        assert j.status == "Completed" && result.items.len() == 11 && p.facts.len() == 11
+        assert p.facts[0].chapter_id == "c" && p.facts[0].category == "Plot"
+        assert studio.get(p.plot,"発端") == "手書きの発端" && studio.get(p.idea,"テーマ") == "手書きのテーマ"
+        assert p.title == "船旅" && studio.get(p.meta,"あらすじ").is_empty()
+        store.checkpoint(again,p,j,[run.record.clone()])?
+        b.work.project = store.load(again,p.id)?
+        b.work.history = store.history(again,p.id)?
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
+        b.work.analysis.selected = 4
+        let frame = app.ui.Frame {}
+        app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+        let side = 20.0
+        analysis_evidence(mut frame,b.work,mut side)
+        assert (for item in frame.items { if item.name.contains("参照した3章") { break true } } else { false })
+        assert (for item in frame.items { if item.name.contains("遭難者を救助した。") { break true } } else { false })
+        let snapshot = store.backup(again,p.id)?
+        for copy in [store.duplicate(again,p.id)?,store.restore(again,snapshot)?] {
+            let view = AppState {project:store.load(again,copy.id)?,history:store.history(again,copy.id)?}
+            view.analysis.comparison = compare_analysis(view.project,view.settings)
+            view.analysis.selected = 4
+            assert view.project.facts[4].source_generation != run.record.id
+            assert view.project.facts[4].source_generation == view.history[0].id && view.project.facts[4].run_id == j.id
+            let inspector = app.ui.Frame {}
+            app.ui.begin(mut inspector,1280.0,800.0,.{light:false,modal:false})
+            let y = 0.0
+            analysis_evidence(mut inspector,view,mut y)
+            assert (for item in inspector.items { if item.name == run.record.context { break true } } else { false })
+        }
+        assert store.load(again,p.id)?.facts[4].source_generation == run.record.id
+        for i in 4..11 {
+            let f = b.work.project.facts[i]
+            assert f.name == "作品全体" && f.source_generation == run.record.id && f.source_chapters == j.chapters
+            assert f.classification == "Inferred" && f.decision == "未確認" && f.chapter_id.is_empty()
+            if f.key == "あらすじ" || f.key == "発端" || f.key == "主題" { apply_analysis_fact(mut p,i,75,"",false)? }
+        }
+        assert studio.get(p.plot,"発端") == "花は港を出る。" && studio.get(p.idea,"テーマ") == "人を支える勇気"
+        assert studio.get(p.meta,"あらすじ").contains("帰港") && p.title == "船旅"
+        studio.revised_chapter(mut p,1)
+        assert p.facts[5].superseded && (try apply_analysis_fact(mut p,5,75,"",false)).is_err()
+    }
+}
+
+test "project reconstruction tracks a source split at zero and retires the proposal on editing the moved manuscript" {
+    provide {std.sys.Host} {
+        let b = selection_book("港を出た。")
+        let l = app.layout.Layout {}
+        b.work.project.chapters.push(studio.Chapter {id:"d",title:"帰路",body:"港に戻った。"})
+        let f = fact_for_test("Plot","作品全体","発端","出港","Inferred")
+        f.chapter_id = ""
+        f.source_chapters = ["c","d"]
+        f.source_generation = "generation"
+        b.work.project.facts.push(move f)
+        editor_for(mut b,mut l,0)
+        assert outline_action(mut b,mut l,Action {id:"outline_split"})?
+        b.field = app.editor.new("0")
+        assert outline_action(mut b,mut l,Action {id:"apply"})?
+        let source = b.work.project.chapters[1]
+        assert source.body == "港を出た。" && b.work.project.chapters[0].body.is_empty()
+        assert b.work.project.facts[0].source_chapters[0] == source.id && !b.work.project.facts[0].superseded
+        assert ordered_sources(b.work.project,b.work.project.facts[0].source_chapters)
+        editor_for(mut b,mut l,1)
+        app.editor.insert(mut b.doc,"嵐で出航を延期した。")
+        edited_chapter(mut b)
+        assert b.work.project.facts[0].superseded
+        assert (try apply_analysis_fact(mut b.work.project,0,75,"",false)).is_err()
+    }
+}

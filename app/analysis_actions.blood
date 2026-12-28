@@ -165,6 +165,9 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,_threshold:u32,existi
     if f.superseded || !f.detached_from.is_empty() {
         fail store.Error { message:"以前の原稿の候補です。現在の本文から作り直してください" }
     }
+    if !f.source_chapters.is_empty() && !ordered_sources(p,f.source_chapters) {
+        fail store.Error { message:"参照した章や順序が変わりました。現在の原稿から再構築してください" }
+    }
     if f.decision == "修正済み" { fail store.Error { message:"修正後の候補を選択してください" } }
     let now = std.sys.Clock.wall().ns
     let kind = studio.analysis.entity_kind(f.category,f.key)

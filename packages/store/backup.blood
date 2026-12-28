@@ -219,6 +219,9 @@ priv fn import_copy(s: ProjectStore, p: studio.Project, runs: [studio.Generation
             node.origin = "${node.origin[..start]}$id"
         }
     }
+    for f in mut project.facts {
+        if generation_ids.get_cloned(f.source_generation) is .Some(next) { f.source_generation = next }
+    }
     for finding in mut project.findings {
         // Findings derived from analyzed facts refer to analysis runs, not
         // the detailed review generation which provides its own source ID.

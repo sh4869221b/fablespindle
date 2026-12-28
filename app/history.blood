@@ -6,6 +6,7 @@ pub struct Run {
     pub multiple: bool = false
     pub entity_id: str = ""
     pub selected_key: str = ""
+    pub source_chapters: Vec<str> = []
     pub start: u64 = 0
     pub end: u64 = 0
     pub source: str = ""

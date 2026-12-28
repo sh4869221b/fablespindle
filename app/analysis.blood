@@ -269,6 +269,20 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
         if fact.end > fact.start {
             row(mut f,.Right,mut side,36.0,card_item(.Button,"本文の該当箇所へ","","planning-evidence",i))
         }
+    } else if !fact.source_chapters.is_empty() {
+        caption(mut f,.Right,mut side,"作品全体の候補  ·  参照した${fact.source_chapters.len()}章")
+        for id in fact.source_chapters {
+            let n = outline_find(s.project,id)
+            if n < s.project.chapters.len() {
+                row(mut f,.Right,mut side,36.0,card_item(.Button,chapter_heading(n,s.project.chapters[n].title),"参照章を開く","planning-chapter-open",n))
+            } else { caption(mut f,.Right,mut side,"参照した章が見つかりません  $id") }
+        }
+        for record in s.history {
+            if record.id != fact.source_generation || record.job_id != fact.run_id { continue }
+            caption(mut f,.Right,mut side,"生成時の入力  ·  章ごとの要点")
+            paragraph(mut f,.Right,mut side,record.context)
+            break
+        }
     } else if fact.category == "Metadata" && fact.chapter_id.is_empty() {
         paragraph(mut f,.Right,mut side,"全章の要点から作成した書誌候補です。生成履歴から入力を確認できます。")
     } else { paragraph(mut f,.Right,mut side,"元の章が見つかりません。") }

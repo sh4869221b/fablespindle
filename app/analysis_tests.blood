@@ -208,8 +208,8 @@ test "reconstruction uses only the selected chapter for its style draft unless t
         for scope in [1u64,0u64] {
             let j = analysis_job(b,"Reconstruct Project",scope)?
             while j.status != "Completed" {
-                let (run,_) = analysis_request(b.work,b.work.project,j)?
-                run.record.output = "[]"
+                let (run,_) = step_request(b.work,b.work.project,j)?
+                run.record.output = if j.stage == "作品情報" { synthesis_fixture() } else { "[]" }
                 let _ = advance_work(mut b.work.project,mut j,run,b.work.settings)?
             }
             let .Some(profile) = b.work.project.style_draft else { assert false; return }
