@@ -64,27 +64,43 @@ pub fn unlink_relationship(mut p:studio.Project,source:u64,link:studio.Link) {
     }
 }
 
-// Adopting a reconciliation alone never implies which disputes it ended.
-// A reader can explicitly end either conflict for the matching pair.
-pub fn can_end_relation(p:studio.Project,index:u64,kind:str) -> bool {
-    if index >= p.facts.len() || (kind != "敵対" && kind != "対立") { return false }
+// The display order breaks ties between unrelated timelines. End only
+// observations that can actually be placed before this reconciliation.
+priv fn earlier_conflicts(p:studio.Project,history:RelationOrder,index:u64,kind:str) -> Vec<u64> {
+    let matches = Vec.new<u64>()
     let f = p.facts[index]
-    if f.category != "Relationship" || f.key != "和解" || f.decision != "採用" || f.relation_unlinked ||
-        !f.detached_from.is_empty() { return false }
+    let a = relationship_participant(p,f)
+    let b = relationship_participant(p,f,true)
+    if a >= p.entities.len() || b >= p.entities.len() || a == b { return [] }
+    let key = link_id(a,b,kind)
+    for i in history.indices {
+        if i == index { break }
+        let prior = p.facts[i]
+        if prior.key != kind || prior.decision != "採用" || prior.relation_unlinked ||
+            verified_offset(p,prior) == std.u64.MAX { continue }
+        if link_id(relationship_participant(p,prior),relationship_participant(p,prior,true),kind) != key { continue }
+        let first = history.events.lookup(i) ?? std.u64.MAX
+        let last = history.events.lookup(index) ?? std.u64.MAX
+        if history.story {
+            if first == std.u64.MAX || last == std.u64.MAX || !events_comparable(p,history.arcs,first,last) { continue }
+        }
+        if first == last && prior.chapter_id == f.chapter_id && prior.start >= f.start { continue }
+        matches.push(i)
+    }
+    matches
+}
+
+// Adopting a reconciliation alone never implies which disputes it ended.
+pub fn can_end_relation(p:studio.Project,history:RelationOrder,index:u64,kind:str) -> bool {
+    if !history.indices.contains(index) || (kind != "敵対" && kind != "対立") { return false }
+    let f = p.facts[index]
+    if f.key != "和解" || f.decision != "採用" || f.relation_unlinked { return false }
     if f.ended_relations.contains(kind) { return true }
     if f.superseded || verified_offset(p,f) == std.u64.MAX { return false }
+    if !earlier_conflicts(p,history,index,kind).is_empty() { return true }
     let a = relationship_participant(p,f)
     let b = relationship_participant(p,f,true)
     if a >= p.entities.len() || b >= p.entities.len() || a == b { return false }
-    let end = chapter_index(p,f.chapter_id)
-    let key = link_id(a,b,kind)
-    for prior in p.facts {
-        if prior.category != "Relationship" || prior.key != kind || prior.decision != "採用" ||
-            prior.relation_unlinked || !prior.detached_from.is_empty() { continue }
-        let chapter = chapter_index(p,prior.chapter_id)
-        if chapter > end || (chapter == end && verified_offset(p,prior) >= f.start) { continue }
-        if link_id(relationship_participant(p,prior),relationship_participant(p,prior,true),kind) == key { return true }
-    }
     for link in p.entities[a].links {
         if link.target == p.entities[b].id && link.kind == kind && link.configured { return true }
     }
@@ -194,6 +210,8 @@ pub struct RelationOrder {
     pub uncertain:Set<u64>
     pub events:Map<u64,u64>
     pub replaced:Set<u64>
+    story:bool = false
+    arcs:Vec<Vec<u64>> = []
 }
 
 priv fn relationship_order(p:studio.Project,cutoff:u64,story:bool,include_history:bool) -> RelationOrder {
@@ -267,7 +285,7 @@ priv fn relationship_order(p:studio.Project,cutoff:u64,story:bool,include_histor
         current[slot].retain({ j => !replaced.contains(j) })
         current[slot].push(i)
     }
-    RelationOrder {indices:move by_text,uncertain,events:move matched,replaced:move replaced}
+    RelationOrder {indices:move by_text,uncertain,events:move matched,replaced:move replaced,story,arcs:move arcs}
 }
 
 pub fn relationship_story_changes(p:studio.Project,cutoff:u64,include_history:bool=false) -> Vec<u64> {
@@ -326,7 +344,8 @@ pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> Relat
     let proposals = Map.new<str,u64>()
     let history = relationship_history(p,cutoff,story)
     let ordered = Map.new<u64,u64>()
-    let ended = Map.new<str,u64>()
+    let ended = Set.new<u64>()
+    let ended_settings = Set.new<str>()
     for n in 0..history.indices.len() {
         let i = history.indices[n]
         ordered.insert(i,n)
@@ -346,17 +365,19 @@ pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> Relat
         let edge = Relation {left:a,right:b,kind:f.key.clone(),
             status:if f.superseded { "設定" } else if confirmed { "採用" } else { "未確認" },classification:f.classification.clone(),
             confidence:f.confidence,fact_index:i}
+        if confirmed && f.key == "和解" && verified_offset(p,f) != std.u64.MAX {
+            for kind in f.ended_relations {
+                if kind != "敵対" && kind != "対立" { continue }
+                let _ = ended_settings.insert(link_id(a,b,kind))
+                for prior in earlier_conflicts(p,history,i,kind) { let _ = ended.insert(prior) }
+            }
+        }
         if history.uncertain.contains(i) {
             edge.uncertain = true
             graph.edges.push(move edge)
             continue
         }
         if confirmed {
-            if f.key == "和解" {
-                for kind in f.ended_relations {
-                    if kind == "敵対" || kind == "対立" { ended.insert(link_id(a,b,kind),n) }
-                }
-            }
             let previous = accepted.lookup(id) ?? graph.edges.len()
             if previous < graph.edges.len() {
                 let prior = p.facts[graph.edges[previous].fact_index]
@@ -374,12 +395,8 @@ pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> Relat
     // the current accepted observation in the same series.
     let edges = std.mem.replace(mut graph.edges,[])
     for edge in edges {
-        if history.replaced.contains(edge.fact_index) { continue }
-        if !edge.uncertain && edge.status != "未確認" {
-            if ended.lookup(link_id(edge.left,edge.right,edge.kind)) is .Some(last) {
-                if edge.fact_index >= p.facts.len() || (ordered.lookup(edge.fact_index) ?? 0u64) < last { continue }
-            }
-        }
+        if history.replaced.contains(edge.fact_index) || ended.contains(edge.fact_index) { continue }
+        if edge.fact_index == std.u64.MAX && ended_settings.contains(link_id(edge.left,edge.right,edge.kind)) { continue }
         let include = if edge.uncertain || edge.status != "未確認" { true }
         else {
             let found = accepted.lookup(relation_series(edge.left,edge.right,edge.kind)) ?? std.u64.MAX

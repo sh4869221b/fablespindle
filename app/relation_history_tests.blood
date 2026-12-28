@@ -37,7 +37,7 @@ test "relation history ends only explicitly selected conflicts at the accepted r
         b.work.nav.page = .Relations
         b.work.nav.chapter = 1
         for i in 0..6 { apply_analysis_fact(mut b.work.project,i,75,"",false)? }
-        assert !studio.chronology.can_end_relation(b.work.project,6,"敵対")
+        assert !studio.chronology.can_end_relation(b.work.project,studio.chronology.relationship_history(b.work.project,1,false),6,"敵対")
         apply_analysis_fact(mut b.work.project,6,75,"",false)?
         // Accepting a reconciliation alone does not silently end either role.
         assert contains_relation(relations_graph(b.work),"敵対") && contains_relation(relations_graph(b.work),"対立")
@@ -66,6 +66,63 @@ test "relation history ends only explicitly selected conflicts at the accepted r
         assert !contains_relation(relations_graph(b.work),"対立")
         assert chronology_action(mut b,mut l,Action {id:"relations-end-hostility",index:n})?
         assert contains_relation(relations_graph(b.work),"敵対") && !contains_relation(relations_graph(b.work),"対立")
+    }
+}
+
+test "relation history offers ending an earlier hostility in a later flashback only in confirmed story order" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let p = relation_history_project("p")
+        p.chapters.reverse()
+        p.entities.push(studio.Entity {id:"past",name:"遭遇",kind:"Event",fields:[studio.Field {key:"関連章",value:"a"}]})
+        p.entities.push(studio.Entity {id:"now",name:"決着",kind:"Event",fields:[
+            studio.Field {key:"関連章",value:"b"},studio.Field {key:"先行イベント",value:"遭遇"}]})
+        for i in [0u64,6u64] { apply_analysis_fact(mut p,i,75,"",false)? }
+        b.work.project = move p
+        b.work.nav.page = .Relations
+        b.work.nav.chapter = 1
+        for story in [false,true] {
+            b.work.chronology.relation_story = story
+            let f = app.ui.Frame {}
+            app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:false})
+            let y = 0.0
+            let side = 0.0
+            relations_view(mut f,b.work,mut y,mut side)
+            let offered = for item in f.items {
+                if item.action == "relations-end-hostility" && item.index == 6 { break true }
+            } else { false }
+            assert offered == story
+        }
+        assert chronology_action(mut b,mut l,Action {id:"relations-end-hostility",index:6})?
+        assert !contains_relation(relations_graph(b.work),"敵対")
+        b.work.chronology.relation_story = false
+        assert contains_relation(relations_graph(b.work),"敵対")
+    }
+}
+
+test "relation history cannot end an incomparable hostility just because the timeline displays it earlier" {
+    provide {std.sys.Host} {
+        let p = relation_history_project("p")
+        for i in [0u64,6u64] { apply_analysis_fact(mut p,i,75,"",false)? }
+        p.entities.push(studio.Entity {id:"x",name:"遭遇",kind:"Event",fields:[
+            studio.Field {key:"関連章",value:"a"},studio.Field {key:"後続イベント",value:"別れ"}]})
+        p.entities.push(studio.Entity {id:"y",name:"別れ",kind:"Event"})
+        p.entities.push(studio.Entity {id:"z",name:"交渉",kind:"Event"})
+        p.entities.push(studio.Entity {id:"w",name:"決着",kind:"Event",fields:[
+            studio.Field {key:"関連章",value:"b"},studio.Field {key:"先行イベント",value:"交渉"}]})
+        p.facts[6].ended_relations = ["敵対"]
+        assert !contains_relation(studio.chronology.relationship_graph(p,1),"敵対")
+        assert contains_relation(studio.chronology.relationship_graph(p,1,true),"敵対")
+        p.chapters.push(studio.Chapter {id:"c",title:"交渉",body:"鍵を奪った。"})
+        studio.set(mut p.entities[4].fields,"関連章","c")
+        p.facts.push(story_observation("Relationship","敵対","葵","c","未確認"))
+        apply_analysis_fact(mut p,7,75,"",false)?
+        let graph = studio.chronology.relationship_graph(p,2,true)
+        let surviving:Vec<u64> = [e.fact_index for e in graph.edges if e.kind == "敵対"]
+        assert surviving == [0u64]
+        studio.set(mut p.entities[3].fields,"後続イベント","交渉")
+        assert !contains_relation(studio.chronology.relationship_graph(p,2,true),"敵対")
     }
 }
 

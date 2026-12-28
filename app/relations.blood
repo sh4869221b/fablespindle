@@ -173,7 +173,7 @@ pub fn relations_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         row(mut f,.Center,mut y,58.0,card_item(.Item,"$first_name ${relation_arrow(fact.key)} $second_name",detail,"relations-source",i))
         if fact.key == "和解" && fact.decision == "採用" && !fact.relation_unlinked {
             for kind in ["敵対","対立"] {
-                if !studio.chronology.can_end_relation(s.project,i,kind) { continue }
+                if !studio.chronology.can_end_relation(s.project,history,i,kind) { continue }
                 let label = if fact.ended_relations.contains(kind) { "「$kind」の終了確認を取り消す" }
                     else { "この和解で「$kind」が終了したと確認" }
                 let action = if kind == "敵対" { "relations-end-hostility" } else { "relations-end-conflict" }
@@ -225,7 +225,8 @@ priv fn relations_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool 
         "relations-order" => { b.work.chronology.relation_story = !b.work.chronology.relation_story },
         "relations-end-hostility" | "relations-end-conflict" => {
             let kind = if cmd.id == "relations-end-hostility" { "敵対" } else { "対立" }
-            if !studio.chronology.can_end_relation(b.work.project,cmd.index,kind) {
+            let history = studio.chronology.relationship_history(b.work.project,relations_cutoff(b.work),b.work.chronology.relation_story)
+            if !studio.chronology.can_end_relation(b.work.project,history,cmd.index,kind) {
                 fail store.Error {message:"和解の原文と終了する関係を確認してください"}
             }
             if b.work.project.facts[cmd.index].ended_relations.contains(kind) {
