@@ -2,7 +2,7 @@ namespace studio
 
 // Original selection for an observation which did not cover the chapter end.
 // The citation itself keeps its own (possibly narrower) range.
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct Observation {
     pub start:u64
     pub end:u64
