@@ -155,6 +155,8 @@ test "serial manuscript generation pauses after one saved body and resumes with 
             app.model.answer(models,mut engine,"")?
             let _ = tick(mut b,mut l,models,disk)
             action(mut b,mut l,models,disk,Action {id:"series-all"})?
+            pump(mut b,mut l,models,disk)?
+            assert b.work.nav.dialog == "confirm" && b.work.nav.key == "series"
             action(mut b,mut l,models,disk,Action {id:"confirm"})?
             pump(mut b,mut l,models,disk)?
             assert b.work.workers.len() == 1 && b.work.workers[0].record.chapter_id == "morning"
@@ -247,6 +249,8 @@ test "a failed manuscript checkpoint preserves generated text and retries the sa
             app.model.answer(models,mut engine,"")?
             let _ = tick(mut b,mut l,models,disk)
             action(mut b,mut l,models,disk,Action {id:"series-all"})?
+            pump(mut b,mut l,models,disk)?
+            assert b.work.nav.dialog == "confirm" && b.work.nav.key == "series"
             action(mut b,mut l,models,disk,Action {id:"confirm"})?
             pump(mut b,mut l,models,disk)?
             idle_disk(mut b,mut l,disk)?
@@ -662,6 +666,7 @@ test "chapter proposals reject stale replacements and distinguish a new chapter 
             app.model.answer(models,mut engine,"")?
             let _ = tick(mut b,mut l,models,disk)
             action(mut b,mut l,models,disk,Action {id:"generate"})?
+            pump(mut b,mut l,models,disk)?
             app.model.answer(models,mut engine,"船が帰った。")?
             let _ = tick(mut b,mut l,models,disk)
             assert b.work.generation.review is .Some(single) && single.source == "船が出た。" && !single.revisions.is_empty()
@@ -700,6 +705,7 @@ test "chapter proposals reject stale replacements and distinguish a new chapter 
 
             editor_for(mut b,mut l,2)
             action(mut b,mut l,models,disk,Action {id:"generate"})?
+            pump(mut b,mut l,models,disk)?
             app.editor.insert(mut b.doc,"夜。")
             edited_chapter(mut b)
             app.model.answer(models,mut engine,"星が光った。")?
@@ -710,6 +716,7 @@ test "chapter proposals reject stale replacements and distinguish a new chapter 
             action(mut b,mut l,models,disk,Action {id:"undo"})?
             assert b.doc.body.is_empty()
             action(mut b,mut l,models,disk,Action {id:"generate"})?
+            pump(mut b,mut l,models,disk)?
             app.model.answer(models,mut engine,"月が出た。")?
             let _ = tick(mut b,mut l,models,disk)
             action(mut b,mut l,models,disk,Action {id:"accept"})?

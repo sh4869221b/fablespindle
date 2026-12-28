@@ -11,6 +11,7 @@ priv fn reopen_review(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,di
     assert b.work.generation.review is .Some(item) && item.resumed
     assert !app.model.busy(b.work.model) && b.work.running.is_empty()
     action(mut b,mut l,models,disk,Action {id:"review"})?
+    pump(mut b,mut l,models,disk)?
     assert b.work.nav.dialog == "proposal"
 }
 
@@ -68,6 +69,7 @@ test "chapter generation reviews full Japanese passages once and uses only accep
             app.model.answer(models,mut engine,"")?
             let _ = tick(mut b,mut l,models,disk)
             action(mut b,mut l,models,disk,Action {id:"generate"})?
+            pump(mut b,mut l,models,disk)?
             app.model.answer(models,mut engine,body)?
             let _ = tick(mut b,mut l,models,disk)
             reopen_review(mut b,mut l,models,disk)?

@@ -37,6 +37,7 @@ test "new sequel and shared world novels preserve the parent, reviewed state and
             let _ = tick(mut b,mut l,models,disk)
             action(mut b,mut l,models,disk,Action {id:"derive-menu"})?
             action(mut b,mut l,models,disk,Action {id:"derive-start",index:0})?
+            pump(mut b,mut l,models,disk)?
             assert b.work.history[0].prompt.contains("遠洋船")
             app.model.answer(models,mut engine,response(.Plot))?
             let _ = tick(mut b,mut l,models,disk)
