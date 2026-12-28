@@ -26,9 +26,12 @@ test "replacement uses the selected match and same chapter navigation preserves 
         assert b.doc.body == "海と海。"
         assert chapter_action(mut b,mut l,Action {id:"redo"})?
         assert b.doc.body == "山と海。"
-        b.work.search_jump = .Some(studio.Hit {project_id:"p",kind:"Manuscript",target_id:"c",label:"本文",detail:"海",query:"海"})
+        let hits = Vec.new<studio.Hit>()
+        studio.match_text(mut hits,"p",studio.SearchTarget {kind:"Manuscript",id:"c",label:"本文"},b.doc.body,"海")
+        assert hits.len() == 1 && hits[0].start == 6 && hits[0].end == 9
+        b.work.search_jump = .Some(hits[0].clone())
         search_after_open(mut b,mut l)
-        assert app.editor.selected(b.doc) == "海"
+        assert b.doc.anchor == 6 && app.editor.selected(b.doc) == "海"
         assert chapter_action(mut b,mut l,Action {id:"undo"})?
         assert b.doc.body == "海と海。"
         assert chapter_action(mut b,mut l,Action {id:"repeat_search"})?

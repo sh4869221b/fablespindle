@@ -1,8 +1,11 @@
 namespace app
 
-priv fn refresh_search(mut s:AppState,disk:app.disk.Bus) {
-    s.hits.clear()
-    if !s.search.is_empty() { send_disk(mut s,disk,.Search(s.search.clone())) }
+priv fn refresh_search(mut s:AppState,disk:app.disk.Bus,project_id:str="") {
+    if project_id.is_empty() {
+        s.hits.clear()
+        s.unread_chapters.clear()
+    }
+    if !s.search.is_empty() { send_disk(mut s,disk,.Search {query:s.search.clone(),project_id:project_id.clone()}) }
 }
 
 priv fn search_unchanged(mut b:Book,hit:studio.Hit,value:str) -> bool {
@@ -41,6 +44,11 @@ priv fn search_after_open(mut b:Book,mut l:app.layout.Layout) {
         let value = studio.get(b.work.project.plot,hit.field_key)
         if !search_unchanged(mut b,hit,value) { return }
         go(mut b,.Plot)
+        if hit.field_key == "構成テンプレート" {
+            b.work.frame.narrow_right = b.work.frame.width < 900.0
+            b.work.focus_template = true
+            return
+        }
         b.choices = [hit.field_key.clone()]
         input(mut b,hit.field_key,"plot_edit_value",0,value)
     } else if hit.kind == "Outline" || hit.kind == "Chapter" || hit.kind == "Note" || hit.kind == "Manuscript" || hit.kind == "Summary" || hit.kind == "State" {
@@ -80,14 +88,16 @@ priv fn search_after_open(mut b:Book,mut l:app.layout.Layout) {
             }
             notice(mut b.work,"検索した目印は見つかりませんでした",true)
         } else {
-            if studio.search_range(c.body,hit.query) is .Some((start,end)) {
+            if studio.matches_manuscript(hit,c.body) {
+                let start = hit.start
+                let end = hit.end
                 editor_for(mut b,mut l,n)
                 go(mut b,.Manuscript)
                 app.editor.place(mut b.doc,start,false)
                 app.editor.place(mut b.doc,end,true)
                 l.reveal = true
                 b.work.find = b.doc.body[start..end].clone()
-            } else { notice(mut b.work,"本文の検索箇所が保存後に変更されています",true) }
+            } else { notice(mut b.work,"本文の検索箇所が保存後に変更されています。原稿を確認して再検索してください",true) }
         }
     } else {
         let value = if hit.field_key.is_empty() { b.work.project.title.clone() } else { studio.get(b.work.project.meta,hit.field_key) }
@@ -167,9 +177,9 @@ test "cross-library search jumps by stable item ID and highlights current Japane
         chapters:[studio.Chapter { id:"c2",title:"第二章",body:"海" },studio.Chapter { id:"c1",title:"第一章",body:"あの灯台。" }]
     }
     let layout = app.layout.Layout {}
-    let hit = studio.Hit { project_id:"p",kind:"Manuscript",target_id:"c1",
-        label:"本文",detail:"灯台",query:"灯台",start:0 }
-    b.work.search_jump = .Some(move hit)
+    let matches = Vec.new<studio.Hit>()
+    studio.match_text(mut matches,"p",studio.SearchTarget {kind:"Manuscript",id:"c1",label:"本文"},"あの灯台。","灯台")
+    b.work.search_jump = .Some(matches[0].clone())
     search_after_open(mut b,mut layout)
     assert b.work.nav.chapter == 1 && b.work.nav.page == .Manuscript
     assert app.editor.selected(b.doc) == "灯台"

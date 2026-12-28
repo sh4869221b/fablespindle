@@ -1,25 +1,44 @@
 namespace store
 
+pub struct UnreadChapter { pub project_id:str, pub label:str }
+pub struct SearchReport {
+    pub hits:Vec<studio.Hit> = []
+    pub unread:Vec<UnreadChapter> = []
+}
+
 pub fn search(s:ProjectStore,query:str) -> Vec<studio.Hit> needs { std.sys.Fs,std.sys.Clock } fails { Error } {
+    let result = search_report(s,query)?
+    result.hits
+}
+
+pub fn search_report(s:ProjectStore,query:str,project_id:str="") -> SearchReport needs { std.sys.Fs,std.sys.Clock } fails { Error } {
     let term = query.trim()
-    if term.is_empty() { return [] }
+    if term.is_empty() { return SearchReport {} }
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
-            let hits = Vec.new<studio.Hit>()
-            for row in sql.query_as<ProjectRow>("SELECT id,directory,data FROM projects ORDER BY id", [])? {
+            let result = SearchReport {}
+            let works = if project_id.is_empty() {
+                sql.query_as<ProjectRow>("SELECT id,directory,data FROM projects ORDER BY id", [])?
+            } else { sql.query_as<ProjectRow>("SELECT id,directory,data FROM projects WHERE id=?", [sql.text(project_id)])? }
+            for row in works {
                 let rows = chapter_rows(row.id)?
                 let p = decode_project(row,rows,false)?
-                for hit in studio.search_metadata(p,term) { hits.push(hit.clone()) }
+                for hit in studio.search_metadata(p,term) { result.hits.push(hit.clone()) }
                 // Read one saved revision at a time. This keeps chapter bodies
                 // out of the library catalogue and the result set.
                 for i in 0..rows.len() {
                     let chapter = p.chapters[i]
-                    let body = std.sys.Fs.read_text(chapter_path(row.directory,rows[i].file))?
+                    let body = try { std.sys.Fs.read_text(chapter_path(row.directory,rows[i].file))? } catch {
+                        std.sys.IoError {..} | std.Malformed {..} => {
+                            result.unread.push(UnreadChapter {project_id:row.id.clone(),label:"「${p.title}」第${i+1}章「${chapter.title}」"})
+                            continue
+                        }
+                    }
                     let target = studio.SearchTarget { kind:"Manuscript",id:chapter.id.clone(),label:"本文 · ${chapter.title}" }
-                    studio.match_text(mut hits,row.id,target,body,term)
+                    studio.match_text(mut result.hits,row.id,target,body,term)
                 }
             }
-            hits
+            result
         }
     } catch {
         Error { message } => fail Error { message },

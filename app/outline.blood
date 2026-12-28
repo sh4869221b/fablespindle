@@ -365,6 +365,7 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
         let value = b.field.body.trim()
         if key == "plot_edit_value" && b.choices.len() == 1 {
             outline_mutable(b)?
+            if b.choices[0] == "構成テンプレート" { fail store.Error {message:"構成テンプレートは一覧から選択してください"} }
             studio.set(mut b.work.project.plot,b.choices[0],value)
         } else if key == "outline_add_value" {
             outline_mutable(b)?

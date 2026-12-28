@@ -56,6 +56,8 @@ pub struct AppState {
     pub batch_config:bool = false
     pub map: MapState = MapState {}
     pub hits: Vec<studio.Hit> = []
+    pub unread_chapters:Vec<store.UnreadChapter> = []
+    pub focus_template:bool = false
     pub search_jump: Option<studio.Hit> = .None
     pub generation: GenerationManager = GenerationManager {}
     pub root: str = ""

@@ -132,6 +132,11 @@ priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64
             return
         }
         entry(mut f,.Center,mut y,"作品横断検索（保存済みの本文・設定）",s.search,"library_search",0)
+        if !s.unread_chapters.is_empty() {
+            paragraph(mut f,.Center,mut y,"本文を読み込めず検索できなかった章が${s.unread_chapters.len()}件あります。原稿を確認して再検索してください。")
+            for chapter in s.unread_chapters { caption(mut f,.Center,mut y,chapter.label) }
+            button(mut f,.Center,mut y,"同じ条件で再検索","library_search_again",false)
+        }
         pair(mut f,.Center,mut y,(if s.grid { "● グリッド" } else { "グリッド" },"library_grid"),(if s.grid { "リスト" } else { "● リスト" },"library_list"))
         pair(mut f,.Center,mut y,(if s.recent { "● 最近使用順" } else { "最近使用順" },"library_recent"),(if s.recent { "タイトル順" } else { "● タイトル順" },"library_title"))
         pair(mut f,.Center,mut y,(if s.filter == "favorite" { "★ お気に入り中" } else { "☆ お気に入り" },"library_favorites"),("絞り込み解除","library_clear"))
@@ -216,6 +221,7 @@ priv fn library_action(mut b: Book,disk: app.disk.Bus,cmd: Action) -> bool
     else if cmd.id == "library_title" { b.work.recent = false }
     else if cmd.id == "library_clear" { b.work.filter = "" }
     else if cmd.id == "library_reset" { b.work.filter = ""; b.work.search = ""; refresh_search(mut b.work,disk) }
+    else if cmd.id == "library_search_again" { refresh_search(mut b.work,disk) }
     else if cmd.id == "library_favorites" {
         b.work.filter = if b.work.filter == "favorite" { "" } else { "favorite" }
     } else if cmd.id == "library_status_filter" {

@@ -263,6 +263,17 @@ priv fn arrange(mut b: Book, w: app.wire.Window) {
     if f.modal { overlay(mut f,b) }
     translate(mut f,b.work.settings)
     app.ui.finish(mut f)
+    if b.work.focus_template {
+        b.work.focus_template = false
+        if !f.modal && page == .Plot {
+            for i in 0..f.items.len() {
+                if f.items[i].action == "plot_template" && f.items[i].selected {
+                    app.ui.focus(mut f,i)
+                    break
+                }
+            }
+        }
+    }
     if page == .Map && b.work.map.center_selected { center_map_selection(mut b.work,map_canvas(f)) }
     if !f.modal && page == .Manuscript && app.ui.inspector_only(f) {
         app.editor.cancel(mut b.doc)
