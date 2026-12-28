@@ -215,7 +215,7 @@ test "cross-library field results open the exact editor and reject changed value
             if hit.kind == "State" { assert b.work.nav.key == "state_edit_value" }
             dismiss(mut b)
         }
-        assert plot_template(b.work.project) == "三幕構成"
+        assert studio.plot_template(b.work.project) == "三幕構成"
         studio.set(mut b.work.project.idea,"テーマ","一致する別の企画")
         for hit in hits {
             if hit.kind != "Idea" { continue }

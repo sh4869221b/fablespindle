@@ -141,7 +141,7 @@ pub fn references(p:studio.Project,index:u64,source:str,budget:u64,pass:u64) -> 
     fields(mut text,outline_limit,"現在の章構成",c.outline)
     fields(mut text,outline_limit,"現在の章要約",studio.current_summary(c))
     let plot_limit = std.num.min(budget,text.len()+budget/5)
-    fields(mut text,plot_limit,"作品のプロット",p.plot)
+    fields(mut text,plot_limit,"作品のプロット",studio.active_plot(p))
     let state_limit = std.num.min(budget,text.len()+budget/5)
     if index>0 {fields(mut text,state_limit,"前章の確定状態",studio.current_state(p.chapters[index-1]))}
     fields(mut text,state_limit,"現在の章末状態",studio.current_state(c))

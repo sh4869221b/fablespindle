@@ -119,7 +119,7 @@ fn stable_key(key:str) -> bool {
 // Facts preserve both the passage and the model's interpretation. Compare
 // current accepted settings against observed, still-identifiable passages.
 fn stored_value(p:studio.Project,f:studio.Fact) -> (str,str) {
-    if f.category == "Plot" { return ("Plot",studio.get(p.plot,f.key)) }
+    if f.category == "Plot" && studio.active_plot_key(f.key,studio.plot_template(p)) { return ("Plot",studio.get(p.plot,f.key)) }
     let n = studio.chronology.chapter_index(p,f.chapter_id)
     if n < p.chapters.len() {
         let c = p.chapters[n]

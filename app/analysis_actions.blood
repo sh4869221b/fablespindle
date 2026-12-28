@@ -357,7 +357,7 @@ priv fn analysis_plot(mut p:studio.Project) {
             let value = studio.get(p.plot,key)
             if !value.is_empty() { lines.push("$key：$value") }
         }
-        studio.set(mut p.plot,plot_stage_key("三幕構成",stages[i]),std.text.join(lines,"\n"))
+        studio.set(mut p.plot,studio.plot_stage_key("三幕構成",stages[i]),std.text.join(lines,"\n"))
     }
 }
 

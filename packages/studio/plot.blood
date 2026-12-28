@@ -1,0 +1,40 @@
+namespace studio
+
+pub fn plot_templates() -> Vec<str> {
+    ["三幕構成","起承転結","序破急","Hero's Journey","カスタム"]
+}
+
+pub fn plot_stages(template: str) -> Vec<str> {
+    match template {
+        "三幕構成" => ["第一幕・設定","第二幕・対立","第三幕・解決"],
+        "起承転結" => ["起・導入","承・発展","転・転換","結・結末"],
+        "序破急" => ["序・導入","破・展開","急・結末"],
+        "Hero's Journey" => ["日常世界","冒険への誘い","招命の拒絶","賢者との出会い",
+            "第一関門突破","試練・仲間・敵","最も危険な場所への接近","最大の試練",
+            "報酬","帰路","復活","宝を持って帰還"],
+        _ => ["独自構成"]
+    }
+}
+
+pub fn plot_template(p: Project) -> str {
+    let t = get(p.plot,"構成テンプレート")
+    if plot_templates().contains(t) { t.clone() } else { "三幕構成" }
+}
+
+pub fn plot_stage_key(template: str, stage: str) -> str { "$template / $stage" }
+
+// Switching the view must not discard the other templates' editable fields.
+pub fn active_plot_key(key:str,template:str) -> bool {
+    let at = key.find(" / ") ?? return true
+    let scope = key[..at]
+    scope == template || !plot_templates().contains(scope)
+}
+
+pub fn active_plot(p:Project) -> Vec<Field> {
+    let active = plot_template(p)
+    let visible = Vec.new<Field>()
+    for field in p.plot {
+        if active_plot_key(field.key,active) { visible.push(field.clone()) }
+    }
+    visible
+}

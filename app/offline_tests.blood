@@ -37,9 +37,9 @@ priv fn idle_disk(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,expected_
     assert b.work.pending == 0 && b.work.error == expected_error
 }
 
-priv fn response(kind:studio.ai.Kind) -> str {
+priv fn response(kind:studio.ai.Kind,form:str="三幕構成") -> str {
     let fields = Vec.new<str>()
-    for key in studio.ai.keys(kind) {
+    for key in studio.ai.generation_keys(kind,form) {
         let value = match key {
             "名前" => if kind == .Setting { "海辺の町" } else { "白井みなと" },
             "説明" => "霧の深い小さな町。",
@@ -49,7 +49,7 @@ priv fn response(kind:studio.ai.Kind) -> str {
             "要約" => "配達員が灯台に着く。",
             "現在地" => "岬の灯台",
             "目標文字数" => "240",
-            _ => "なし"
+            _ => if kind == .Plot && key.contains(" / ") { "$key の出来事" } else { "なし" }
         }
         fields.push("${std.json.encode(key)}:${std.json.encode(value)}")
     }

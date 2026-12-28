@@ -94,6 +94,11 @@ priv fn proposal_field(operation:str) -> str {
     }
 }
 
+priv fn proposal_form(s:AppState,kind:studio.ai.Kind) -> str {
+    if kind == .Plot { return studio.plot_template(s.project) }
+    ""
+}
+
 priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, multiple:bool, id:str) -> str {
     let prompt = "作品『${s.project.title}』を対象に「$operation」を行ってください。"
     if !id.is_empty() {
@@ -109,7 +114,8 @@ priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, m
     if operation == "章構成を生成" {
         prompt.push("次の第${s.project.chapters.len()+1}章の構成です。既存章とは異なる題名と展開を提示してください。")
     }
-    if kind == .Plot { prompt.push("構成は「${plot_template(s.project)}」。既存の企画・登場人物に沿ってください。") }
+    let form = proposal_form(s,kind)
+    if kind == .Plot { prompt.push("構成は「$form」。既存の企画・登場人物に沿い、指定された構成段階ごとに具体的な出来事を書いてください。") }
     if operation.contains("矛盾分析") { prompt.push("各構成要素で見つけた矛盾と根拠を記述します。") }
     if kind is .Summary | .State {
         prompt.push("対象本文の区間に明記された事実だけを記録し、推測を補わないでください。")
@@ -117,7 +123,7 @@ priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, m
             prompt.push("区間末の状態を記録し、この区間に記述のない項目は「なし」としてください。人物状態・重要アイテムは「対象名：状態」、人物関係は「二人の名前：関係」とし、複数の対象や秘密は句点で区切ってください。")
         }
     }
-    prompt.push("\n${studio.ai.instruction(kind,multiple,proposal_field(operation))}\n各値は短い一文にし、該当する参照IDがなければ参照は空の配列にしてください。")
+    prompt.push("\n${studio.ai.instruction(kind,multiple,proposal_field(operation),form)}\n各値は短い一文にし、該当する参照IDがなければ参照は空の配列にしてください。")
     prompt
 }
 
@@ -207,6 +213,10 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
         studio.context.TooLong { message } => fail store.Error { message }
     }
     let selected_key = proposal_field(operation)
+    let form = if kind is .Some(k) { proposal_form(s,k) } else { "" }
+    if kind == .Some(.Plot) && !selected_key.is_empty() && !studio.ai.generation_keys(.Plot,form).contains(selected_key) {
+        fail store.Error {message:"現在のテンプレートに該当する構成段階がありません"}
+    }
     if kind is .Some(k) && (info.structured || k == .Relationship) {
         let ids = Vec.new<str>()
         for entity in s.project.entities {
@@ -219,7 +229,7 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
             if ids.len() == 8 { break }
             if k != .Relationship && context.contains("ID=${chapter.id}]") { ids.push(chapter.id.clone()) }
         }
-        if info.structured { options.grammar = studio.ai.grammar(k,multiple,ids,selected_key) }
+        if info.structured { options.grammar = studio.ai.grammar(k,multiple,ids,selected_key,form) }
     }
     let params = "試行 ${j.attempts}   backend=${info.backend}  device=${info.device_index}  model=${s.loaded_path}  temperature=${options.temperature}  top_p=${options.top_p}  max_tokens=${options.max_tokens}  context=${options.context}  grammar=${!options.grammar.is_empty()}"
     let chapter_id = if has_chapter && operation != "章構成を生成" { s.project.chapters[index].id.clone() } else { "" }
@@ -241,7 +251,7 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
     }
     let chapter = kind.is_none() && (j.kind == "Generate" || j.kind == "Variant") && operation != "続きを執筆"
     if chapter { record.before = s.project.chapters[index].body.clone() }
-    (Run { record,kind,multiple,entity_id:id,selected_key,start:if section { j.offset } else { j.start },
+    (Run { record,kind,multiple,entity_id:id,selected_key,proposal_form:form,start:if section { j.offset } else { j.start },
         end:if section { end } else { j.end },source,limit:options.max_tokens,mapping:j.kind == "Map",map_source,
         derivative:if j.kind == "Derivative" { j.target.clone() } else { "" },derivative_state,
         rewrite:j.kind == "Rewrite",continuation:j.kind == "Rewrite" && j.target == "1",whole:chapter || studio.get(j.options,"対象") == "章全体" }, move options)
@@ -264,7 +274,7 @@ priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project,j:
         return []
     }
     if run.kind is .Some(kind) {
-        let out = try { studio.ai.validate(kind,run.multiple,model.output,p,state_change(j,run),run.selected_key)? } catch {
+        let out = try { studio.ai.validate(kind,run.multiple,model.output,p,state_change(j,run),run.selected_key,run.proposal_form)? } catch {
             studio.ai.Invalid { message,.. } => { run.record.status = message; return [] }
         }
         return out
