@@ -63,7 +63,9 @@ priv fn saved_step(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,j:studio
             b.work.analysis = AnalysisState {run:j.id.clone(),mode:if j.kind == "Analyze" { j.target.clone() } else { "Full Analysis" }}
         }
     }
-    if b.work.jobs[i].status == "Paused" && studio.pending_plan(j) {
+    if b.work.jobs[i].status == "Paused" && studio.pending_unchanged(j) {
+        notice(mut b.work,"「${job_title(b.work,j)}」に変化の記載がない章があります。処理状況から物語状態を確認してください",false)
+    } else if b.work.jobs[i].status == "Paused" && studio.pending_plan(j) {
         notice(mut b.work,"「${job_title(b.work,j)}」の${j.stage}に手編集があります。処理状況から生成案を確認してください",false)
     } else if j.status == "Paused" && !j.error.is_empty() {
         notice(mut b.work,j.error,false)
@@ -185,7 +187,8 @@ priv fn checkpoint_work(mut s:AppState,disk:app.disk.Bus,w:Work,completed:Run) n
         failed_attempt(mut s,disk,w.job,run.record,message)
         return
     }
-    run.record.status = if studio.pending_plan(j) { "手編集との比較待ち" }
+    run.record.status = if studio.pending_unchanged(j) { "変化なしの確認待ち" }
+        else if studio.pending_plan(j) { "手編集との比較待ち" }
         else if j.partial.is_some() { "区間の候補を保存" }
         else if w.job.stage == "詳細レビュー" { "指摘候補を保存" }
         else if w.job.stage == "作品情報" { "解析候補を保存" } else { "下書きに保存" }

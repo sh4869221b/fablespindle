@@ -100,7 +100,7 @@ priv fn plan_run(s:AppState,id:str) -> (u64,Run) fails {store.Error} {
     if i < s.jobs.len() {
         let j = s.jobs[i]
         if j.status == "Paused" && studio.pending_plan(j) && s.project.id == j.project_id &&
-            (j.stage == "企画" || j.stage == "プロット") {
+            (j.stage == "企画" || j.stage == "プロット" || studio.pending_unchanged(j)) {
             for g in s.history {
                 if g.id == j.generation_id && g.job_id == id && g.project_id == j.project_id {
                     return (i,Run { record:g.clone(),kind:stage_kind(j.stage) })
@@ -111,8 +111,29 @@ priv fn plan_run(s:AppState,id:str) -> (u64,Run) fails {store.Error} {
     fail store.Error { message:"確認待ちの生成案が見つかりません" }
 }
 
-priv fn compare_plan(mut b:Book,id:str) fails {store.Error} {
+priv fn unchanged_text(p:studio.Project,n:u64) -> str {
+    let text = "「${p.title}」第${n+1}章「${p.chapters[n].title}」の全区間で、状態の変化が提案されませんでした。本文を確認し、変化がなければ直前の状態を引き継いでください。"
+    if !studio.analysis.chapter_state(p,n).is_empty() {
+        text.push("\nこの章で以前に採用した状態は適用されなくなります。")
+    }
+    let prior = if n == 0 { p.initial_state.clone() } else { studio.analysis.state_at(p,p.chapters[n-1].id,"") }
+    if prior.is_empty() { text.push("\n引き継げる確定情報はまだありません。") }
+    for field in prior { text.push("\n${field.key}   ${field.value}") }
+    text
+}
+
+priv fn compare_plan(mut b:Book,disk:app.disk.Bus,id:str) fails {store.Error} {
     let (i,run) = plan_run(b.work,id)?
+    if studio.pending_unchanged(b.work.jobs[i]) {
+        let n = outline_find(b.work.project,b.work.jobs[i].chapter_id)
+        if n >= b.work.project.chapters.len() { fail store.Error { message:"対象の章が見つかりません" } }
+        if fetch_chapters(mut b.work,disk,Action {id:"job-plan-loaded",name:id.clone()},n) { return }
+        b.work.confirm_text = if b.work.project.chapters[n].body != b.work.jobs[i].source {
+            "本文が変更されました。現在の原稿から状態を再生成してください。"
+        } else { unchanged_text(b.work.project,n) }
+        dialog(mut b,"plan-review","物語状態の変化を確認",id,0)
+        return
+    }
     let j = b.work.jobs[i]
     let p = b.work.project
     let keys = edited_keys(p,j)
@@ -137,11 +158,33 @@ priv fn resolve_plan(mut b:Book,disk:app.disk.Bus,choice:str)
     let (i,run) = plan_run(b.work,b.work.nav.key)?
     let j = b.work.jobs[i].clone()
     let p = b.work.project.clone()
-    write_result(mut p,mut j,run,choice)?
-    studio.set(mut j.options,"候補の確認","確認済み")
     j.status = "Pending"
     j.error = ""
-    run.record.status = if choice == "plan-keep" { "手編集を維持" } else { "生成案を採用" }
+    if studio.pending_unchanged(j) {
+        let n = outline_find(p,j.chapter_id)
+        if n >= p.chapters.len() || run.record.chapter_id != j.chapter_id {
+            fail store.Error { message:"生成元の章が見つかりません" }
+        }
+        if choice == "plan-accept" {
+            if j.source.trim().is_empty() || p.chapters[n].body != j.source {
+                fail store.Error {message:"本文が変更されました。現在の原稿から状態を再生成してください"}
+            }
+            let .Some(candidate) = j.partial else { fail store.Error {message:"確認待ちの候補がありません"} }
+            if !studio.ai.unchanged(candidate) { fail store.Error {message:"確認待ちの内容が変わりました"} }
+            studio.analysis.confirm_unchanged(mut p,n)
+            next_chapter(mut j)
+            if j.stage == "一括出力" { p.status = "Review" }
+            run.record.status = "変化なしを確認"
+        } else {
+            run.record.status = "状態を再生成"
+        }
+        j.partial = .None
+        studio.set(mut j.options,"無変化の確認","")
+    } else {
+        write_result(mut p,mut j,run,choice)?
+        studio.set(mut j.options,"候補の確認","確認済み")
+        run.record.status = if choice == "plan-keep" { "手編集を維持" } else { "生成案を採用" }
+    }
     dismiss(mut b)
     b.work.jobs[i].status = "Running"
     b.work.locked.push(j.project_id.clone())
@@ -176,8 +219,15 @@ priv fn write_result(mut p:studio.Project,mut j:studio.Job,run:Run,decision:str)
             }
             j.source = run.source.clone()
             if !collect_section(mut j,run,mut choice) { return }
+            if k == .State && studio.ai.unchanged(choice) {
+                j.status = "Paused"
+                j.error = "変化なしの確認待ち"
+                j.partial = .Some(move choice)
+                studio.set(mut j.options,"無変化の確認","On")
+                return
+            }
             draft_facts(mut p,j,run,choice,if k == .Summary { "Summary" } else { "State" })
-            if k == .Summary && studio.current_state(p.chapters[n]).is_empty() { j.stage = "物語状態" }
+            if k == .Summary && !p.chapters[n].state_unchanged && studio.current_state(p.chapters[n]).is_empty() { j.stage = "物語状態" }
             else { next_chapter(mut j) }
         } else if k is .Plot | .Outline {
             let b = Book {doc:app.editor.new(""),field:app.editor.new("")}

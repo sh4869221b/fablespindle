@@ -7,7 +7,8 @@ pub fn derivative_types() -> Vec<str> {
 pub fn closing_state(p:Project) -> Vec<Field> {
     if p.chapters.is_empty() { return [] }
     let last = p.chapters.len()-1
-    if p.chapters[last].body.trim().is_empty() || studio.analysis.chapter_state(p,last).is_empty() { return [] }
+    if p.chapters[last].body.trim().is_empty() { return [] }
+    if !p.chapters[last].state_unchanged && studio.analysis.chapter_state(p,last).is_empty() { return [] }
     studio.analysis.state_at(p,p.chapters[last].id,"")
 }
 

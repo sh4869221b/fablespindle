@@ -359,6 +359,7 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
             outline_set_target(mut ch,a+z)
             outline_merge_summary(mut ch,other)
             outline_merge_state(mut ch,other)
+            ch.state_unchanged = ch.state_unchanged && other.state_unchanged
             ch.updated = std.sys.Clock.wall().ns
             needs_review = shift_references(mut b.work.project,n+1,ChapterChange {target:ch.id.clone(),offset}) || detached
             for f in mut b.work.project.facts {
@@ -428,6 +429,8 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
             if split == 0 && !original.body.is_empty() {
                 next.summary = original.summary.clone()
                 next.state = original.state.clone()
+                next.state_unchanged = original.state_unchanged
+                b.work.project.chapters[n].state_unchanged = false
                 next.stale_summary = original.stale_summary.clone()
                 next.stale_state = original.stale_state.clone()
                 next.analyzed = original.analyzed

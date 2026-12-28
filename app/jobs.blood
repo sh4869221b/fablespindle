@@ -87,7 +87,8 @@ priv fn job_actions(mut f:app.ui.Frame,j:studio.Job,mut side:f64) {
         button(mut f,.Right,mut side,"一時停止","job-pause",false)
     }
     if j.status == "Paused" {
-        if studio.pending_plan(j) { button(mut f,.Right,mut side,"手編集と生成案を比較…","job-plan-review",true) }
+        if studio.pending_unchanged(j) { button(mut f,.Right,mut side,"物語状態の変化を確認…","job-plan-review",true) }
+        else if studio.pending_plan(j) { button(mut f,.Right,mut side,"手編集と生成案を比較…","job-plan-review",true) }
         else { button(mut f,.Right,mut side,"再開","job-resume",true) }
     }
     if j.status == "Running" || j.status == "Pending" || j.status == "Paused" {
@@ -196,6 +197,7 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
         }
     }
     else if b.work.nav.page == .Batch { i = selected_batch(b.work) }
+    if cmd.id == "job-plan-loaded" { i = studio.job_index(b.work.jobs,cmd.name) }
     if i >= b.work.jobs.len() { return true }
     let j = b.work.jobs[i].clone()
     b.work.selected_job = j.id.clone()
@@ -206,9 +208,9 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
     if in_flight && !(cmd.id == "job-stop-current" || cmd.id == "job-pause-current" || cmd.id == "job-pause" || cmd.id == "job-cancel" || cmd.id == "job-resume") {
         fail store.Error { message:"停止が完了してから操作してください" }
     }
-    if cmd.id == "job-plan-review" {
+    if cmd.id == "job-plan-review" || cmd.id == "job-plan-loaded" {
         if j.status != "Paused" || !studio.pending_plan(j) || !safe_switch(mut b.work) { return true }
-        if b.work.project.id == j.project_id { compare_plan(mut b,j.id)? }
+        if b.work.project.id == j.project_id { compare_plan(mut b,disk,j.id)? }
         else {
             b.work.opening_plan = j.id.clone()
             b.work.opening = true

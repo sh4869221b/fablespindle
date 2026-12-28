@@ -225,7 +225,7 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                     b.work.search_jump = .None
                     dialog(mut b,"recovery","未保存の下書きがあります","",0)
                 } else if !plan.is_empty() {
-                    try { compare_plan(mut b,plan)? } catch {
+                    try { compare_plan(mut b,disk,plan)? } catch {
                         store.Error {message} => notice(mut b.work,message,true)
                     }
                 } else if b.work.importing {

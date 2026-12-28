@@ -59,6 +59,8 @@ pub struct Chapter {
     pub outline: Vec<Field> = []
     pub summary: Vec<Field> = []
     pub state: Vec<Field> = []
+    // A reader explicitly confirmed no change in this version of the chapter.
+    pub state_unchanged: bool = false
     pub stale_summary: Vec<str> = []
     pub stale_state: Vec<str> = []
     pub created: i64 = 0
@@ -86,6 +88,7 @@ pub fn current_summary(c:Chapter) -> Vec<Field> {
 }
 
 pub fn current_state(c:Chapter) -> Vec<Field> {
+    if c.state_unchanged { return [] }
     let current = c.state.clone()
     current.retain({ f => !c.stale_state.contains(f.key) })
     current
@@ -93,6 +96,7 @@ pub fn current_state(c:Chapter) -> Vec<Field> {
 
 pub fn revised_chapter(mut p:Project,n:u64,replacement:str="") {
     let id = p.chapters[n].id.clone()
+    p.chapters[n].state_unchanged = false
     p.chapters[n].analyzed = false
     p.chapters[n].stale_summary.clear()
     p.chapters[n].stale_state.clear()

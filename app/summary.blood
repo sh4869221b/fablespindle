@@ -14,10 +14,15 @@ priv fn summary_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         let summary = kind == .Summary
         heading(mut f,.Center,mut y,if summary { "章要約" } else { "物語の現在状態" })
         let fields = if summary { chapter.summary.view_of() } else { chapter.state.view_of() }
-        if fields.is_empty() { caption(mut f,.Center,mut y,"まだ承認済みの情報がありません") }
+        if !summary && chapter.state_unchanged {
+            caption(mut f,.Center,mut y,"変化なしを確認済み · 直前の状態を引き継ぎます")
+            for field in studio.analysis.state_at(s.project,chapter.id,"") {
+                paragraph(mut f,.Center,mut y,"${field.key}   ${field.value}")
+            }
+        } else if fields.is_empty() { caption(mut f,.Center,mut y,"まだ承認済みの情報がありません") }
         for field in fields {
             let stale = if summary { chapter.stale_summary.contains(field.key) } else { chapter.stale_state.contains(field.key) }
-            if stale { caption(mut f,.Center,mut y,"本文変更前の値（要再確認）") }
+            if stale { caption(mut f,.Center,mut y,if !summary && chapter.state_unchanged { "以前の値（引き継ぎ対象外）" } else { "本文変更前の値（要再確認）" }) }
             row(mut f,.Center,mut y,36.0,card_item(.Button,field.key,"編集",if summary { "summary_edit" } else { "state_edit" },n))
             paragraph(mut f,.Center,mut y,field.value)
         }
@@ -62,6 +67,7 @@ priv fn summary_action(mut b:Book,cmd:Action) -> bool needs {std.sys.Clock} fail
         studio.set(mut b.work.project.chapters[n].summary,key,value)
         b.work.project.chapters[n].stale_summary.retain({ k => k != key })
     } else {
+        b.work.project.chapters[n].state_unchanged = false
         studio.set(mut b.work.project.chapters[n].state,key,value)
         b.work.project.chapters[n].stale_state.retain({ k => k != key })
     }
