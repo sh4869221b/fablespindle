@@ -256,12 +256,14 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
             },
             .Recorded => {},
             .BatchPublished(job) => {
-                let i = studio.job_index(b.work.jobs,job.id)
-                unlock(mut b.work,job)
-                refresh_search(mut b.work,disk)
+                let i = receive_checkpoint(mut b.work,disk,job)
+                if i >= b.work.jobs.len() { continue }
                 if job.status == "Failed" { notice(mut b.work,job.error,true) }
-                else { notice(mut b.work,"一括制作の作品が完成しました",false) }
-                if i < b.work.jobs.len() { b.work.jobs[i] = move job }
+                else if job.status == "Completed" {
+                    refresh_search(mut b.work,disk)
+                    notice(mut b.work,"一括制作の作品が完成しました",false)
+                } else if b.work.jobs[i].status == "Paused" { notice(mut b.work,"出力済みのファイルを残して一時停止しました",false) }
+                else if b.work.jobs[i].status == "Cancelled" { notice(mut b.work,"残りの形式の出力を取り消しました",false) }
             },
             .Published { job,path } => {
                 let i = studio.job_index(b.work.jobs,job.id)

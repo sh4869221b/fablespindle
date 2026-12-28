@@ -177,11 +177,10 @@ priv fn batch_control(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,oper
     for j in mut s.jobs {
         if j.batch_id != id { continue }
         if selected_only && !s.retry_selection.contains(j.id) { continue }
-        if j.stage == "一括出力" && j.status == "Running" { continue }
         if operation == "delete" && j.status == "Pending" && !s.locked.contains(j.project_id) { remove.push(j.id.clone()); continue }
         if studio.job_change(mut j,operation) {
             if operation == "retry" { j.attempts = 0 }
-            if j.id == s.running && (operation == "cancel" || operation == "pause") { app.model.stop(models,mut s.model) }
+            if j.id == s.running && j.stage != "一括出力" && (operation == "cancel" || operation == "pause") { app.model.stop(models,mut s.model) }
             if !s.committing.contains(j.id) { changes.push(j.clone()) }
         }
     }

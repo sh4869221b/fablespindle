@@ -187,14 +187,23 @@ test "each batch member is an independent editable work with the configured seed
     }
 }
 
-pub fn publish_batch(s:ProjectStore,j:studio.Job) -> studio.Job needs {std.sys.Clock,std.sys.Fs} fails { Error } {
+// The application returns to its job controller between formats. Keep the
+// completed paths on the checkpoint so resuming cannot create a second copy.
+pub fn publish_batch(s:ProjectStore,j:studio.Job,one_format:bool=false) -> studio.Job needs {std.sys.Clock,std.sys.Fs} fails { Error } {
     let updated = j.clone()
     let label = studio.batch.label(j.ordinal)
     let formats = ["txt","markdown","epub"]
     let keys = ["TXT","Markdown","EPUB"]
+    let published = false
     for i in 0..formats.len() {
         let key = keys[i]
         if !studio.batch.enabled(updated.options,key) || !studio.get(updated.options,"出力済み $key").is_empty() { continue }
+        if one_format && published {
+            updated.status = "Pending"
+            updated.attempts = 0
+            update_jobs(s,[updated.clone()],[])?
+            return updated
+        }
         let path = try { publish_named(s,j.project_id,formats[i],label)? } catch {
             Error {message} => {
                 updated.status = "Failed"
@@ -204,7 +213,8 @@ pub fn publish_batch(s:ProjectStore,j:studio.Job) -> studio.Job needs {std.sys.C
             }
         }
         studio.set(mut updated.options,"出力済み $key",path)
-        update_jobs(s,[updated.clone()],[])?
+        published = true
+        if !one_format { update_jobs(s,[updated.clone()],[])? }
     }
     updated.stage = "完成"
     updated.status = "Completed"

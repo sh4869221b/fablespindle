@@ -1,0 +1,68 @@
+namespace app
+
+test "batch and individual controls stop at the first output checkpoint and resume only missing formats" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        for cmd in ["batch-pause","job-pause","batch-cancel","job-cancel"] {
+            let tmp = std.test.TempDir.with_prefix("spindle-export-pause")?
+            defer std.test.TempDir.close(move tmp)?
+            let root = tmp.path().clone()
+            let s = store.open(root)?
+            let models = app.model.bus()
+            defer app.model.release(move models)
+            let disk = app.disk.bus()
+            defer app.disk.release(move disk)
+            let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            let l = app.layout.Layout {}
+            b.work.enabled = true
+            let p = studio.Project {id:store.new_id()?,title:"船便",chapters:[
+                studio.Chapter {id:"a",title:"第一章",body:"朝を待ち、船に乗った。"}]}
+            let j = studio.Job {id:store.new_id()?,project_id:p.id.clone(),kind:"Batch",operation:"一括制作",
+                batch_id:store.new_id()?,ordinal:1,stage:"一括出力",cursor:1,total:1}
+            for format in ["TXT","Markdown","EPUB"] { studio.set(mut j.options,"完了後 $format","On") }
+            store.checkpoint(s,p,j,[])?
+            let folder = std.path.join(store.project_dir(s,p.id)?,"exports")
+            scope {
+                let files = fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+                defer std.tasks.Task.join_ok(move files)
+                defer app.disk.shutdown(disk)
+                send_disk(mut b.work,disk,.Start)
+                idle_disk(mut b,mut l,disk)?
+                go(mut b,.Batch)
+                action(mut b,mut l,models,disk,Action {id:"batch-resume"})?
+                assert process_jobs(mut b,mut l,models,disk)
+                assert b.work.running == j.id && b.work.pending > 0
+                // The write is in flight. Request a stop before accepting the
+                // disk acknowledgement so the old job cannot overwrite it.
+                action(mut b,mut l,models,disk,Action {id:cmd.clone()})?
+                if cmd == "batch-cancel" { action(mut b,mut l,models,disk,Action {id:"confirm"})? }
+                idle_disk(mut b,mut l,disk)?
+                let paused = cmd.ends_with("pause")
+                let stopped = store.recover_jobs(store.open(root)?)?[0]
+                assert stopped.status == (if paused { "Paused" } else { "Cancelled" })
+                assert b.work.jobs[0].status == stopped.status && b.work.locked.is_empty() && b.work.committing.is_empty()
+                let txt = studio.get(stopped.options,"出力済み TXT")
+                assert std.sys.Fs.read_text(txt)?.contains("船に乗った") && std.sys.Fs.list(folder)?.len() == 1
+                assert studio.get(stopped.options,"出力済み Markdown").is_empty() && studio.get(stopped.options,"出力済み EPUB").is_empty()
+                let _ = process_jobs(mut b,mut l,models,disk)
+                assert b.work.running.is_empty()
+                if paused {
+                    b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+                    b.work.enabled = true
+                    send_disk(mut b.work,disk,.Start)
+                    idle_disk(mut b,mut l,disk)?
+                    go(mut b,.Batch)
+                    action(mut b,mut l,models,disk,Action {id:if cmd == "job-pause" { "job-resume" } else { "batch-resume" }})?
+                    idle_disk(mut b,mut l,disk)?
+                    for expected in [2u64,3u64] {
+                        assert process_jobs(mut b,mut l,models,disk)
+                        idle_disk(mut b,mut l,disk)?
+                        assert std.sys.Fs.list(folder)?.len() == expected
+                    }
+                    let complete = store.jobs(s)?[0]
+                    assert complete.status == "Completed" && complete.stage == "完成" && studio.get(complete.options,"出力済み TXT") == txt
+                    for key in ["Markdown","EPUB"] { assert std.sys.Fs.exists(studio.get(complete.options,"出力済み $key"))? }
+                }
+            }
+        }
+    }
+}
