@@ -1,0 +1,109 @@
+namespace app
+
+priv fn send_clause(c:app.wire.Connection,mut ime:app.ime.Input,mut doc:app.editor.Editor,text:str,begin:u32,end:u32) -> bool
+    needs {app.wire.IO} fails {app.wire.Protocol,std.os.Errno,std.Malformed} {
+    let bytes = std.bytes.Bytes.new()
+    app.wire.string(mut bytes,text)
+    bytes.push_u32_le(begin)
+    bytes.push_u32_le(end)
+    let event = app.wire.Event {id:8,opcode:2,data:bytes.into_vec()}
+    assert !app.ime.event(c,mut ime,mut doc,event,true)?
+    app.ime.event(c,mut ime,mut doc,app.wire.Event {id:8,opcode:5,data:app.wire.words([1]).into_vec()},true)?
+}
+
+test "v3 conversion clauses distinguish an end update, reversed range, caret and hidden cursor in UTF8 bytes" {
+    provide {std.sys.Host,std.os.Libc,std.Unsafe,app.wire.Unix} {
+        let c = app.wire.open(-1)?
+        defer app.wire.close(c)
+        let ime = app.ime.Input {active:true,entered:true,serial:1}
+        let doc = app.editor.new("朝、港にて。")
+        app.editor.place(mut doc,6,false)
+        app.editor.place(mut doc,9,true)
+        let text = "海辺の灯台"
+        assert send_clause(c,mut ime,mut doc,text,6,9)?
+        assert app.editor.conversion_range(doc) == .Some((12,15))
+        assert send_clause(c,mut ime,mut doc,text,6,15)?
+        assert app.editor.conversion_range(doc) == .Some((12,21)) && app.layout.caret(doc) == 12
+        assert !send_clause(c,mut ime,mut doc,text,6,15)?
+        assert send_clause(c,mut ime,mut doc,text,15,6)?
+        assert app.editor.conversion_range(doc) == .Some((12,21)) && app.layout.caret(doc) == 21
+        assert send_clause(c,mut ime,mut doc,text,7,13)?
+        assert app.editor.conversion_range(doc) == .Some((12,18)) && app.layout.caret(doc) == 12
+        assert !send_clause(c,mut ime,mut doc,text,7,13)?
+        assert send_clause(c,mut ime,mut doc,text,6,6)?
+        assert app.editor.conversion_range(doc).is_none() && !ime.hidden
+        assert send_clause(c,mut ime,mut doc,text,std.u32.MAX,std.u32.MAX)?
+        assert app.editor.conversion_range(doc).is_none() && ime.hidden
+        assert send_clause(c,mut ime,mut doc,"",0,0)?
+        assert doc.body == "朝、港にて。" && doc.edits == 0 && !ime.hidden && app.editor.selected(doc) == "港"
+        assert send_clause(c,mut ime,mut doc,text,0,6)?
+        ime.pending = app.ime.Pending {commit:.Some(text.clone())}
+        assert app.ime.event(c,mut ime,mut doc,app.wire.Event {id:8,opcode:5,data:app.wire.words([1]).into_vec()},true)?
+        assert doc.body == "朝、海辺の灯台にて。" && doc.edits == 1 && app.editor.conversion_range(doc).is_none()
+        app.editor.undo(mut doc)
+        assert doc.body == "朝、港にて。" && app.editor.selected(doc) == "港"
+    }
+}
+
+test "manuscript and form paint a new conversion clause when only the ending byte offset changes" {
+    provide {std.sys.Host,std.os.Libc,std.Unsafe,std.mem.Arena,app.wire.Unix,app.paint.Cairo,app.mapgfx.Cairo,app.mapgfx.Gpu} {
+        let c = app.wire.open(-1)?
+        defer app.wire.close(c)
+        let w = map_window(680)
+        let pixels = app.wire.buffer(w)?
+        defer app.wire.release(pixels)
+        for form in [false,true] {
+            let b = Book {doc:app.editor.new("波。"),field:app.editor.new("")}
+            let l = app.layout.Layout {}
+            let ctl = Controls {focus:true,ime:app.ime.Input {active:true,entered:true,serial:1}}
+            b.work.enabled = true
+            b.work.project = studio.Project {id:"p",title:"海",chapters:[studio.Chapter {id:"c",title:"朝",body:"波。"}]}
+            go(mut b,.Manuscript)
+            if form { input(mut b,"指示","note",0,"朝") }
+            let text = if form { "海辺の灯台" } else { "海辺の灯台".repeat(12) }
+            let first = std.bytes.Bytes.new()
+            for end in [6u32,text.len().to_u32()] {
+                if form { assert send_clause(c,mut ctl.ime,mut b.field,text,0,end)? }
+                else { assert send_clause(c,mut ctl.ime,mut b.doc,text,0,end)? }
+                arrange(mut b,w)
+                let _ = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+                if !form { assert l.rows.len() > 1 && b.doc.body == "波。" && b.doc.edits == 0 }
+                else { assert b.field.body == "朝" && b.field.edits == 0 }
+                let rendered = std.sys.Fs.read("/proc/self/fd/${pixels.fd}")?
+                if end == 6 { first.push_bytes(rendered) }
+                else { assert !std.bytes.eq(first.view_of(),rendered) }
+            }
+        }
+    }
+}
+
+test "vertical keys use the latest edits before a frame and match a redrawn Japanese wrapped selection" {
+    for mode in 0..3 {
+        for shift in [false,true] {
+            let body = if mode == 0 { "A\nBCDE\nF" } else if mode == 1 { "A\n\nBCDE\nF" } else { "海辺の灯台を見つめた。\n港に戻る。" }
+            let b = Book {doc:app.editor.new(body),field:app.editor.new("")}
+            b.work.enabled = true
+            b.work.project = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"a",title:"朝",body:body.clone()}]}
+            go(mut b,.Manuscript)
+            let l = app.layout.Layout {}
+            let r = app.ui.rect(0.0,0.0,if mode == 2 { 154.0 } else { 480.0 },400.0)
+            let prefs = studio.Settings {wrap:true,size:20}
+            app.editor.place(mut b.doc,if mode == 0 { 1 } else if mode == 1 { 2 } else { 6 },false)
+            app.layout.page(mut l,b.doc,r,prefs)
+            if mode == 2 { app.editor.commit(mut b.doc,0,0,"にある\n白い") }
+            else { assert desktop_key(mut b,mut l,if mode == 0 { 65293 } else { 65288 },0,false,false) }
+            let other = b.doc.clone()
+            let redrawn = app.layout.Layout {}
+            app.layout.page(mut redrawn,other,r,prefs)
+            let below = app.layout.vertical(redrawn,other,false)
+            app.editor.place(mut other,below,shift)
+            assert desktop_key(mut b,mut l,65364,0,false,shift)
+            if mode == 0 { assert b.doc.cursor == 3 }
+            assert b.doc.cursor == other.cursor && b.doc.anchor == other.anchor
+            assert app.editor.selected(b.doc) == app.editor.selected(other)
+            assert desktop_key(mut b,mut l,65362,0,false,shift)
+            assert b.doc.cursor == app.layout.vertical(redrawn,other,true)
+            assert l.text == body
+        }
+    }
+}

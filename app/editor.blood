@@ -6,6 +6,7 @@ pub struct Editor {
     pub anchor: u64 = 0
     pub preedit: str = ""
     pub preedit_cursor: u64 = 0
+    pub preedit_end:u64 = 0
     pub edits: u64 = 0
     priv mark_ranges: Vec<MarkRange> = []
     priv original_selection: Option<(u64, u64)> = .None
@@ -127,18 +128,28 @@ pub fn selected(e: Editor) -> str { e.body[start(e)..end(e)].clone() }
 pub fn reconverting(e: Editor) -> bool { e.original_selection.is_some() }
 pub fn composing(e:Editor) -> bool { !e.preedit.is_empty() || reconverting(e) }
 
-pub fn compose(mut e: Editor, text: str, cursor: u64) {
+pub fn compose(mut e: Editor, text: str, cursor: u64, target_end:Option<u64> = .None) {
     if text.is_empty() {
         cancel(mut e)
         return
     }
     e.preedit = text.clone()
     e.preedit_cursor = text.floor_char_boundary(cursor)
+    e.preedit_end = text.floor_char_boundary(target_end ?? cursor)
+}
+
+// The first offset remains the caret even for a reversed conversion clause.
+// Both offsets are UTF-8 byte positions relative to the preedit text.
+pub fn conversion_range(e:Editor) -> Option<(u64,u64)> {
+    if e.preedit.is_empty() || e.preedit_cursor == e.preedit_end { return .None }
+    let origin = start(e)
+    .Some((origin+std.num.min(e.preedit_cursor,e.preedit_end),origin+std.num.max(e.preedit_cursor,e.preedit_end)))
 }
 
 pub fn cancel(mut e: Editor) {
     e.preedit.clear()
     e.preedit_cursor = 0
+    e.preedit_end = 0
     if e.original_selection is .Some(previous) {
         e.cursor = previous.0
         e.anchor = previous.1

@@ -79,7 +79,7 @@ pub fn keypress(mut b: Book, mut l: app.layout.Layout, state: u64, code: u32) ->
         else { edit(mut b.field,key,ch,ctrl,shift) }
     } else if key == 65472 {
         if !app.editor.find_next(mut b.doc,b.field.body) { b.notice = "見つかりません" }
-    } else if !ctrl && (key == 65362 || key == 65364) && !l.rows.is_empty() {
+    } else if !ctrl && (key == 65362 || key == 65364) {
         let pos = app.layout.vertical(l, b.doc, key == 65362)
         app.editor.place(mut b.doc,pos,shift)
     } else if key == 65365 || key == 65366 {

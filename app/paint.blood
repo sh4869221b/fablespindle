@@ -171,6 +171,10 @@ priv fn lines(cr: u64, l: app.layout.Layout, doc: app.editor.Editor, focus: bool
             let len = app.layout.offset(l,r,hi)-x
             box(cr,x,y+2.0,len,l.step-3.0,p.selection)
             if !doc.preedit.is_empty() { box(cr,x,baseline+4.0,len,1.5,p.gold) }
+            if app.editor.conversion_range(doc) is .Some((start,end)) && start < r.end && end > r.start {
+                let a = app.layout.offset(l,r,start)
+                box(cr,a,baseline+2.0,app.layout.offset(l,r,end)-a,3.5,p.focus)
+            }
         }
         let heading = l.text[r.start..r.end].starts_with("#")
         Cairo.font(cr,family,0,if heading { 1 } else { 0 })
