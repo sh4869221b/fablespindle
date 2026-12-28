@@ -219,16 +219,16 @@ test "plot templates have editable stage content and partial regeneration action
         let l = app.layout.Layout {}
         b.work.project = studio.Project { id:"p",title:"作品" }
         b.work.nav.page = .Plot
-        for i in 0..plot_templates().len() {
+        for i in 0..studio.plot_templates().len() {
             assert outline_action(mut b,mut l,Action { id:"plot_template",index:i })?
-            let template = plot_templates()[i]
-            assert plot_template(b.work.project) == template
-            let stages = plot_stages(template)
+            let template = studio.plot_templates()[i]
+            assert studio.plot_template(b.work.project) == template
+            let stages = studio.plot_stages(template)
             assert !stages.is_empty()
             assert outline_action(mut b,mut l,Action { id:"plot_edit_stage",index:0 })?
             b.field = app.editor.new("構成の内容")
             assert outline_action(mut b,mut l,Action { id:"apply" })?
-            assert studio.get(b.work.project.plot,plot_stage_key(template,stages[0])) == "構成の内容"
+            assert studio.get(b.work.project.plot,studio.plot_stage_key(template,stages[0])) == "構成の内容"
         }
         assert studio.get(b.work.project.plot,"三幕構成 / 第一幕・設定") == "構成の内容"
         let f = app.ui.Frame {}
@@ -243,7 +243,7 @@ test "plot templates have editable stage content and partial regeneration action
                 partial += 1
             }
         }
-        assert partial == studio.ai.keys(.Plot).len()
+        assert partial == studio.ai.generation_keys(.Plot,"カスタム").len()
     }
 }
 

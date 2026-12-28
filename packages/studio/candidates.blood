@@ -30,10 +30,20 @@ pub fn keys(kind: Kind) -> Vec<str> {
     }
 }
 
-pub fn grammar(kind: Kind, multiple: bool, ids: [str], target:str="") -> str {
+// Keep the common editing and extraction keys separate from the fields
+// requested by a particular generation, including older saved jobs.
+pub fn generation_keys(kind:Kind,form:str) -> Vec<str> {
+    let fields = keys(kind)
+    if kind == .Plot && !form.is_empty() {
+        for stage in studio.plot_stages(form) { fields.push(studio.plot_stage_key(form,stage)) }
+    }
+    fields
+}
+
+pub fn grammar(kind: Kind, multiple: bool, ids: [str], target:str="",form:str="") -> str {
     let rules = if multiple { "root ::= ws \"[\" ws candidate ws \",\" ws candidate ws \"]\" ws\n" } else { "root ::= ws candidate ws\n" }
     rules.push("candidate ::= \"{\" ws ")
-    for key in keys(kind) {
+    for key in generation_keys(kind,form) {
         if !target.is_empty() && key != target { continue }
         let literal = std.json.encode(std.json.encode(key))
         rules.push(literal)
@@ -71,11 +81,11 @@ pub fn grammar(kind: Kind, multiple: bool, ids: [str], target:str="") -> str {
     rules
 }
 
-pub fn instruction(kind: Kind, multiple: bool, target:str="") -> str {
+pub fn instruction(kind: Kind, multiple: bool, target:str="",form:str="") -> str {
     if !target.is_empty() {
         return "「$target」だけを日本語で具体的に提案してください。「$target」を空欄や「なし」にせず、文字列1つと「参照」のID配列を含むJSONオブジェクトだけを返してください。"
     }
-    let schema = std.text.join(keys(kind), "、")
+    let schema = std.text.join(generation_keys(kind,form), "、")
     let shape = if multiple { "異なる候補を2件含むJSON配列" } else { "候補1件のJSONオブジェクト" }
     "日本語で${shape}を出力してください。必要な項目は${schema}です。各値は文字列とし、説明は20字程度の具体的な短文1つ、その他は簡潔に記述してください。該当しない項目は「なし」としてください。「参照」は入力で提示された人物・設定・章のIDのみを含む文字列配列とし、該当がなければ[]を出力してください。JSON以外の文章は不要です。"
 }
@@ -144,9 +154,9 @@ fn known(project: studio.Project, id: str) -> bool {
 }
 
 fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, change:StateChange=.Required,
-    target:str="") -> Candidate fails { Invalid } {
+    target:str="",form:str="") -> Candidate fails { Invalid } {
     if !node.is_object() { fail Invalid { kind: .Schema, message: "候補はJSONオブジェクトである必要があります" } }
-    let expected = keys(kind)
+    let expected = generation_keys(kind,form)
     if !target.is_empty() && !expected.contains(target) { fail Invalid {kind:.Required,message:"生成対象の項目がありません"} }
     let fields: Vec<studio.Field> = []
     let total: u64 = 0
@@ -224,18 +234,18 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, 
 }
 
 pub fn validate(kind: Kind, multiple: bool, raw: str, project: studio.Project, change:StateChange=.Required,
-    target:str="") -> Vec<Candidate> fails { Invalid } {
+    target:str="",form:str="") -> Vec<Candidate> fails { Invalid } {
     if raw.trim().is_empty() { fail Invalid { kind: .Empty, message: "出力が空です" } }
     let doc = try { std.json.Doc.parse_with(raw, std.json.ParseOptions { surrogates: .Reject })? } catch {
         std.json.Bad { .. } => fail Invalid { kind: .Syntax, message: "JSONの構文が不正です" }
     }
     let root = doc.root()
-    if !multiple { return [parse_candidate(kind, root, project,change,target)?] }
+    if !multiple { return [parse_candidate(kind, root, project,change,target,form)?] }
     if !root.is_array() || root.len() != 2 { fail Invalid { kind: .Schema, message: "異なる候補2件の配列が必要です" } }
     let candidates: Vec<Candidate> = []
     for i in 0..2 {
         let .Some(node) = root.at(i) else { fail Invalid { kind: .Schema, message: "候補配列が不正です" } }
-        candidates.push(parse_candidate(kind, node, project)?)
+        candidates.push(parse_candidate(kind, node, project,change,target,form)?)
     }
     let different = for i in 0..candidates[0].fields.len() {
         if candidates[0].fields[i].value != candidates[1].fields[i].value { break true }

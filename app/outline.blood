@@ -1,28 +1,5 @@
 namespace app
 
-priv fn plot_templates() -> Vec<str> {
-    ["三幕構成","起承転結","序破急","Hero's Journey","カスタム"]
-}
-
-priv fn plot_stages(template: str) -> Vec<str> {
-    match template {
-        "三幕構成" => ["第一幕・設定","第二幕・対立","第三幕・解決"],
-        "起承転結" => ["起・導入","承・発展","転・転換","結・結末"],
-        "序破急" => ["序・導入","破・展開","急・結末"],
-        "Hero's Journey" => ["日常世界","冒険への誘い","招命の拒絶","賢者との出会い",
-            "第一関門突破","試練・仲間・敵","最も危険な場所への接近","最大の試練",
-            "報酬","帰路","復活","宝を持って帰還"],
-        _ => ["独自構成"]
-    }
-}
-
-priv fn plot_template(p: studio.Project) -> str {
-    let t = studio.get(p.plot,"構成テンプレート")
-    if plot_templates().contains(t) { t.clone() } else { "三幕構成" }
-}
-
-priv fn plot_stage_key(template: str, stage: str) -> str { "$template / $stage" }
-
 priv fn plot_source_view(mut f:app.ui.Frame,p:studio.Project,mut y:f64,source:studio.PlotMapSource) {
     let index = studio.map_index(p.map,source.node.id)
     let current = if index < p.map.nodes.len() { p.map.nodes[index].title.clone() } else { "削除済み" }
@@ -50,31 +27,34 @@ priv fn plot_sources_view(mut f:app.ui.Frame,p:studio.Project,mut y:f64,key:str)
     }
 }
 
+priv fn plot_entry(mut f:app.ui.Frame,p:studio.Project,mut y:f64,label:str,key:str,action:str,index:u64) {
+    let width = content_width(f,.Center)
+    let action_width = std.num.min(128.0,width*0.4)
+    app.ui.put(mut f,.Center,app.ui.rect(20.0,y,width-action_width-8.0,62.0),
+        card_item(.Entry,label,studio.get(p.plot,key),action,index))
+    app.ui.put(mut f,.Center,app.ui.rect(20.0+width-action_width,y+24.0,action_width,38.0),
+        card_item(.Button,"部分再生成：$key","","suggest",3))
+    y += 70.0
+    plot_sources_view(mut f,p,mut y,key)
+}
+
 priv fn outline_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     if !has_project(s) { return }
     let p = s.project
     if s.nav.page == .Plot {
-        let template = plot_template(p)
+        let template = studio.plot_template(p)
         caption(mut f,.Center,mut y,"構成テンプレート  ·  $template")
-        let stages = plot_stages(template)
+        let stages = studio.plot_stages(template)
         for i in 0..stages.len() {
-            entry(mut f,.Center,mut y,stages[i],studio.get(p.plot,plot_stage_key(template,stages[i])),"plot_edit_stage",i)
+            plot_entry(mut f,p,mut y,stages[i],studio.plot_stage_key(template,stages[i]),"plot_edit_stage",i)
         }
         heading(mut f,.Center,mut y,"プロットの詳細")
         let keys = studio.ai.keys(.Plot)
-        let width = content_width(f,.Center)
-        let action_width = std.num.min(128.0,width*0.4)
         for i in 0..keys.len() {
-            let key = keys[i]
-            app.ui.put(mut f,.Center,app.ui.rect(20.0,y,width-action_width-8.0,62.0),
-                card_item(.Entry,key,studio.get(p.plot,key),"plot_edit",i))
-            app.ui.put(mut f,.Center,app.ui.rect(20.0+width-action_width,y+24.0,action_width,38.0),
-                card_item(.Button,"部分再生成：$key","","suggest",3))
-            y += 70.0
-            plot_sources_view(mut f,p,mut y,key)
+            plot_entry(mut f,p,mut y,keys[i],keys[i],"plot_edit",i)
         }
         caption(mut f,.Right,mut side,"構成テンプレート")
-        let templates = plot_templates()
+        let templates = studio.plot_templates()
         for i in 0..templates.len() {
             let item = card_item(.Button,templates[i],"","plot_template",i)
             item.selected = templates[i] == template
@@ -265,18 +245,18 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
         }
     } else if id == "plot_template" {
         outline_mutable(b)?
-        let templates = plot_templates()
+        let templates = studio.plot_templates()
         if cmd.index < templates.len() {
             studio.set(mut b.work.project.plot,"構成テンプレート",templates[cmd.index])
             modified(mut b.work)
         }
     } else if id == "plot_edit" || id == "plot_edit_stage" {
         outline_mutable(b)?
-        let template = plot_template(b.work.project)
-        let keys = if id == "plot_edit" { studio.ai.keys(.Plot) } else { plot_stages(template) }
+        let template = studio.plot_template(b.work.project)
+        let keys = if id == "plot_edit" { studio.ai.keys(.Plot) } else { studio.plot_stages(template) }
         if cmd.index >= keys.len() { return true }
         let label = keys[cmd.index]
-        let key = if id == "plot_edit" { label.clone() } else { plot_stage_key(template,label) }
+        let key = if id == "plot_edit" { label.clone() } else { studio.plot_stage_key(template,label) }
         b.choices = [key.clone()]
         input(mut b,label,"plot_edit_value",0,studio.get(b.work.project.plot,key))
     } else if id == "outline_add" {
@@ -476,18 +456,28 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
     true
 }
 
+priv fn check_plot_template(p:studio.Project,candidate:studio.ai.Candidate) fails {store.Error} {
+    let template = studio.plot_template(p)
+    for field in candidate.fields {
+        if !studio.active_plot_key(field.key,template) {
+            fail store.Error {message:"構成テンプレートが変わりました。生成時のテンプレートに戻すか、現在の構成で再生成してください"}
+        }
+    }
+}
+
 priv fn apply_outline(mut b:Book,mut l:app.layout.Layout,run:Run,candidate:studio.ai.Candidate)
     needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
     if run.record.project_id != b.work.project.id { fail store.Error { message:"生成元の作品が開かれていません" } }
     if run.kind == .Some(.Plot) {
         if run.record.operation.contains("矛盾分析") { return }
+        check_plot_template(b.work.project,candidate)?
         if run.selected_key.is_empty() {
             if run.record.operation.starts_with("部分再生成") {
                 fail store.Error { message:"部分再生成の対象が指定されていません" }
             }
             studio.ai.accept(mut b.work.project.plot,candidate)
         } else {
-            if !studio.ai.keys(.Plot).contains(run.selected_key) {
+            if !studio.ai.generation_keys(.Plot,studio.plot_template(b.work.project)).contains(run.selected_key) {
                 fail store.Error { message:"部分再生成の対象が見つかりません" }
             }
             let value = studio.get(candidate.fields,run.selected_key)

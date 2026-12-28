@@ -1,0 +1,101 @@
+namespace app
+
+test "each plot template generates its own stages and one stage can be regenerated without replacing other fields" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-plot-templates")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        let b = selection_book("港で灯を待つ。")
+        b.work.project.id = store.new_id()?
+        b.work.nav.page = .Plot
+        b.work.model.loaded = .Some(inference.Capabilities {model_name:"fake",device:"fake",backend:"fake",
+            architecture:"fake",quantization:"",context:8192,structured:true})
+        let l = app.layout.Layout {}
+        let templates = studio.plot_templates()
+        for i in 0..templates.len() {
+            let template = templates[i]
+            assert outline_action(mut b,mut l,Action {id:"plot_template",index:i})?
+            let j = request_job(b.work,.Some(.Plot),"プロットを生成")?
+            let (run,opts) = prepare_run(b.work,.Some(.Plot),j.operation,j)?
+            let stages = studio.plot_stages(template)
+            let key = studio.plot_stage_key(template,stages[0])
+            b.work.model.output = response(.Plot,template)
+            let choices = result_status(mut run,b.work.model,b.work.project,j)
+            assert choices.len() == 1 && choices[0].fields.len() == studio.ai.keys(.Plot).len()+stages.len()
+            assert studio.get(b.work.project.plot,key).is_empty()
+            for stage in stages {
+                let id = studio.plot_stage_key(template,stage)
+                assert run.record.prompt.contains(id) && opts.grammar.contains(id)
+                assert studio.get(choices[0].fields,id) == "$id の出来事"
+            }
+            apply_outline(mut b,mut l,run,choices[0])?
+            store.save(db,b.work.project)?
+            b.work.project = store.load(db,b.work.project.id)?
+            assert studio.plot_template(b.work.project) == template
+            let before = b.work.project.plot.clone()
+            let frame = app.ui.Frame {}
+            let y = 20.0
+            let side = 20.0
+            app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+            outline_view(mut frame,b.work,mut y,mut side)
+            let operation = "部分再生成：$key"
+            assert (for item in frame.items { if item.action == "suggest" && item.index == 3 && item.name == operation { break true } } else { false })
+            let one = request_job(b.work,.Some(.Plot),operation)?
+            let (patch,format) = prepare_run(b.work,.Some(.Plot),operation,one)?
+            assert patch.selected_key == key && format.grammar.contains(key) && !format.grammar.contains("前提")
+            b.work.model.output = "{\"前提\":\"書き替えない\",\"${key}\":\"朝に旅立つ\",\"参照\":[]}"
+            let changes = result_status(mut patch,b.work.model,b.work.project,one)
+            assert changes.len() == 1 && changes[0].fields.len() == 1
+            apply_outline(mut b,mut l,patch,changes[0])?
+            store.save(db,b.work.project)?
+            b.work.project = store.load(db,b.work.project.id)?
+            for f in before {
+                assert studio.get(b.work.project.plot,f.key) == (if f.key == key { "朝に旅立つ" } else { f.value.clone() })
+            }
+            assert outline_action(mut b,mut l,Action {id:"plot_template",index:(i+1)%templates.len()})?
+            assert (try apply_outline(mut b,mut l,patch,changes[0])).is_err()
+            assert (try apply_outline(mut b,mut l,run,choices[0])).is_err()
+        }
+    }
+}
+
+test "inactive plot stages are retained but excluded from writing, settings ranking, semantic search and detailed review" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-plot-visibility")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        let b = selection_book("見慣れた景色。")
+        b.work.project.id = store.new_id()?
+        let l = app.layout.Layout {}
+        studio.set(mut b.work.project.plot,"前提","旅の物語")
+        studio.set(mut b.work.project.plot,"三幕構成 / 第一幕・設定","蒼海丸で出港する")
+        studio.set(mut b.work.project.plot,"起承転結 / 起・導入","白嶺へ向かう")
+        let prior = studio.semantic.chunks(b.work.project)
+        b.work.project.entities.push(studio.Entity {id:"ship",name:"蒼海丸",kind:"Item"})
+        b.work.project.entities.push(studio.Entity {id:"peak",name:"白嶺",kind:"Location"})
+        assert outline_action(mut b,mut l,Action {id:"plot_template",index:1})?
+        for reload in [false,true] {
+            if reload {
+                store.save(db,b.work.project)?
+                b.work.project = store.load(db,b.work.project.id)?
+            }
+            let p = b.work.project
+            let context = studio.context.build(p,0,"単章生成","執筆する",8192,768)?
+            let review = studio.checks.references(p,0,p.chapters[0].body,8192,1)
+            for text in [context.clone(),review.clone()] {
+                assert text.contains("旅の物語") && text.contains("白嶺へ向かう") && !text.contains("出港する")
+            }
+            let hits = Vec.new<studio.semantic.Hit>()
+            for old in prior { if old.kind == "Plot" { assert !studio.semantic.source_current(p,old) } }
+            for chunk in studio.semantic.chunks(p) {
+                if chunk.kind == "Plot" { assert !chunk.text.contains("出港する") && chunk.text.contains("白嶺へ向かう") }
+                if chunk.kind == "Entity" { hits.push(studio.semantic.Hit {source:chunk.clone(),similarity:0.8,rank:0.8}) }
+            }
+            let ranked = studio.context.semantic_rank(p,0,"執筆する",hits)
+            assert ranked.len() == 2 && ranked[0].source.target_id == "peak"
+            assert ranked[0].reason.contains("関連設定") && !ranked[1].reason.contains("関連設定")
+        }
+        assert outline_action(mut b,mut l,Action {id:"plot_template",index:0})?
+        assert studio.get(studio.active_plot(b.work.project),"三幕構成 / 第一幕・設定") == "蒼海丸で出港する"
+    }
+}

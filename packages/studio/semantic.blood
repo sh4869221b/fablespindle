@@ -89,7 +89,7 @@ pub fn chunks(p:studio.Project) -> Vec<Chunk> {
     let no_chapter=std.u64.MAX
     chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Project",label:"作品情報"},metadata_text(p),no_chapter)
     chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Idea",label:"アイデア"},field_text(p.idea),no_chapter)
-    chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Plot",label:"プロット"},field_text(p.plot),no_chapter)
+    chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Plot",label:"プロット"},field_text(studio.active_plot(p)),no_chapter)
     for e in p.entities {
         chunk_source(mut chunks,p.id,studio.SearchTarget {kind:"Entity",id:e.id.clone(),label:"設定 · ${e.name}"},
             entity_text(e),no_chapter)
@@ -164,7 +164,7 @@ pub fn source_current(p:studio.Project,s:Chunk) -> bool {
         source=entity_text(p.entities[n])
     } else if s.kind=="Project" {source=metadata_text(p)}
     else if s.kind=="Idea" {source=field_text(p.idea)}
-    else if s.kind=="Plot" {source=field_text(p.plot)}
+    else if s.kind=="Plot" {source=field_text(studio.active_plot(p))}
     else {return false}
     s.start<s.end && s.end<=source.len() && source.is_char_boundary(s.start) && source.is_char_boundary(s.end) &&
         source[s.start..s.end]==s.text
