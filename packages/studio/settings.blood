@@ -45,6 +45,28 @@ pub struct Settings {
     pub options: Vec<Field> = []
 }
 
+// The final generation of a review stores the target and validated result.
+// The source text stays in Generation.before. Rebuild display diffs on open.
+@derive(std.Json)
+pub struct PendingProposal {
+    pub stage:str
+    pub variants:bool = false
+    pub multiple:bool = false
+    pub target:str = ""
+    pub start:u64 = 0
+    pub end:u64 = 0
+    pub whole:bool = false
+    pub rewrite:bool = false
+    pub continuation:bool = false
+    pub candidates:Vec<ai.Candidate> = []
+    pub derivative:str = ""
+    pub derivative_state:Vec<Field> = []
+    pub mapping:bool = false
+    pub map_source:Option<MapNode> = .None
+    pub map_nodes:Vec<MapCandidate> = []
+    pub idea:str = ""
+}
+
 @derive(std.Json)
 pub struct Generation {
     pub id: str
@@ -68,5 +90,6 @@ pub struct Generation {
     pub status: str
     // This decision belongs to the recoverable draft until the project is saved.
     pub in_draft: bool = false
+    pub proposal: Option<PendingProposal> = .None
     pub created: i64 = 0
 }

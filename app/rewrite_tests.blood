@@ -15,6 +15,11 @@ test "a partial AI diff edits only the selected text, keeps the rejected change 
         let l = app.layout.Layout {}
         let original = "序。青い海。白い花。結。"
         let p = studio.Project {id:store.new_id()?,title:"港",chapters:[studio.Chapter {id:"a",title:"朝",body:original.clone()}]}
+        p.chapters[0].marks = [
+            studio.Mark {id:"b",kind:"Bookmark",text:"",start:0,end:0},
+            studio.Mark {id:"h",kind:"Highlight",text:"",start:"序。青い海。".len(),end:"序。青い海。白い花".len()},
+            studio.Mark {id:"n",kind:"Note",text:"結び",start:"序。青い海。白い花。".len(),end:original.len()}
+        ]
         store.save(store.open(root)?,p)?
         b.work.enabled = true
         scope {
@@ -36,6 +41,8 @@ test "a partial AI diff edits only the selected text, keeps the rejected change 
             app.model.answer(models,mut engine,"赤い海。黒い花。")?
             let _ = tick(mut b,mut l,models,disk)
             assert b.doc.body == original && b.work.nav.dialog == "proposal"
+            reopen_review(mut b,mut l,models,disk)?
+            assert b.work.generation.review is .Some(run) && run.start == "序。".len() && run.end == original.len()-"結。".len()
             let w = app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
                 input:0,data:0,manager:0,viewport:0,fractional:0,width:1200,height:800}
             arrange(mut b,w)
@@ -55,6 +62,7 @@ test "a partial AI diff edits only the selected text, keeps the rejected change 
             assert b.work.history[0].before == "青い海。白い花。"
             assert b.work.history[0].applied == "赤い海。白い花。"
             assert b.work.history[0].output == "赤い海。黒い花。"
+            assert std.json.encode(b.work.project.chapters[0].marks) == std.json.encode(p.chapters[0].marks)
             idle_disk(mut b,mut l,disk)?
             let reopened = store.open(root)?
             let .Some(draft) = store.recovery(reopened,p.id)? else { assert false; return }
@@ -62,8 +70,10 @@ test "a partial AI diff edits only the selected text, keeps the rejected change 
             assert store.history(reopened,p.id)?[0].in_draft
             action(mut b,mut l,models,disk,Action {id:"undo"})?
             assert b.doc.body == original
+            assert std.json.encode(b.work.project.chapters[0].marks) == std.json.encode(p.chapters[0].marks)
             action(mut b,mut l,models,disk,Action {id:"redo"})?
             assert b.doc.body == "序。赤い海。白い花。結。"
+            assert std.json.encode(b.work.project.chapters[0].marks) == std.json.encode(p.chapters[0].marks)
             app.model.answer(models,mut engine,response(.Summary))?
             let _ = tick(mut b,mut l,models,disk)
             action(mut b,mut l,models,disk,Action {id:"reject"})?
@@ -72,6 +82,7 @@ test "a partial AI diff edits only the selected text, keeps the rejected change 
         }
         let s = store.open(root)?
         assert store.load(s,p.id)?.chapters[0].body == "序。赤い海。白い花。結。"
+        assert std.json.encode(store.load(s,p.id)?.chapters[0].marks) == std.json.encode(p.chapters[0].marks)
         assert store.history(s,p.id)?[0].status == "選択した変更を採用"
     }
 }
@@ -118,4 +129,83 @@ test "a saved highlight follows Japanese edits and chapter split, then remains e
         assert b.work.project.chapters[1].marks.len() == 1
         assert b.work.project.chapters[1].marks[0].kind == "Bookmark"
     }
+}
+
+priv fn assert_review_marks(c:studio.Chapter,body:str) {
+    assert c.body == body && c.marks.len() == 3
+    assert c.marks[0].start == 0 && c.marks[0].end == 0
+    assert c.body[c.marks[1].start..c.marks[1].end] == "白い花"
+    assert c.body[c.marks[2].start..c.marks[2].end] == "港" && c.marks[2].text == "結び"
+}
+
+test "a legacy completed chapter proposal can be adopted after restart with no model and keeps marks between changes" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-pending-chapter")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let s = store.open(root)?
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let before = "序。青い海。白い花。月。港。終。"
+        let after = "序。透明な海。白い花。三日月。港。終。"
+        let p = studio.Project {id:store.new_id()?,title:"船旅",chapters:[
+            studio.Chapter {id:"one",title:"朝",body:"出発。"},
+            studio.Chapter {id:"two",title:"夜",body:before.clone(),marks:[
+                studio.Mark {id:"b",kind:"Bookmark",text:"",start:0,end:0},
+                studio.Mark {id:"h",kind:"Highlight",text:"",start:"序。青い海。".len(),end:"序。青い海。白い花".len()},
+                studio.Mark {id:"n",kind:"Note",text:"結び",start:"序。青い海。白い花。月。".len(),end:"序。青い海。白い花。月。港".len()}
+            ]}]}
+        store.save(s,p)?
+        let g = studio.Generation {id:store.new_id()?,job_id:store.new_id()?,project_id:p.id.clone(),chapter_id:"two",
+            before:before.clone(),output:"序。透明な海。白い花。三日月。港。完。",operation:"単章生成",status:"生成完了"}
+        store.record(s,g)?
+        store.update_jobs(s,[studio.Job {id:g.job_id.clone(),project_id:p.id.clone(),chapter_id:"two",stage:"本文",
+            operation:"単章生成",status:"Completed",cursor:1,generation_id:g.id.clone()}],[])?
+        b.work.enabled = true
+        scope {
+            let files = fork { provide {std.mem.Arena} {app.disk.run(disk,root)} }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.model.loaded.is_none() && b.work.nav.chapter == 0
+            assert b.work.generation.review is .Some(review) && review.record.chapter_id == "two" && review.revisions.len() == 3
+            go(mut b,.History)
+            arrange(mut b,map_window(1280))
+            assert (for item in b.work.frame.items { if item.name == "採否待ちの候補を確認" && item.action == "review" { break true } } else { false })
+            action(mut b,mut l,models,disk,Action {id:"review"})?
+            action(mut b,mut l,models,disk,Action {id:"revision-toggle",index:2})?
+            action(mut b,mut l,models,disk,Action {id:"accept-selected"})?
+            pump(mut b,mut l,models,disk)?
+            assert b.work.nav.chapter == 1 && !b.work.error && b.work.jobs.len() == 1
+            assert_review_marks(b.work.project.chapters[1],after)
+            action(mut b,mut l,models,disk,Action {id:"undo"})?
+            assert_review_marks(b.work.project.chapters[1],before)
+            action(mut b,mut l,models,disk,Action {id:"redo"})?
+            assert_review_marks(b.work.project.chapters[1],after)
+            save(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+            send_disk(mut b.work,disk,.Open(p.id.clone()))
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.generation.review.is_none()
+            assert_review_marks(b.work.project.chapters[1],after)
+        }
+    }
+}
+
+test "long chapter diffs retain unchanged graphemes between and around short edits" {
+    let prefix = "朝の海。".repeat(300)
+    let suffix = "夕の空。".repeat(100)
+    let source = "${prefix}青く光る白い花と月。$suffix"
+    let output = "${prefix}赤く光る白い花と星。$suffix"
+    let edits = changes(source,output)
+    assert edits.len() == 2 && edits[0].start == prefix.len()
+    assert source[edits[0].end..edits[1].start] == "く光る白い花と"
+    assert selected_text(source,edits)? == output
 }

@@ -24,12 +24,14 @@ priv fn review_close(mut b:Book,disk:app.disk.Bus,status:str) {
         for other in alternatives {
             if other.record.id == updated.id { continue }
             let record = other.record.clone()
+            record.proposal = .None
             record.status = if adopted { "不採用" } else { "却下" }
             record.in_draft = adopted
             if adopted { show_history(mut b.work,record) }
             else { record_run(mut b.work,disk,record) }
         }
         updated.status = status.clone()
+        updated.proposal = .None
         updated.in_draft = adopted
         if adopted {
             show_history(mut b.work,updated)
@@ -71,6 +73,7 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
             let plot = Vec.new<studio.Field>()
             studio.ai.accept(mut plot,candidate)
             run.record.status = "派生作品に採用"
+            run.record.proposal = .None
             send_disk(mut b.work,disk,.Derive {parent:run.record.project_id.clone(),relation:run.derivative.clone(),
                 plot:move plot,state:run.derivative_state.clone(),record:run.record.clone()})
             b.work.opening = true
@@ -97,7 +100,7 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
             modified(mut b.work)
         } else { apply_planning(mut b.work,kind,run.record.operation,run.entity_id,candidate)? }
         review_close(mut b,disk,if run.multiple { "第${c+1}案を採用" } else { "採用" })
-        if kind == .State && studio.get(b.work.settings.options,"Auto Analyze") == "On" {
+        if kind == .State && studio.get(b.work.settings.options,"Auto Analyze") == "On" && !(run.resumed && b.work.model.loaded.is_none()) {
             let at = outline_find(b.work.project,run.record.chapter_id)
             if at != b.work.nav.chapter { editor_for(mut b,mut l,at) }
             b.work.action = Action { id:"analyze",name:"Full Analysis",index:1 }
@@ -105,7 +108,9 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
         if kind == .Summary {
             let i = outline_find(b.work.project,run.record.chapter_id)
             if i != b.work.nav.chapter { editor_for(mut b,mut l,i) }
-            start_run(mut b.work,models,disk,.Some(.State),"物語状態の更新")?
+            if run.resumed && b.work.model.loaded.is_none() {
+                notice(mut b.work,"章要約を採用しました。物語状態の更新にはモデルを準備してください",false)
+            } else { start_run(mut b.work,models,disk,.Some(.State),"物語状態の更新")? }
         }
     } else {
         let i = outline_find(b.work.project,run.record.chapter_id)
@@ -135,14 +140,19 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
             app.editor.navigate(mut b.doc,.Finish,false)
         }
         else { app.editor.select_all(mut b.doc) }
-        app.editor.insert(mut b.doc,replacement)
+        if !adding && !run.revisions.is_empty() {
+            app.editor.insert_revisions(mut b.doc,replacement,run.revisions,selected)
+        } else { app.editor.insert(mut b.doc,replacement) }
         edited_chapter(mut b)
+        let resumed = run.resumed
         run.record.applied = if adding { b.doc.body.clone() } else { replacement }
         b.work.generation.review = .Some(move run)
         review_close(mut b,disk,if selected { "選択した変更を採用" } else if adding { "章末に追加" } else { "採用" })
         go(mut b,.Manuscript)
         l.reveal = true
-        if !extension { start_run(mut b.work,models,disk,.Some(.Summary),"章要約")? }
+        if resumed && b.work.model.loaded.is_none() {
+            notice(mut b.work,"原稿に反映しました。章要約の生成にはモデルを準備してください",false)
+        } else if !extension { start_run(mut b.work,models,disk,.Some(.Summary),"章要約")? }
     }
 }
 

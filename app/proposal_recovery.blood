@@ -1,0 +1,65 @@
+namespace app
+
+// Older histories stored the original passage and range separately. Only a
+// completed interactive manuscript job unambiguously identifies an undecided
+// output. In particular, do not offer intermediate sections or batch output.
+priv fn pending_details(s:AppState,g:studio.Generation) -> Option<studio.PendingProposal> {
+    if g.status != "生成完了" || g.in_draft || g.project_id != s.project.id { return .None }
+    if g.proposal.is_some() { return g.proposal.clone() }
+    let i = studio.job_index(s.jobs,g.job_id)
+    if i == s.jobs.len() { return .None }
+    let j = s.jobs[i]
+    if j.project_id != g.project_id || j.status != "Completed" || j.generation_id != g.id ||
+        j.stage != "本文" || j.chapter_id != g.chapter_id || !(j.kind == "Generate" || j.kind == "Variant" || j.kind == "Rewrite") {
+        return .None
+    }
+    .Some(studio.PendingProposal {
+        stage:"本文",variants:j.kind == "Variant",rewrite:j.kind == "Rewrite",start:j.start,end:j.end,
+        whole:if j.kind == "Rewrite" { studio.get(j.options,"対象") == "章全体" } else { j.operation != "続きを執筆" },
+        continuation:j.kind == "Rewrite" && j.target == "1"
+    })
+}
+
+priv fn resume_proposal(mut s:AppState) {
+    let i = s.history.len()
+    while i > 0 {
+        i -= 1
+        let g = s.history[i]
+        let .Some(saved) = pending_details(s,g) else { continue }
+        let kind = stage_kind(saved.stage)
+        if (kind.is_none() && saved.stage != "本文") || (kind.is_some() && saved.candidates.is_empty()) { continue }
+        if saved.variants {
+            let alternatives = Vec.new<Run>()
+            for item in s.history {
+                if item.job_id == g.job_id && item.project_id == g.project_id && item.chapter_id == g.chapter_id &&
+                    item.status == "生成完了" && !item.in_draft {
+                    let choice = chapter_proposal(item)
+                    choice.resumed = true
+                    alternatives.push(move choice)
+                }
+            }
+            if alternatives.len() != 2 { continue }
+            s.generation.review = .Some(alternatives[0].clone())
+            s.generation.alternatives = move alternatives
+            return
+        }
+        let run = Run {
+            record:g.clone(),resumed:true,kind,multiple:saved.multiple,entity_id:saved.target.clone(),
+            selected_key:proposal_field(g.operation),start:saved.start,end:saved.end,whole:saved.whole,
+            rewrite:saved.rewrite,continuation:saved.continuation,
+            source:if saved.mapping { saved.idea.clone() } else { g.before.clone() },
+            derivative:saved.derivative.clone(),derivative_state:saved.derivative_state.clone(),
+            mapping:saved.mapping,map_source:saved.map_source.clone(),map_nodes:saved.map_nodes.clone()
+        }
+        if run.rewrite {
+            if run.end < run.start || run.end-run.start != run.source.len() { continue }
+            run.revisions = rewrite_changes(run)
+        } else if run.whole && kind.is_none() {
+            run = chapter_proposal(g)
+            run.resumed = true
+        }
+        s.generation.review = .Some(move run)
+        s.generation.proposals = saved.candidates.clone()
+        return
+    }
+}

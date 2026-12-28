@@ -99,9 +99,46 @@ priv fn boundaries(text:str,coarse:bool) -> Vec<u64> {
     ends
 }
 
+// The sentence-level matrix keeps long chapters bounded. Strip unchanged
+// graphemes from each changed block before moving marks or showing a hunk.
+priv fn refine_block(mut out:Vec<Revision>,offset:u64,before:str,after:str) {
+    let lo = 0u64
+    let a = before.len()
+    let b = after.len()
+    while lo < a && lo < b {
+        let next = before.next_grapheme(lo)
+        if before[lo..next] != after[lo..after.next_grapheme(lo)] { break }
+        lo = next
+    }
+    while a > lo && b > lo {
+        let x = before.prev_grapheme(a)
+        let y = after.prev_grapheme(b)
+        if before[x..a] != after[y..b] { break }
+        a = x
+        b = y
+    }
+    if a == lo && b == lo { return }
+    if a-lo+(b-lo) <= 1600 && a > lo && b > lo {
+        let pieces = aligned_changes(before[lo..a].clone(),after[lo..b].clone(),false)
+        for item in mut pieces {
+            item.start += offset+lo
+            item.end += offset+lo
+            out.push(item.clone())
+        }
+    } else { out.push(Revision {start:offset+lo,end:offset+a,replacement:after[lo..b].clone()}) }
+}
+
 priv fn changes(before:str,after:str) -> Vec<Revision> {
     if before == after { return [] }
     let coarse = before.len()+after.len() > 1600
+    let blocks = aligned_changes(before,after,coarse)
+    if !coarse { return blocks }
+    let out = Vec.new<Revision>()
+    for block in blocks { refine_block(mut out,block.start,before[block.start..block.end],block.replacement) }
+    out
+}
+
+priv fn aligned_changes(before:str,after:str,coarse:bool) -> Vec<Revision> {
     let x = boundaries(before,coarse)
     let y = boundaries(after,coarse)
     let width = y.len()

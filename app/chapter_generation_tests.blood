@@ -1,5 +1,19 @@
 namespace app
 
+priv fn reopen_review(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus)
+    needs {std.tasks.Tasks,std.sys.Clock,std.sys.Fs,std.sys.Random} fails {std.tasks.Cancelled,store.Error} {
+    assert b.work.generation.review.is_some()
+    dismiss(mut b)
+    if b.work.dirty { save(mut b.work,disk) }
+    idle_disk(mut b,mut l,disk)?
+    send_disk(mut b.work,disk,.Open(b.work.project.id.clone()))
+    idle_disk(mut b,mut l,disk)?
+    assert b.work.generation.review is .Some(item) && item.resumed
+    assert !app.model.busy(b.work.model) && b.work.running.is_empty()
+    action(mut b,mut l,models,disk,Action {id:"review"})?
+    assert b.work.nav.dialog == "proposal"
+}
+
 priv fn passage_body() -> str {
     "一行は朝の漁港を出た。${"波が寄せた。".repeat(240)}旅人は秘密の赤い鍵を受け取った。${"霧が晴れた。".repeat(240)}夜、一行は山頂に到着した。"
 }
@@ -56,6 +70,7 @@ test "chapter generation reviews full Japanese passages once and uses only accep
             action(mut b,mut l,models,disk,Action {id:"generate"})?
             app.model.answer(models,mut engine,body)?
             let _ = tick(mut b,mut l,models,disk)
+            reopen_review(mut b,mut l,models,disk)?
             action(mut b,mut l,models,disk,Action {id:"accept"})?
             let calls = 0u64
             for kind in [studio.ai.Kind.Summary,.State] {
@@ -89,6 +104,7 @@ test "chapter generation reviews full Japanese passages once and uses only accep
                         action(mut b,mut l,models,disk,Action {id:"job-resume"})?
                     }
                 }
+                reopen_review(mut b,mut l,models,disk)?
                 assert b.work.generation.review is .Some(review) && review.source == body && review.record.before == body
                 assert b.work.generation.proposals.len() == 1
                 let fields = b.work.generation.proposals[0].fields
@@ -102,6 +118,10 @@ test "chapter generation reviews full Japanese passages once and uses only accep
                 }
                 let before = studio.context.build(b.work.project,1,"続きを執筆","続き",8192,768)?
                 assert !before.contains("雪の山頂") && !before.contains("赤い鍵束")
+                let original = std.mem.replace(mut b.work.project.chapters[0].body,"別の本文")
+                assert (try action(mut b,mut l,models,disk,Action {id:"accept"})).is_err()
+                assert b.work.generation.review.is_some()
+                b.work.project.chapters[0].body = move original
                 action(mut b,mut l,models,disk,Action {id:"accept"})?
             }
             assert calls >= 6
@@ -113,6 +133,9 @@ test "chapter generation reviews full Japanese passages once and uses only accep
             assert !next.contains("朝の漁港")
             let records = store.history(db,p.id)?
             assert records.len() == calls+1 && records[calls].status == "採用" && records[calls].applied.contains("赤い鍵束")
+            send_disk(mut b.work,disk,.Open(p.id.clone()))
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.generation.review.is_none()
         }
     }
 }

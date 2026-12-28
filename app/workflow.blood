@@ -98,6 +98,7 @@ priv fn opened(mut b: Book, mut l: app.layout.Layout, move project: studio.Proje
     b.work.style = StyleState {}
     b.work.analysis = AnalysisState {}
     b.work.generation = GenerationManager {}
+    resume_proposal(mut b.work)
     b.work.published = ""
     if !b.work.history.is_empty() { b.work.generation.history_index = b.work.history.len()-1 }
     b.work.dirty = false
