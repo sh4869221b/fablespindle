@@ -43,7 +43,15 @@ pub fn receive_paste(mut b:Book,mut l:app.layout.Layout,ime:app.ime.Input,value:
     false
 }
 
-priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.wire.Clipboard, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event) -> bool needs { app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, std.sys.Fs, std.os.Libc } fails { app.wire.Protocol, std.os.Errno } {
+priv fn begin_keypress(mut repeat:app.keys.Repeat,key:u32) -> bool {
+    app.keys.stop(mut repeat)
+    // Fcitx forwards Shift before it processes the arrow that resizes a
+    // clause. A surrounding-text commit here can invalidate its pending
+    // serial. Modifier state still arrives through wl_keyboard.modifiers.
+    !shift_or_control(key)
+}
+
+priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.wire.Clipboard, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event, mut changed:bool) -> bool needs { app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, std.sys.Fs, std.os.Libc } fails { app.wire.Protocol, std.os.Errno } {
     let state = ctl.keyboard
     if e.opcode == 0 {
         app.keys.stop(mut ctl.repeat)
@@ -60,6 +68,7 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
     } else if e.opcode == 1 || e.opcode == 2 {
         app.keys.stop(mut ctl.repeat)
         ctl.focus = e.opcode == 1
+        changed = true
     } else if e.opcode == 5 {
         app.keys.configure(mut ctl.repeat,app.wire.arg(e,0),app.wire.arg(e,1))
     } else if e.opcode == 3 && state != 0 {
@@ -69,7 +78,8 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
             return true
         }
         let key = app.keys.Xkb.lower(app.keys.Xkb.symbol(state,code))
-        app.keys.stop(mut ctl.repeat)
+        changed = begin_keypress(mut ctl.repeat,key)
+        if !changed { return true }
         if key == 65480 {
             ctl.fullscreen = !ctl.fullscreen
             if ctl.fullscreen { app.wire.request(c,w.top,11,[0])? }
@@ -204,8 +214,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
                 }
                 app.wire.clipboard_event(mut c,w,mut board,e)?
                 if e.id == w.keyboard {
-                    if !keyboard(mut c,w,mut board,mut ctl,mut b,mut l,e)? { request_quit(mut b) }
-                    changed = e.opcode == 1 || e.opcode == 2 || (e.opcode == 3 && app.wire.arg(e,3) == 1)
+                    if !keyboard(mut c,w,mut board,mut ctl,mut b,mut l,e,mut changed)? { request_quit(mut b) }
                 } else if e.id == w.pointer {
                     if pointer(c,w,mut ctl,mut b,mut l,e)? {
                         w.dirty = true
