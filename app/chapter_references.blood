@@ -173,6 +173,18 @@ priv fn shift_threads(mut p:studio.Project,c:studio.Chapter,change:ChapterChange
 
 priv fn shift_references(mut p:studio.Project,index:u64,change:ChapterChange) -> bool {
     let c = p.chapters[index].clone()
+    for f in mut p.facts {
+        if f.source_chapters.is_empty() { continue }
+        if change.split is .Some(at) {
+            // At zero the entire source moves, including its summary.
+            if at == 0 && !c.body.is_empty() {
+                for id in mut f.source_chapters { if id == c.id { id = change.target.clone() } }
+            } else if at < c.body.len() && f.source_chapters.contains(c.id) { f.superseded = true }
+        } else if f.source_chapters.contains(c.id) ||
+            (!change.target.is_empty() && f.source_chapters.contains(change.target)) {
+            f.superseded = true
+        }
+    }
     let before = p.findings.len()
     let detached = shift_evidence(mut p,c,change)
     shift_entities(mut p,c,change)

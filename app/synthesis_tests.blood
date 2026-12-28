@@ -59,6 +59,20 @@ test "project reconstruction links separate chapter summaries to reviewable plot
         analysis_evidence(mut frame,b.work,mut side)
         assert (for item in frame.items { if item.name.contains("参照した3章") { break true } } else { false })
         assert (for item in frame.items { if item.name.contains("遭難者を救助した。") { break true } } else { false })
+        let snapshot = store.backup(again,p.id)?
+        for copy in [store.duplicate(again,p.id)?,store.restore(again,snapshot)?] {
+            let view = AppState {project:store.load(again,copy.id)?,history:store.history(again,copy.id)?}
+            view.analysis.comparison = compare_analysis(view.project,view.settings)
+            view.analysis.selected = 4
+            assert view.project.facts[4].source_generation != run.record.id
+            assert view.project.facts[4].source_generation == view.history[0].id && view.project.facts[4].run_id == j.id
+            let inspector = app.ui.Frame {}
+            app.ui.begin(mut inspector,1280.0,800.0,.{light:false,modal:false})
+            let y = 0.0
+            analysis_evidence(mut inspector,view,mut y)
+            assert (for item in inspector.items { if item.name == run.record.context { break true } } else { false })
+        }
+        assert store.load(again,p.id)?.facts[4].source_generation == run.record.id
         for i in 4..11 {
             let f = b.work.project.facts[i]
             assert f.name == "作品全体" && f.source_generation == run.record.id && f.source_chapters == j.chapters
@@ -69,5 +83,31 @@ test "project reconstruction links separate chapter summaries to reviewable plot
         assert studio.get(p.meta,"あらすじ").contains("帰港") && p.title == "船旅"
         studio.revised_chapter(mut p,1)
         assert p.facts[5].superseded && (try apply_analysis_fact(mut p,5,75,"",false)).is_err()
+    }
+}
+
+test "project reconstruction tracks a source split at zero and retires the proposal on editing the moved manuscript" {
+    provide {std.sys.Host} {
+        let b = selection_book("港を出た。")
+        let l = app.layout.Layout {}
+        b.work.project.chapters.push(studio.Chapter {id:"d",title:"帰路",body:"港に戻った。"})
+        let f = fact_for_test("Plot","作品全体","発端","出港","Inferred")
+        f.chapter_id = ""
+        f.source_chapters = ["c","d"]
+        f.source_generation = "generation"
+        b.work.project.facts.push(move f)
+        editor_for(mut b,mut l,0)
+        assert outline_action(mut b,mut l,Action {id:"outline_split"})?
+        b.field = app.editor.new("0")
+        assert outline_action(mut b,mut l,Action {id:"apply"})?
+        let source = b.work.project.chapters[1]
+        assert source.body == "港を出た。" && b.work.project.chapters[0].body.is_empty()
+        assert b.work.project.facts[0].source_chapters[0] == source.id && !b.work.project.facts[0].superseded
+        assert ordered_sources(b.work.project,b.work.project.facts[0].source_chapters)
+        editor_for(mut b,mut l,1)
+        app.editor.insert(mut b.doc,"嵐で出航を延期した。")
+        edited_chapter(mut b)
+        assert b.work.project.facts[0].superseded
+        assert (try apply_analysis_fact(mut b.work.project,0,75,"",false)).is_err()
     }
 }
