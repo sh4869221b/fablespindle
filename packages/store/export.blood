@@ -53,14 +53,20 @@ priv fn text_boundaries(p:studio.Project,markdown:bool) -> bool {
 priv fn markdown_image_links(directory:str,body:str) -> str needs {std.sys.Fs} fails {Error} {
     let output = ""
     let fence = ""
+    let html = ""
+    let paragraph = false
     let start = 0u64
     let cursor = 0u64
     while start < body.len() {
         let end = start
         while end < body.len() && body.byte(end) != 10 && body.byte(end) != 13 { end += 1 }
         let line = body[start..end]
-        let next = markdown_fence(line,fence)
-        if fence.is_empty() && next.is_empty() && markdown_indent(line) < 4 {
+        let label = line.trim()
+        let top = markdown_indent(line) < 4
+        let raw = fence.is_empty() && markdown_html_block(label,mut html,top,paragraph)
+        let next = if raw { "" } else { markdown_fence(line,fence) }
+        paragraph = !raw && top && fence.is_empty() && next.is_empty() && !label.is_empty()
+        if paragraph {
             for image in inline_images(line) {
                 let _ = publication_material_path(directory,image.path)?
                 let finish = start+image.end-2

@@ -56,6 +56,7 @@ test "Markdown resolves both EPUB images from ordinary and batch destinations wi
         let p = import_epub(s,source)?
         let example = "![例](<assets/epub/OPS/missing.gif>)"
         let code = "\r\n~~~~\r\n$example\r\n~~~~\r\n`$example`\n    $example\n\\$example"
+        code.push("\n\n<pre class=\"example\">\n\n$example\n</pre>\n<!--\n$example\n-->")
         p.chapters[0].body.push(code)
         save(s,p)?
         let md = publish_text(s,p.id,true)?
