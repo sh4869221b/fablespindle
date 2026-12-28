@@ -47,8 +47,8 @@ priv fn relation_origin(s:AppState,e:studio.chronology.Relation) -> str {
     let fact = s.project.facts[e.fact_index]
     let chapter = outline_find(s.project,fact.chapter_id)
     let source = if fact.superseded { "設定・旧根拠" } else if e.status == "未確認" { "候補 ${e.confidence}%" } else { "採用" }
-    let note = if e.uncertain { " · 物語内の時点未特定" }
-        else if studio.chronology.verified_offset(s.project,fact) == std.u64.MAX { " · 引用位置を要確認" } else { "" }
+    let note = if studio.chronology.verified_offset(s.project,fact) == std.u64.MAX { " · 引用位置を要確認" } else { "" }
+    if s.chronology.relation_story && e.uncertain { note.push(" · 物語内の時点未特定") }
     "$source · 第${chapter+1}章$note"
 }
 

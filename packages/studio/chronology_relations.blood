@@ -151,13 +151,22 @@ pub struct RelationOrder {
     pub indices:Vec<u64>
     pub uncertain:Set<u64>
     pub events:Map<u64,u64>
+    pub replaced:Set<u64>
 }
 
 priv fn relationship_order(p:studio.Project,cutoff:u64,story:bool,include_history:bool) -> RelationOrder {
     let by_text = relationship_changes(p,cutoff,include_history)
     let uncertain = Set.new<u64>()
     let matched = Map.new<u64,u64>()
-    if !story { return RelationOrder {indices:move by_text,uncertain,events:move matched} }
+    let replaced = Set.new<u64>()
+    if !story {
+        // The sentinel sorts missing quotes after the other rows for display.
+        // It provides no evidence that they happened later.
+        for i in by_text {
+            if verified_offset(p,p.facts[i]) == std.u64.MAX { let _ = uncertain.insert(i) }
+        }
+        return RelationOrder {indices:move by_text,uncertain,events:move matched,replaced}
+    }
     let ranks = Map.new<u64,u64>()
     let sorted_events = base_order(p,"Story")
     let issues = Vec.new<Issue>()
@@ -188,7 +197,10 @@ priv fn relationship_order(p:studio.Project,cutoff:u64,story:bool,include_histor
         if pa != pb { return pa.cmp(pb) }
         (narrative.lookup(a) ?? 0u64).cmp(narrative.lookup(b) ?? 0u64)
     })
-    let prior = Map.new<str,u64>()
+    // Unordered observations can have a common successor. Keep every
+    // unresolved branch until a later observation replaces that branch.
+    let series = Map.new<str,u64>()
+    let current = Vec.new<Vec<u64>>()
     for i in by_text {
         let fact = p.facts[i]
         if !active(fact) || (positions.lookup(i) ?? std.u64.MAX) == std.u64.MAX { continue }
@@ -196,17 +208,25 @@ priv fn relationship_order(p:studio.Project,cutoff:u64,story:bool,include_histor
         let b = relationship_participant(p,fact,true)
         if a >= p.entities.len() || b >= p.entities.len() { continue }
         let key = relation_series(a,b,fact.key)
-        if prior.lookup(key) is .Some(j) {
+        let slot = series.lookup(key) ?? current.len()
+        if slot == current.len() {
+            series.insert(move key,slot)
+            current.push([])
+        }
+        let second = matched.lookup(i) ?? std.u64.MAX
+        for j in current[slot] {
             let first = matched.lookup(j) ?? std.u64.MAX
-            let second = matched.lookup(i) ?? std.u64.MAX
             if !events_comparable(p,arcs,first,second) {
                 let _ = uncertain.insert(i)
                 let _ = uncertain.insert(j)
+            } else if fact.decision == "採用" || p.facts[j].decision != "採用" {
+                let _ = replaced.insert(j)
             }
         }
-        prior.insert(move key,i)
+        current[slot].retain({ j => !replaced.contains(j) })
+        current[slot].push(i)
     }
-    RelationOrder {indices:move by_text,uncertain,events:move matched}
+    RelationOrder {indices:move by_text,uncertain,events:move matched,replaced:move replaced}
 }
 
 pub fn relationship_story_changes(p:studio.Project,cutoff:u64,include_history:bool=false) -> Vec<u64> {
@@ -306,6 +326,7 @@ pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> Relat
     // the current accepted observation in the same series.
     let edges = std.mem.replace(mut graph.edges,[])
     for edge in edges {
+        if history.replaced.contains(edge.fact_index) { continue }
         let include = if edge.uncertain || edge.status != "未確認" { true }
         else {
             let found = accepted.lookup(relation_series(edge.left,edge.right,edge.kind)) ?? std.u64.MAX
