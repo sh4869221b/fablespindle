@@ -107,12 +107,13 @@ priv fn reconcile_chapters(mut w:Work) -> bool {
         if j.preserved_chapters is .Some(ids) {
             for id in ids { let _ = preserved.insert(id.clone()) }
         } else {
-            // Older jobs did not record the already written chapters. Use
-            // the original number of open slots, never infer a new target.
+            // Older jobs did not record the already written chapters. With
+            // no open slots, the saved target IDs are authoritative even if
+            // the configured goal was smaller than the original manuscript.
             let goal = std.num.parse_u64(studio.get(w.project.meta,"目標章数")) ?? w.project.chapters.len()
             let count = goal-std.num.min(goal,j.total)
             for c in w.project.chapters {
-                if preserved.len() == count { break }
+                if j.chapters.len() < j.total && preserved.len() == count { break }
                 if !j.chapters.contains(c.id) && (c.status == "Completed" || !c.body.is_empty()) {
                     let _ = preserved.insert(c.id.clone())
                 }

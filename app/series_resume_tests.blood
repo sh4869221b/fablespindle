@@ -1,5 +1,24 @@
 namespace app
 
+test "legacy full series resumes by stored target IDs even when the goal was below the chapter count" {
+    provide {std.sys.Host} {
+        let p = studio.Project {id:"book",title:"島",chapters:[
+            studio.Chapter {id:"a",title:"一章",body:"船が着いた。"},
+            studio.Chapter {id:"b",title:"二章"},
+            studio.Chapter {id:"c",title:"三章",body:"帰途に就いた。"}]}
+        studio.set(mut p.meta,"目標章数","2")
+        let j = series_job(AppState {project:p.clone()},true)?
+        j.preserved_chapters = .None
+        j.status = "Running"
+        let w = Work {project:p.clone(),job:std.json.decode<studio.Job>(std.json.encode(j))?}
+        assert !reconcile_chapters(mut w) && w.job.status == "Running"
+        assert w.job.total == 1 && w.job.chapters.len() == 1 && w.job.chapter_id == "b"
+        assert !skip_written(mut w)
+        w.project.chapters.push(studio.Chapter {id:"d",title:"四章"})
+        assert reconcile_chapters(mut w) && w.job.status == "Paused"
+    }
+}
+
 test "manual writing during a pause produces unapproved chapter context before the next series or batch manuscript" {
     provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
         for batch in [false,true] {
