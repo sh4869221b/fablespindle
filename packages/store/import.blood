@@ -62,9 +62,8 @@ priv fn markdown_underline(line:str) -> u64 {
     if at < line.len() { 0 } else if first == 61 { 1 } else { 2 }
 }
 
-// A rule after a list or another rule does not turn that block into a title.
-priv fn markdown_block_marker(label:str) -> bool {
-    if label.is_empty() || label.starts_with(">") { return true }
+priv fn markdown_rule(label:str) -> bool {
+    if label.is_empty() { return false }
     let first = label.byte(0)
     if first == 42 || first == 45 || first == 95 {
         let marks = 0u64
@@ -75,12 +74,36 @@ priv fn markdown_block_marker(label:str) -> bool {
         }
         if marks >= 3 { return true }
     }
+    false
+}
+
+priv fn markdown_container(label:str) -> bool {
+    if label.is_empty() { return false }
+    if label.starts_with(">") { return true }
+    let first = label.byte(0)
     let at = 0u64
     while at < label.len() && at < 9 && label.byte(at) >= 48 && label.byte(at) <= 57 { at += 1 }
     if at == 0 {
         if first != 42 && first != 43 && first != 45 { return false }
     } else if at == label.len() || (label.byte(at) != 46 && label.byte(at) != 41) { return false }
     at+1 == label.len() || label.byte(at+1) == 32 || label.byte(at+1) == 9
+}
+
+// Setext is a paragraph heading. A list or quote may continue across
+// several lines without repeating its marker, up to the next block.
+priv fn markdown_continuation(lines:[str],row:u64) -> bool {
+    let i = row
+    while i > 0 {
+        i -= 1
+        let line = lines[i]
+        let label = line.trim()
+        if label.is_empty() || markdown_rule(label) || markdown_underline(line) != 0 ||
+            !markdown_fence(line,"").is_empty() { break }
+        let (level,_) = markdown_heading(line)
+        if level != 0 { break }
+        if markdown_indent(line) <= 3 && markdown_container(label) { return true }
+    }
+    false
 }
 
 // Look ahead only from a text line outside code.
@@ -91,7 +114,8 @@ priv fn markdown_section(lines:[str],i:u64) -> (u64,str,bool) {
     let underline = markdown_underline(lines[i+1])
     if underline == 0 || markdown_indent(line) > 3 || markdown_underline(line) != 0 { return (0,"",false) }
     let label = line.trim()
-    if markdown_block_marker(label) { return (0,"",false) }
+    if label.is_empty() || markdown_rule(label) || markdown_container(label) ||
+        markdown_continuation(lines,i) { return (0,"",false) }
     (underline,move label,true)
 }
 
@@ -227,7 +251,8 @@ priv fn import_plain_export(text:str,markdown:bool,base:str) -> Option<(str,Vec<
         let lines = std.text.split(text,"\n")
         for row in 0..lines.len() {
             let (level,_,underlined) = markdown_section(lines,row)
-            if underlined || ((level == 1 || level == 2) && markdown_indent(lines[row]) > 0) { return .None }
+            if underlined || (level == 1 && row > 0) ||
+                (level == 2 && (row == 0 || !lines[row-1].is_empty() || !lines[row].starts_with("## "))) { return .None }
         }
     }
     if !markdown && (chapter_name(title) || parts.len()%2 == 0) { return .None }
