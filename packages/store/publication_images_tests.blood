@@ -48,6 +48,29 @@ test "Markdown inline examples and incomplete destinations never consume the nex
     }
 }
 
+test "Markdown code in quotes and lists stops at its container and preserves the following illustration" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-markdown-code")?
+        defer std.test.TempDir.close(move temp)?
+        let example = "![例](<assets/epub/example.gif>)"
+        let live = "![図](<assets/epub/live.gif>)"
+        for block in ["> ~~~\n> $example\n> ~~~",">> ````md\n>> ```\n>> $example\n>> ````",
+                "  >   > ~~~\n  >   > $example\n  >   > ~~~","- ~~~\n  $example\n  ~~~",
+                "100. ~~~\n     $example\n     ~~~","> - ~~~\n>   $example\n>   ~~~",
+                "1. > ~~~\n   > $example\n   > ~~~",">     $example","- 項目\n\n      $example",
+                "2)\t日本語\n\t~~~\n\t$example\n\t~~~","100.\t日本語\n\t\t~~~\n\t\t$example\n\t\t~~~",
+                "> ~~~\n> $example","1. ~~~\n   $example","~~~\n> ~~~\n$example\n~~~"] {
+            assert markdown_image_links(temp.path(),block)? == block
+            let (_,chapters) = import_file_layout("# 旅\n\n## 朝\n$block\n\n## 夜\n船。",true,"旅")
+            assert chapters.len() == 2 && chapters[0].body == "$block\n\n"
+            assert chapters[1].title == "夜" && chapters[1].body == "船。"
+            let error = try { let _ = markdown_image_links(temp.path(),"$block\n$live")?; "" }
+                catch { Error {message} => message }
+            assert error.contains("assets/epub/live.gif")
+        }
+    }
+}
+
 test "Markdown resolves both EPUB images from ordinary and batch destinations without editing code or source" {
     provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
         let temp = std.test.TempDir.with_prefix("spindle-markdown-materials")?
@@ -70,10 +93,12 @@ test "Markdown resolves both EPUB images from ordinary and batch destinations wi
         code.push("\n説明 <!-- 補足\r\n$example\r\n--> 続き")
         code.push("\n\n範囲 `例示\n$example` の終わり")
         code.push("\n\n例 `開始\n    続き\n$example`\n\n補足 <!-- 開始\n\t中段\n$example -->")
+        code.push("\n\n> ~~~\n> $example\n> ~~~\n\n1. ```md\n   $example\n   ```")
         p.chapters[0].body.push(code)
         let live = "![朝](<assets/epub/OPS/朝.gif>)"
         p.chapters[0].body.push("\n\n例 $live <!-- $live --> $live\n`<!--` $live\n\\<!-- $live -->")
         p.chapters[0].body.push("\n\n本文\n    $live\n## $live\n    $example\n\n$live")
+        p.chapters[0].body.push("\n\n> $live\n> ~~~\n> $example\n> ~~~\n> $live\n\n- $live")
         save(s,p)?
         let md = publish_text(s,p.id,true)?
         let job = studio.Job {id:new_id()?,project_id:p.id.clone(),operation:"Batch",ordinal:1,
@@ -88,6 +113,7 @@ test "Markdown resolves both EPUB images from ordinary and batch destinations wi
             let link = "![朝](<../assets/epub/OPS/朝.gif>)"
             assert text.contains("例 $link <!-- $live --> $link\n`<!--` $link\n\\<!-- $link -->")
             assert text.contains("本文\n    $link\n## $link\n    $example\n\n$link")
+            assert text.contains("> $link\n> ~~~\n> $example\n> ~~~\n> $link\n\n- $link")
             let exports = std.path.parent_view(path) ?? fail Error {message:"出力先がありません"}
             for link in ["../assets/epub/OPS/朝.gif","../assets/epub/OPS/夜%20%23%25.gif"] {
                 assert text.contains("](<$link>)")

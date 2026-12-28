@@ -66,8 +66,7 @@ priv fn markdown_destinations(directory:str,body:str,first:u64,limit:u64,mut out
 
 priv fn markdown_image_links(directory:str,body:str) -> str needs {std.sys.Fs} fails {Error} {
     let output = ""
-    let fence = ""
-    let html = ""
+    let blocks = MarkdownBlocks {}
     let paragraph = false
     let first = 0u64
     let start = 0u64
@@ -75,22 +74,26 @@ priv fn markdown_image_links(directory:str,body:str) -> str needs {std.sys.Fs} f
     while start < body.len() {
         let end = start
         while end < body.len() && body.byte(end) != 10 && body.byte(end) != 13 { end += 1 }
-        let line = body[start..end]
+        let source = body[start..end]
+        let (offset,changed,literal) = markdown_block(source,mut blocks,paragraph)
+        if changed {
+            if paragraph { markdown_destinations(directory,body,first,start,mut output,mut cursor)? }
+            paragraph = false
+            first = start
+        }
+        let line = source[offset..]
         let label = line.trim()
         let indent = markdown_indent(line)
         let top = indent < 4
-        let raw = fence.is_empty() && markdown_html_block(label,mut html,top,paragraph)
-        let next = if raw { "" } else { markdown_fence(line,fence) }
         // An indented block cannot interrupt a paragraph. Comments and
         // backtick spans can extend across its indented continuation lines.
-        let text = !raw && (top || paragraph) && fence.is_empty() && next.is_empty() && !label.is_empty()
+        let text = !literal && (top || paragraph) && !label.is_empty()
         let heading = text && top && label.starts_with("#") && markdown_heading(line[indent..]).0 != 0
         paragraph = text && !heading && !(top && (markdown_rule(label) || markdown_underline(line) != 0))
         if !paragraph {
             markdown_destinations(directory,body,first,start,mut output,mut cursor)?
             if heading { markdown_destinations(directory,body,start,end,mut output,mut cursor)? }
         }
-        fence = next
         start = end+1
         if start < body.len() && body.byte(end) == 13 && body.byte(start) == 10 { start += 1 }
         if !paragraph { first = start }

@@ -1,0 +1,93 @@
+namespace store
+
+// Keep the surrounding quotes and list items while looking for a closing
+// fence. A fence inside a container cannot extend past that container.
+priv struct MarkdownBlocks {
+    // Zero denotes a quote marker. A list item uses its content column.
+    levels:Vec<u64> = []
+    fence:str = ""
+    html:str = ""
+}
+
+priv fn markdown_quote(line:str) -> u64 {
+    let at = markdown_indent(line)
+    if at > 3 || at >= line.len() || line.byte(at) != 62 { return 0 }
+    at += 1
+    if at < line.len() && (line.byte(at) == 32 || line.byte(at) == 9) { at += 1 }
+    at
+}
+
+// Continuation columns and consumed UTF-8 bytes differ after a tab.
+priv fn markdown_list_prefix(line:str,start:u64) -> (u64,u64) {
+    let at = start
+    while at < line.len() && at-start < 9 && line.byte(at) >= 48 && line.byte(at) <= 57 { at += 1 }
+    if at >= line.len() { return (0,0) }
+    let marker = line.byte(at)
+    if at == start {
+        if marker != 42 && marker != 43 && marker != 45 { return (0,0) }
+    } else if marker != 46 && marker != 41 { return (0,0) }
+    at += 1
+    if at == line.len() { return (at+1,at) }
+    if line.byte(at) == 9 { return (at+4-at%4,at+1) }
+    if line.byte(at) != 32 { return (0,0) }
+    let content = at
+    while content < line.len() && line.byte(content) == 32 { content += 1 }
+    if content-at > 4 || content == line.len() { (at+1,at+1) } else { (content,content) }
+}
+
+priv fn markdown_list_indent(line:str,width:u64) -> u64 {
+    let at = 0u64
+    let column = 0u64
+    while column < width && at < line.len() {
+        if line.byte(at) == 32 { column += 1 }
+        else if line.byte(at) == 9 { column += 4-column%4 }
+        else { return 0 }
+        at += 1
+    }
+    at
+}
+
+// Return the source offset after the prefixes, whether a container changed
+// and whether this line is literal. Consumers keep the original source bytes.
+priv fn markdown_block(line:str,mut blocks:MarkdownBlocks,paragraph:bool) -> (u64,bool,bool) {
+    let at = 0u64
+    let matched = 0u64
+    for width in blocks.levels {
+        let size = if width == 0 { markdown_quote(line[at..]) } else { markdown_list_indent(line[at..],width) }
+        // A blank line can stay in a list without repeating its indentation.
+        if size == 0 && (width == 0 || at < line.len()) { break }
+        at += size
+        matched += 1
+    }
+    let changed = matched != blocks.levels.len()
+    if changed {
+        while blocks.levels.len() > matched { let _ = blocks.levels.pop() ?? break }
+        blocks.fence = ""
+        blocks.html = ""
+    }
+    if blocks.fence.is_empty() && blocks.html.is_empty() {
+        while at < line.len() {
+            let rest = line[at..]
+            let quote = markdown_quote(rest)
+            if quote != 0 {
+                blocks.levels.push(0)
+                at += quote
+            } else {
+                let indent = markdown_indent(rest)
+                if indent > 3 { break }
+                let (column,used) = markdown_list_prefix(rest,indent)
+                if column == 0 || markdown_rule(rest.trim()) || (paragraph && rest.trim() == "-") { break }
+                blocks.levels.push(column)
+                at += used
+            }
+            changed = true
+        }
+    }
+    let content = line[at..]
+    if blocks.fence.is_empty() && markdown_html_block(content.trim(),mut blocks.html,
+        markdown_indent(content) < 4,paragraph && !changed) { return (at,changed,true) }
+    let next = markdown_fence(content,blocks.fence)
+    let literal = !blocks.fence.is_empty() || !next.is_empty()
+    blocks.fence = move next
+    (at,changed,literal)
+}
