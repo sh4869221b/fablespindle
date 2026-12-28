@@ -226,6 +226,10 @@ priv fn dispatch_next(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,di
         remember_job(mut b.work,disk,waiting)
         return true
     }
+    // A resumed single generation may target an unopened chapter and
+    // needs the preceding manuscript for context. The queue resumes on tick.
+    if !worker_job(j) && store.has_deferred(b.work.project) &&
+        fetch_chapters(mut b.work,disk,Action {},0,true) { return true }
     if b.work.dirty && b.work.project.id == j.project_id && worker_job(j) {
         if !b.work.settings.autosave {
             j.status = "Paused"

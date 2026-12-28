@@ -30,7 +30,7 @@ priv fn chapter_job_status(s:AppState,j:studio.Job,c:studio.Chapter) -> Option<s
                     if j.chapters[i] == c.id { upcoming = true; break }
                 }
             }
-            if upcoming && c.body.is_empty() && c.status != "Completed" {
+            if upcoming && c.deferred_revision.is_empty() && c.body.is_empty() && c.status != "Completed" {
                 if j.status == "Pending" || j.status == "Running" { return .Some("待機中") }
                 if j.status == "Paused" { return .Some("一時停止") }
             }

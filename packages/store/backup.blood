@@ -128,6 +128,7 @@ pub fn snapshot(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.Clo
 
 // Keep unsaved edits in the snapshot without publishing them as a normal save.
 pub fn snapshot_current(s:ProjectStore,p:studio.Project) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
+    if has_deferred(p) { return archive(s,complete_project(s,p)?, "snapshots")? }
     archive(s, p, "snapshots")?
 }
 
@@ -287,7 +288,7 @@ pub fn duplicate(s: ProjectStore, id: str) -> studio.Project needs { std.sys.Fs,
 
 // Saving against the original ID would read the damaged chapter or clear its draft.
 pub fn rescue_copy(s:ProjectStore,p:studio.Project) -> studio.Project needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {Error} {
-    let copy = p.clone()
+    let copy = complete_project(s,p)?
     copy.title.push("（復旧）")
     copy.created = std.sys.Clock.wall().ns
     copy.updated = copy.created

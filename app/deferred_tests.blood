@@ -1,0 +1,127 @@
+namespace app
+
+test "the library opens one chapter of a million character work and protects unread revisions across saves and recovery" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-chapter-load")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let s = store.open(root)?
+        let p = long_work()?
+        let chars = 0u64
+        for c in p.chapters { chars += std.text.grapheme_count(c.body) }
+        assert p.chapters.len() == 100 && chars >= 1_000_000
+        store.save(s,p)?
+        let path = std.path.join(std.path.join(store.project_dir(s,p.id)?,"manuscript"),store.list(s)?[0].chapters[99].deferred_revision)
+        let missing = std.path.join(root,"missing.md")
+        std.sys.Fs.rename(path,missing)?
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled = true
+        let l = app.layout.Layout {}
+        scope {
+            let files = fork { provide {std.mem.Arena} { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.doc.body == p.chapters[0].body && b.work.project.chapters.len() == 100
+            assert b.work.project.entities.len() == 1000 && b.work.project.map.nodes.len() == 1000
+            for i in 1..100 {
+                let c = b.work.project.chapters[i]
+                assert !c.deferred_revision.is_empty() && c.body.is_empty() && c.title == p.chapters[i].title
+            }
+            go(mut b,.Manuscript)
+            b.work.settings.autosave = false
+            app.editor.navigate(mut b.doc,.Finish,false)
+            app.editor.insert(mut b.doc,"旅は続く。")
+            edited_chapter(mut b)
+            let edited = b.doc.body.clone()
+            action(mut b,mut l,models,disk,Action {id:"jump",index:99})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.message.contains("第100章") && b.work.nav.chapter == 0 && b.doc.body == edited && b.work.dirty
+            action(mut b,mut l,models,disk,Action {id:"next"})?
+            pump(mut b,mut l,models,disk)?
+            assert b.doc.body == p.chapters[1].body && b.work.nav.chapter == 1
+            assert !b.work.project.chapters[2].deferred_revision.is_empty()
+            action(mut b,mut l,models,disk,Action {id:"previous"})?
+            assert b.doc.body == edited
+            b.work.settings.backup = true
+            action(mut b,mut l,models,disk,Action {id:"save"})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert !b.work.dirty && b.work.message.contains("原稿を保存") && b.work.message.contains("第100章")
+            assert store.load(s,p.id,true)?.chapters[0].body == edited
+            action(mut b,mut l,models,disk,Action {id:"series"})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.message.contains("第100章") && b.work.jobs.is_empty() && b.doc.body == edited
+            action(mut b,mut l,models,disk,Action {id:"txt"})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.message.contains("第100章") && b.work.published.is_empty()
+            assert (try store.snapshot_current(s,b.work.project)).is_err()
+            go(mut b,.Library)
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.doc.body == edited && !b.work.project.chapters[1].deferred_revision.is_empty()
+            action(mut b,mut l,models,disk,Action {id:"outline_manuscript",index:98})?
+            pump(mut b,mut l,models,disk)?
+            assert b.doc.body == p.chapters[98].body && b.work.nav.chapter == 98
+            app.editor.insert(mut b.doc,"未保存の手紙。")
+            edited_chapter(mut b)
+            write_draft(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+            let .Some(draft) = store.recovery(s,p.id)? else { assert false; return }
+            assert draft.chapters[98].body == b.doc.body && !draft.chapters[99].deferred_revision.is_empty()
+            std.sys.Fs.rename(missing,path)?
+            action(mut b,mut l,models,disk,Action {id:"next"})?
+            pump(mut b,mut l,models,disk)?
+            assert b.doc.body == p.chapters[99].body && b.work.nav.chapter == 99
+            let copy = store.restore(s,store.snapshot_current(s,draft)?)?
+            assert !store.has_deferred(copy) && copy.chapters[98].body.contains("未保存の手紙。")
+            let saved = store.load(s,p.id)?
+            assert saved.chapters[0].body == edited
+            for i in 1..100 {
+                assert saved.chapters[i].body == p.chapters[i].body && saved.chapters[i].id == p.chapters[i].id
+                if i != 98 { assert copy.chapters[i].body == p.chapters[i].body }
+            }
+            go(mut b,.Library)
+            b.work.search = "第86日の記録"
+            refresh_search(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.hits.len() == 2
+            let index = find_saved_hit(b.work,p.id,"Manuscript")
+            action(mut b,mut l,models,disk,Action {id:"search-hit",index})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.chapter == 85 && app.editor.selected(b.doc) == b.work.search
+            assert b.work.project.chapters[98].body.contains("未保存の手紙。") && b.work.dirty
+        }
+    }
+}
+
+test "an unread chapter cannot overwrite a new revision or a different chapter with a placeholder" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-unread-revision")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = store.open(tmp.path())?
+        let p = studio.Project {id:store.new_id()?,title:"島",current:1,chapters:[
+            studio.Chapter {id:"a",title:"朝",body:"太陽が昇る。"}, studio.Chapter {id:"b",title:"夜",body:"月が昇る。"}]}
+        store.save(s,p)?
+        let partial = store.load(s,p.id,true)?
+        assert partial.chapters[0].body.is_empty() && partial.chapters[1].body == "月が昇る。"
+        let original = partial.chapters[0].deferred_revision.clone()
+        partial.chapters[0].body = "別の内容"
+        assert (try store.save(s,partial)).is_err()
+        partial.chapters[0].body.clear()
+        partial.chapters[0].id = "new"
+        assert (try store.save(s,partial)).is_err()
+        partial.chapters[0].id = "a"
+        p.chapters[0].body = "日が昇る。"
+        store.save(s,p)?
+        assert (try store.save(s,partial)).is_err()
+        assert (try store.chapter_texts(s,p.id,[store.ChapterText {id:"a",revision:original}])).is_err()
+        assert store.load(s,p.id)?.chapters[0].body == "日が昇る。"
+    }
+}

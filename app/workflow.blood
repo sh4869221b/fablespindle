@@ -24,6 +24,10 @@ priv fn modified(mut s: AppState) needs { std.sys.Clock } {
 priv fn edited_chapter(mut b: Book) needs { std.sys.Clock } {
     let n = b.work.nav.chapter
     if n >= b.work.project.chapters.len() { return }
+    if !b.work.project.chapters[n].deferred_revision.is_empty() {
+        notice(mut b.work,"未取得の章は編集できません。章を選び直してください",true)
+        return
+    }
     app.editor.sync_marks(b.doc,mut b.work.project.chapters[n].marks)
     if b.work.project.chapters[n].body != b.doc.body { studio.revised_chapter(mut b.work.project,n) }
     b.work.project.chapters[n].body = b.doc.body.clone()
@@ -66,6 +70,10 @@ priv fn write_work(mut s: AppState, disk: app.disk.Bus, backup: bool, archive:bo
 }
 
 priv fn editor_for(mut b: Book, mut l: app.layout.Layout, n: u64) {
+    if n < b.work.project.chapters.len() && !b.work.project.chapters[n].deferred_revision.is_empty() {
+        notice(mut b.work,"本文の読み込みが必要です。章を選び直してください",true)
+        return
+    }
     b.work.nav.chapter = n
     b.work.project.current = n
     if n < b.work.project.chapters.len() {
@@ -226,16 +234,32 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                     if studio.get(b.work.settings.options,"Auto Analyze") == "On" {
                         b.work.action = Action { id:"analyze",name:"Full Analysis" }
                     }
-                } else { search_after_open(mut b,mut l) }
+                } else { search_with_chapter(mut b,mut l,disk) }
                 b.work.importing = false
             },
-            .Saved { id,directory,works,archive,decisions } => {
+            .ChapterBodies {project_id,texts,action} => {
+                b.work.opening = false
+                if b.work.quitting || b.work.project.id != project_id { continue }
+                try { store.apply_texts(mut b.work.project,texts)? } catch {
+                    store.Error {message} => {
+                        b.work.search_jump = .None
+                        notice(mut b.work,message,true)
+                        continue
+                    }
+                }
+                invalidate_comparison(mut b.work)
+                notice(mut b.work,"本文を読み込みました",false)
+                if action.id == "search-target" { search_after_open(mut b,mut l) }
+                else { b.work.action = move action }
+            },
+            .Saved { id,directory,works,archive,decisions,warning } => {
                 refresh_search(mut b.work,disk)
                 b.work.library = move works
                 if b.work.project.id == id {
                     b.work.directory = move directory
                     for g in mut b.work.history { if decisions.contains(g.id) { g.in_draft = false } }
-                    if !archive.is_empty() {
+                    if !warning.is_empty() { notice(mut b.work,warning,true) }
+                    else if !archive.is_empty() {
                         b.work.backup_path = move archive
                         dialog(mut b,"archive","保存したバックアップ","",0)
                         notice(mut b.work,"バックアップを作成しました",false)
@@ -363,6 +387,7 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         cmd.id != "inspector" && cmd.id != "navigation" && cmd.id != "stop" && cmd.id != "dismiss" && !cmd.id.starts_with("batch-") {
         fail store.Error { message:"この作品の処理中です。処理状況から一時停止して編集できます" }
     }
+    if fetch_for_action(mut b.work,disk,cmd) { return }
     if !cmd.snapshotted && !b.work.directory.is_empty() && snapshot_required(b.work,cmd) {
         let next = cmd.clone()
         next.snapshotted = true

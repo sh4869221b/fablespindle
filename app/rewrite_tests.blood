@@ -180,6 +180,8 @@ test "a legacy completed chapter proposal can be adopted after restart with no m
             arrange(mut b,map_window(1280))
             assert (for item in b.work.frame.items { if item.name == "採否待ちの候補を確認" && item.action == "review" { break true } } else { false })
             action(mut b,mut l,models,disk,Action {id:"review"})?
+            pump(mut b,mut l,models,disk)?
+            assert b.work.nav.dialog == "proposal"
             action(mut b,mut l,models,disk,Action {id:"revision-toggle",index:2})?
             action(mut b,mut l,models,disk,Action {id:"accept-selected"})?
             pump(mut b,mut l,models,disk)?

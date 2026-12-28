@@ -16,7 +16,8 @@ pub fn publishing_view(mut f:app.ui.Frame, s:AppState, mut y:f64, mut side:f64) 
     caption(mut f,.Center,mut y,"保存済みの章をこの順番で書き出します")
     for i in 0..s.project.chapters.len() {
         let chapter = s.project.chapters[i]
-        caption(mut f,.Center,mut y,"${i+1}   ${chapter.title}     ·     ${std.text.grapheme_count(chapter.body)} 文字")
+        let count = if chapter.deferred_revision.is_empty() { "${std.text.grapheme_count(chapter.body)} 文字" } else { "本文未取得" }
+        caption(mut f,.Center,mut y,"${i+1}   ${chapter.title}     ·     $count")
     }
     if s.dirty { button(mut f,.Center,mut y,"変更を保存","save",true) }
     else if !s.project.chapters.is_empty() {
