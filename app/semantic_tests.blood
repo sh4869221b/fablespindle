@@ -47,3 +47,57 @@ test "semantic search opens the current saved source and actual injected context
     assert semantic_context_limit(b.work,8192,1024,"本文を書く")<8192
     }
 }
+
+namespace app.model
+
+// Replace only the embedding scores. Use the production ranker, prompt
+// construction and SemanticContext event for the history check.
+pub fn inject_scored_chapters(bus:Bus,input:GroupInput,lookup:SemanticInput) -> str {
+    let hits=Vec.new<studio.semantic.Hit>()
+    for chunk in studio.semantic.chunks(lookup.project) {
+        if chunk.kind!="Manuscript" || chunk.start!=0 {continue}
+        let score=if chunk.target_id=="future" {0.99} else {0.8}
+        hits.push(studio.semantic.Hit {source:chunk.clone(),similarity:score,rank:score})
+    }
+    let budget=std.num.min(2400u64,input.options.context.to_u64()-input.prompt.len()-input.options.max_tokens.to_u64()-128)
+    inject_semantic(bus,input,0,lookup,rank_embeddings(lookup,move hits),budget)
+}
+
+namespace app
+
+test "semantic outline regeneration and elaboration exclude future hits from both the model prompt and generation history" {
+    provide {std.sys.Host} {
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let b=selection_book("先行章だけの鍵。\n${"風の音。".repeat(350)}")
+        b.work.project.chapters.push(studio.Chapter {id:"now",title:"航海",body:"航海日誌を開いた。"})
+        b.work.project.chapters.push(studio.Chapter {id:"future",title:"結末",body:"後続章だけの暗号。\n${"潮の音。".repeat(350)}"})
+        studio.set(mut b.work.settings.options,"Semantic Context","On")
+        studio.set(mut b.work.settings.options,"Semantic Model","test.gguf")
+        for operation in ["章構成を再生成","章構成を詳細化","章構成を生成","プロットを生成"] {
+            for index in [0u64,1u64] {
+                b.work.nav.chapter=index
+                let kind=if operation=="プロットを生成" {studio.ai.Kind.Plot} else {studio.ai.Kind.Outline}
+                let j=request_job(b.work,.Some(kind),operation)?
+                let (run,opts)=prepare_run(b.work,.Some(kind),operation,j)?
+                let .Some(lookup)=semantic_input(b.work,b.work.project,run,opts) else {assert false;return}
+                let all=kind==.Plot || operation=="章構成を生成"
+                assert lookup.chapter==(if all {3u64} else {index})
+                let prompt="${run.record.prompt}\n\n${run.record.context}"
+                let input=app.model.GroupInput {prompt:prompt.clone(),options:opts.clone(),semantic:.Some(lookup.clone())}
+                b.work.generation.current=.Some(run.clone())
+                record_run(mut b.work,disk,run.record)
+                let actual=app.model.inject_scored_chapters(models,input,lookup)
+                let _=app.model.poll(models,mut b.work.model)
+                semantic_history_update(mut b.work,disk)
+                let saved=b.work.history[b.work.history.len()-1]
+                assert saved.id==run.record.id && "${saved.prompt}\n\n${saved.context}"==actual
+                assert actual.contains("後続章だけの暗号")==all
+                assert actual.contains("先行章だけの鍵")== (index>0 || all)
+                if index>0 || all {assert actual.contains("意味検索で採用した根拠")}
+            }
+        }
+    }
+}
