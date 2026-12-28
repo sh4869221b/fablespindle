@@ -46,7 +46,7 @@ test "a damaged database offers a confirmed separate restore without writing on 
                     for attempt in 0..4 {
                         action(mut b,mut l,models,disk,Action {id:"restore_menu"})?
                         action(mut b,mut l,models,disk,Action {id:"restore_path"})?
-                        b.field = app.editor.new(if attempt == 0 { std.path.join(root,"missing") } else { source.clone() })
+                        b.field = if attempt == 0 { app.editor.new(std.path.join(root,"missing")) } else { app.editor.new(source) }
                         action(mut b,mut l,models,disk,Action {id:"apply"})?
                         idle_disk(mut b,mut l,disk,attempt == 0)?
                         if attempt == 0 {
