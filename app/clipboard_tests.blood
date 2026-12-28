@@ -109,3 +109,41 @@ test "external selection is read only on request and released on replacement" {
         assert board.reader < 0
     }
 }
+
+test "a clipboard offer with invalid UTF8 or a NUL leaves a new paste available through the same pipe protocol" {
+    provide {std.sys.Host,std.os.Libc,std.Unsafe,Unix,ClipboardIO} {
+        let (a,b) = std.os.unix_pair()?
+        defer std.os.close(move a)?
+        defer std.os.close(move b)?
+        let client = open(a.borrow().raw_fd())?
+        defer close(client)
+        let server = open(b.borrow().raw_fd())?
+        defer close(server)
+        let board = clipboard()
+        defer close_clipboard(board)
+        offer_text(server,mut client,test_window(),mut board)?
+        let book = app.Book {doc:app.editor.new("本文"),field:app.editor.new("")}
+        let layout = app.layout.Layout {}
+        app.editor.select_all(mut book.doc)
+        for i in 0..3 {
+            paste(client,mut board)?
+            let _ = next(mut server)?
+            let fd = take_fd(mut server)?
+            if i == 0 { let _ = std.os.Libc.write(fd,[255u8,128u8])? }
+            else if i == 1 { let _ = std.os.Libc.write(fd,"海\0山")? }
+            else { let _ = std.os.Libc.write(fd,"新しい原稿")? }
+            close_fd(fd)
+            let value:Option<str> = match clipboard_wait(client,mut board,-1,0)? {
+                .InvalidPaste => .None,
+                .Paste(text) => .Some(move text),
+                _ => { assert false; return }
+            }
+            assert app.receive_paste(mut book,mut layout,.{},value) == (i == 2)
+            if i < 2 {
+                assert book.notice.contains(if i == 0 { "UTF-8" } else { "NUL" })
+                assert app.editor.selected(book.doc) == "本文" && book.doc.edits == 0
+            }
+        }
+        assert book.doc.body == "新しい原稿" && book.doc.edits == 1 && book.notice.is_empty()
+    }
+}

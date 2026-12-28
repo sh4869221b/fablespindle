@@ -187,6 +187,13 @@ test "analysis shortcuts share the palette scope and chapter keys stop at the en
     }
 }
 
+priv fn selection_menu(mut b:Book) -> bool {
+    if !manuscript(b) || !analysis_selection(b) || composing(b) || b.work.opening || b.work.quitting ||
+        b.work.locked.contains(b.work.project.id) { return false }
+    dialog(mut b,"selection","選択した本文","",0)
+    true
+}
+
 priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ctrl: bool, shift: bool) -> bool {
     if b.work.quitting || b.work.opening { return true }
     if composing(b) {
@@ -252,6 +259,11 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
         if key >= 49 && key <= 57 { queue(mut b.work,"page",(key-49).to_u64()); return true }
     }
     if text_target(b) {
+        // XKB Menu or Shift+F10, matching the manuscript's context click.
+        if !ctrl && (key == 65383 || (shift && key == 65479)) {
+            let _ = selection_menu(mut b)
+            return true
+        }
         l.reveal = true
         if key == 65472 {
             queue(mut b.work,"repeat_search",0)
@@ -296,10 +308,7 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
     }
     if e.opcode == 3 && app.wire.arg(e,2) == 273 && app.wire.arg(e,3) != 0 && manuscript(b) {
         let n = app.ui.at(b.work.frame,ctl.pointer)
-        if n < b.work.frame.items.len() && b.work.frame.items[n].role == .Paper && b.doc.cursor != b.doc.anchor {
-            dialog(mut b,"selection","選択した本文","",0)
-            return true
-        }
+        if n < b.work.frame.items.len() && b.work.frame.items[n].role == .Paper && selection_menu(mut b) { return true }
     }
     if e.opcode == 0 {
         ctl.pointer = coords(e,2)

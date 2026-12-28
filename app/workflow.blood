@@ -367,6 +367,8 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         fail store.Error {message:b.work.storage_warning.clone()}
     }
     if b.work.enabled && b.work.root.is_empty() { fail store.Error { message:b.work.message.clone() } }
+    if cmd.id == "selection-menu" { let _ = selection_menu(mut b); return }
+    if cmd.id == "selection-analyze" && (!analysis_selection(b) || composing(b) || cmd.index >= selection_modes().len()) { return }
     if cmd.id == "analyze-full" || cmd.id == "analyze-selection" || cmd.id == "analyze-chapter" || cmd.id == "review-novel" {
         let selected = cmd.id == "analyze-selection"
         let mode = if selected { "Selection Analysis" } else if cmd.id == "review-novel" { "Review Novel" } else { "Full Analysis" }

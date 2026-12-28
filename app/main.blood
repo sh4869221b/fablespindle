@@ -19,6 +19,30 @@ pub fn can_paste(b:Book,ime:app.ime.Input) -> bool {
     text_target(b) && !composing(b) && p.preedit.is_empty() && p.commit.is_none() && p.before == 0 && p.after == 0
 }
 
+pub fn receive_paste(mut b:Book,mut l:app.layout.Layout,ime:app.ime.Input,value:Option<str>) -> bool {
+    let invalid = "UTF-8 のテキストを貼り付けてください"
+    let nul = "NUL を含むテキストは貼り付けできません"
+    let message = match value {
+        .None => invalid.clone(),
+        .Some(text) => {
+            if !text.contains("\0") {
+                if text.is_empty() || !can_paste(b,ime) { return false }
+                if b.mode == .Body { app.editor.insert(mut b.doc,text) }
+                else { app.editor.insert(mut b.field,text) }
+                if b.work.enabled {
+                    if b.work.error && (b.work.message == invalid || b.work.message == nul) { notice(mut b.work,"貼り付けました",false) }
+                } else { b.notice.clear() }
+                l.reveal = true
+                return true
+            }
+            nul
+        }
+    }
+    if b.work.enabled { notice(mut b.work,message,true) }
+    else { b.notice = move message }
+    false
+}
+
 priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.wire.Clipboard, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event) -> bool needs { app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, std.sys.Fs, std.os.Libc } fails { app.wire.Protocol, std.os.Errno } {
     let state = ctl.keyboard
     if e.opcode == 0 {
@@ -197,16 +221,11 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
                 }
             },
             .Paste(text) => {
-                if text.contains("\0") { b.notice = "貼り付けできない文字が含まれています" }
-                else if !text.is_empty() && can_paste(b,ctl.ime) {
-                    if b.mode == .Body { app.editor.insert(mut b.doc,text) }
-                    else { app.editor.insert(mut b.field,text) }
-                    l.reveal = true
-                }
-                changed = true
+                changed = receive_paste(mut b,mut l,ctl.ime,.Some(move text))
+                w.dirty = true
             },
             .InvalidPaste => {
-                b.notice = "UTF-8 のテキストを貼り付けてください"
+                let _ = receive_paste(mut b,mut l,ctl.ime,.None)
                 w.dirty = true
             },
             .Extra => accessible(mut a11y,ctl.focus,b),
