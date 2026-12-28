@@ -214,7 +214,10 @@ priv fn outline_merge_state(mut c:studio.Chapter,other:studio.Chapter) {
     // endpoint is stale it must remain visibly stale.
     for field in other.state {
         if field.value == "なし" && !other.stale_state.contains(field.key) { continue }
-        studio.set(mut c.state,field.key,field.value)
+        let previous = studio.get(studio.current_state(c),field.key)
+        let value = if other.stale_state.contains(field.key) { field.value.clone() }
+            else { studio.analysis.merge_state(field.key,previous,field.value) }
+        studio.set(mut c.state,field.key,value)
         c.stale_state.retain({ k => k != field.key })
         if other.stale_state.contains(field.key) { c.stale_state.push(field.key.clone()) }
     }

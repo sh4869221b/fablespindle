@@ -1,0 +1,75 @@
+namespace studio.analysis
+
+// State fields are stored as strings in existing projects. New prompts use
+// explicit subject labels. Also recognize the common Japanese forms in
+// previously reviewed values. Never infer a subject from an unlabeled fact.
+priv fn state_label(text:str) -> str {
+    for separator in ["：",":","＝","="] {
+        let at = text.find(separator) ?? text.len()
+        if at > 0 && at+separator.len() < text.len() {
+            return text[..at].trim().clone()
+        }
+    }
+    ""
+}
+
+// A particle may occur in a name or the predicate. A complete label takes
+// priority, followed by a matching subject in another, shorter construction.
+priv fn state_subject(text:str,labels:Set<str>,subjects:Set<str>) -> str {
+    let explicit = state_label(text)
+    if !explicit.is_empty() { return explicit }
+    let at = 0u64
+    let last = 0u64
+    let named = 0u64
+    let shared = 0u64
+    while at < text.len() {
+        let next = text.next_grapheme(at)
+        if at > 0 && next < text.len() && (text[at..next] == "は" || text[at..next] == "が") {
+            // Only a different clause can supply a shorter subject. E.g.
+            // 花は回復 resolves 花は右手が負傷, but こはる and こはな stay distinct.
+            if last > 0 && subjects.contains(text[..last].trim()) { shared = last }
+            last = at
+            if labels.contains(text[..at].trim()) { named = at }
+        }
+        at = next
+    }
+    let end = if named > 0 { named } else if shared > 0 { shared } else { last }
+    text[..end].trim().clone()
+}
+
+pub fn merge_state(key:str,previous:str,value:str) -> str {
+    if value.trim().is_empty() || value == "なし" { return previous.clone() }
+    if previous.is_empty() || previous == "なし" || previous == value { return value.clone() }
+    let secrets = key == "判明した秘密"
+    if !secrets && key != "人物状態" && key != "人物関係" && key != "重要アイテム" { return value.clone() }
+    let values = Vec.new<str>()
+    let positions = Map.new<str,u64>()
+    let joined = "$previous\n$value"
+    let lines = joined.replace("。","。\n")
+    let labels = Set.new<str>()
+    let subjects = Set.new<str>()
+    if !secrets {
+        let empty = Set.new<str>()
+        for line in lines.split("\n") {
+            let item = line.trim()
+            let label = state_label(item)
+            if !label.is_empty() { let _ = labels.insert(move label) }
+            else {
+                let last = state_subject(item,empty,empty)
+                if !last.is_empty() { let _ = subjects.insert(move last) }
+            }
+        }
+    }
+    for line in lines.split("\n") {
+        let item = line.trim()
+        if item.is_empty() || item == "なし" { continue }
+        let subject = if secrets { "" } else { state_subject(item,labels,subjects) }
+        let identity = if subject.is_empty() { "fact/$item" } else { "subject/$subject" }
+        if positions.lookup(identity) is .Some(i) { values[i] = item.clone() }
+        else {
+            positions.insert(move identity,values.len())
+            values.push(item.clone())
+        }
+    }
+    std.text.join(values,"\n")
+}

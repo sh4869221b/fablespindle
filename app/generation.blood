@@ -113,7 +113,9 @@ priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, m
     if operation.contains("矛盾分析") { prompt.push("各構成要素で見つけた矛盾と根拠を記述します。") }
     if kind is .Summary | .State {
         prompt.push("対象本文の区間に明記された事実だけを記録し、推測を補わないでください。")
-        if kind == .State { prompt.push("区間末の状態を記録し、この区間に記述のない項目は「なし」としてください。") }
+        if kind == .State {
+            prompt.push("区間末の状態を記録し、この区間に記述のない項目は「なし」としてください。人物状態・重要アイテムは「対象名：状態」、人物関係は「二人の名前：関係」とし、複数の対象や秘密は句点で区切ってください。")
+        }
     }
     prompt.push("\n${studio.ai.instruction(kind,multiple,proposal_field(operation))}\n各値は短い一文にし、該当する参照IDがなければ参照は空の配列にしてください。")
     prompt

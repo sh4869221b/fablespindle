@@ -267,7 +267,8 @@ pub fn chapter_state(p:studio.Project,chapter:u64) -> Vec<studio.Field> {
         if fact.decision == "採用" && fact.observation.is_none() && fact.chapter_id == c.id && target_category(fact) == "State" &&
             !fact.superseded && fact.detached_from.is_empty() && !c.stale_state.contains(fact.key) &&
             !fact.value.trim().is_empty() && fact.value != "なし" {
-            studio.set(mut result,fact.key,fact.value)
+            let value = merge_state(fact.key,studio.get(result,fact.key),fact.value)
+            studio.set(mut result,fact.key,value)
         }
     }
     for field in studio.current_state(c) {
@@ -284,7 +285,10 @@ pub fn state_at(p:studio.Project,target:str,_run_id:str) -> Vec<studio.Field> {
     if end >= p.chapters.len() { return [] }
     let result = p.initial_state.clone()
     for i in 0..end+1 {
-        for field in chapter_state(p,i) { studio.set(mut result,field.key,field.value) }
+        for field in chapter_state(p,i) {
+            let value = merge_state(field.key,studio.get(result,field.key),field.value)
+            studio.set(mut result,field.key,value)
+        }
     }
     result
 }
