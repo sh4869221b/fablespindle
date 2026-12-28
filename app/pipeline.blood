@@ -17,18 +17,24 @@ priv fn unlock(mut s:AppState,j:studio.Job) {
     }
 }
 
-priv fn saved_step(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,j:studio.Job,move p:studio.Project,runs:[studio.Generation]) {
-    let i = studio.job_index(b.work.jobs,j.id)
-    if i >= b.work.jobs.len() { unlock(mut b.work,j); return }
-    let requested = b.work.jobs[i].status.clone()
-    unlock(mut b.work,j)
+priv fn receive_checkpoint(mut s:AppState,disk:app.disk.Bus,j:studio.Job) -> u64 {
+    let i = studio.job_index(s.jobs,j.id)
+    unlock(mut s,j)
+    if i >= s.jobs.len() { return i }
+    let requested = s.jobs[i].status.clone()
     if (j.status == "Pending" && requested == "Paused") || ((j.status == "Pending" || j.status == "Paused") && requested == "Cancelled") {
         // The disk worker just committed the new stage. Only the requested
         // status may be applied to it, never the old chapter cursor.
         let updated = j.clone()
         updated.status = requested
-        remember_job(mut b.work,disk,updated)
-    } else { b.work.jobs[i] = j.clone() }
+        remember_job(mut s,disk,updated)
+    } else { s.jobs[i] = j.clone() }
+    i
+}
+
+priv fn saved_step(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,j:studio.Job,move p:studio.Project,runs:[studio.Generation]) {
+    let i = receive_checkpoint(mut b.work,disk,j)
+    if i >= b.work.jobs.len() { return }
     for item in mut b.work.library {
         if item.id == p.id {
             item = p.clone()
@@ -193,7 +199,10 @@ priv fn reserve(mut s:AppState,disk:app.disk.Bus,index:u64) {
     s.jobs[index] = j.clone()
     if s.running.is_empty() { s.running = j.id.clone() }
     s.locked.push(j.project_id.clone())
-    if j.stage == "一括出力" { send_disk(mut s,disk,.BatchExport(move j)) }
+    if j.stage == "一括出力" {
+        s.committing.push(j.id.clone())
+        send_disk(mut s,disk,.BatchExport(move j))
+    }
     else {
         if j.stage == "整合性検査" { s.committing.push(j.id.clone()) }
         send_disk(mut s,disk,.BeginJob(move j))

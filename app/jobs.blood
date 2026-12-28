@@ -200,7 +200,7 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
     let j = b.work.jobs[i].clone()
     b.work.selected_job = j.id.clone()
     let in_flight = b.work.locked.contains(j.project_id) || j.id == b.work.running
-    if in_flight && (j.kind == "Export" || j.kind == "MapExport" || j.stage == "一括出力") {
+    if in_flight && (j.kind == "Export" || j.kind == "MapExport") {
         fail store.Error {message:"ファイルの書き出しが完了するまでお待ちください"}
     }
     if in_flight && !(cmd.id == "job-stop-current" || cmd.id == "job-pause-current" || cmd.id == "job-pause" || cmd.id == "job-cancel" || cmd.id == "job-resume") {
@@ -248,7 +248,7 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
             j.attempts = 0
             notice(mut b.work,"${j.operation} を再試行します",false)
         }
-        if j.status == "Paused" || j.status == "Cancelled" {
+        if j.stage != "一括出力" && (j.status == "Paused" || j.status == "Cancelled") {
             stop_one(mut b.work,models,j.id)
         }
     }

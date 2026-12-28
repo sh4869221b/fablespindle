@@ -218,7 +218,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         .ListSnapshots(id) => .Snapshots(store.snapshots(s,id)?),
         .Restore(path) => open_work(s,store.restore(s,path)?)?,
         .InspectBackup(path) => .BackupSettings(store.backup_settings(path)?),
-        .BatchExport(job) => .BatchPublished(store.publish_batch(s,job)?),
+        .BatchExport(job) => .BatchPublished(store.publish_batch(s,job,true)?),
         .Publish(job) => {
             store.update_jobs(s,[job.clone()],[])?
             let path = if job.kind == "MapExport" {
