@@ -78,6 +78,7 @@ test "analysis sentence boundaries preserve original Japanese citations and surv
         app.editor.place(mut b.doc,prefix.len(),false)
         app.editor.place(mut b.doc,end,true)
         let j = analysis_job(b,"Selection Analysis",2)?
+        studio.set(mut j.options,"Max Tokens","1024")
         let (first,_) = analysis_request(b.work,b.work.project,j)?
         assert first.start == prefix.len() && first.record.context == padding
         first.record.output = "[]"
@@ -108,7 +109,7 @@ test "analysis sentence fallback bounds overlap and counts the same quoted fact 
         let b = selection_book("${"あ".repeat(1970)}葵の別名はアオ${"い".repeat(20)}美奈の職業は医師である。")
         let j = analysis_job(b,"Character Only",0)?
         let (first,_) = analysis_request(b.work,b.work.project,j)?
-        assert first.end == 6000 && first.record.context.ends_with("美奈の職")
+        assert first.end == 6000 && first.record.context.ends_with("美奈の")
         let alias = r#"{"category":"Character","name":"葵","key":"別名","value":"アオ","classification":"Explicit","confidence":95,"evidence":"葵の別名はアオ"}"#
         let work = r#"{"category":"Character","name":"美奈","key":"職業","value":"医師","classification":"Explicit","confidence":95,"evidence":"美奈の職業は医師である。"}"#
         first.record.output = "[$alias]"

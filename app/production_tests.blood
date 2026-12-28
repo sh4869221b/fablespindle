@@ -622,7 +622,10 @@ test "long analysis reads a hundred chapters in bounded UTF-8 ranges and keeps s
         assert text_bytes == expected && calls == 200 && j.cursor == 100
         assert b.work.project.facts.len() == calls
         let last = b.work.project.facts[calls-1]
-        assert last.chapter_id == "c99" && last.start >= 6000 && last.decision == "未確認"
+        let lead = "第99 駅。".len()
+        let sentence = "配達員は山を越え、朝の川辺を通り抜けた。".len()
+        let boundary = lead+((6000-lead)/sentence)*sentence
+        assert last.chapter_id == "c99" && last.start == boundary && last.decision == "未確認"
         assert studio.get(j.options,"全体結果").contains("100章")
     }
 }
