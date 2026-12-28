@@ -9,6 +9,12 @@ priv struct EpubWriting {
 priv struct EpubWritingRule {
     selector:str
     writing:EpubWriting
+    spacing:EpubWriting
+}
+
+priv struct EpubReadingStyle {
+    direction:str = ""
+    preserved:Set<u64> = Set.new<u64>()
 }
 
 priv struct EpubWritingSheet {
@@ -46,12 +52,14 @@ priv fn epub_css_clean(css:str) -> str {
     out
 }
 
-priv fn epub_css_writing(declarations:str) -> EpubWriting {
+priv fn epub_css_property(declarations:str,spacing:bool) -> EpubWriting {
     let result = EpubWriting {}
     for declaration in std.text.split(declarations,";") {
         let colon = declaration.find(":") ?? continue
         let name = std.text.lower(declaration[..colon].trim())
-        if name != "writing-mode" && name != "-epub-writing-mode" && name != "-webkit-writing-mode" && name != "-ms-writing-mode" { continue }
+        if spacing {
+            if name != "white-space" { continue }
+        } else if name != "writing-mode" && name != "-epub-writing-mode" && name != "-webkit-writing-mode" && name != "-ms-writing-mode" { continue }
         let value = std.text.lower(declaration[colon+1..].trim())
         let important = false
         if (try value.find("!")).ok() is .Some(at) {
@@ -59,6 +67,14 @@ priv fn epub_css_writing(declarations:str) -> EpubWriting {
             value = value[..at].trim()
         }
         if result.important && !important { continue }
+        if spacing {
+            result = EpubWriting {important,mode:match value {
+                "pre" | "pre-wrap" | "break-spaces" => "preserve",
+                "inherit" | "unset" => "inherit",
+                _ => "normal"
+            }}
+            continue
+        }
         result = EpubWriting {important,mode:match value {
             "vertical-rl" | "vertical-lr" | "tb-rl" | "tb-lr" | "tb" | "sideways-rl" | "sideways-lr" => "縦書き",
             "horizontal-tb" | "lr-tb" | "rl-tb" | "lr" | "rl" | "initial" => "横書き",
@@ -92,10 +108,11 @@ priv fn epub_css_sheet(css:str,mut sheet:EpubWritingSheet) {
             if selector.starts_with("@") || body.contains("{") {
                 if body.contains("writing-mode") { sheet.uncertain = true }
             } else {
-                let writing = epub_css_writing(body)
-                if !writing.mode.is_empty() {
+                let writing = epub_css_property(body,false)
+                let spacing = epub_css_property(body,true)
+                if !writing.mode.is_empty() || !spacing.mode.is_empty() {
                     for part in std.text.split(selector,",") {
-                        sheet.rules.push(EpubWritingRule {selector:part.trim(),writing:writing.clone()})
+                        sheet.rules.push(EpubWritingRule {selector:part.trim(),writing:writing.clone(),spacing:spacing.clone()})
                     }
                 }
             }
@@ -184,14 +201,15 @@ priv fn epub_writing_choice(mut current:EpubWriting,candidate:EpubWriting) {
     current = candidate.clone()
 }
 
-priv fn epub_writing_walk(nodes:[EpubNode],at:u64,inherited:str,ancestors:[u64],sheet:EpubWritingSheet,
-    excluded:Set<u64>,mut result:str) {
+priv fn epub_writing_walk(nodes:[EpubNode],at:u64,inherited:str,preserve:bool,ancestors:[u64],sheet:EpubWritingSheet,
+    excluded:Set<u64>,mut result:EpubReadingStyle) {
     let node = nodes[at]
     if excluded.contains(at) || node.name == "head" || epub_hidden_node(node) { return }
     if node.name.is_empty() {
+        if preserve { let _ = result.preserved.insert(at) }
         if !node.value.trim().is_empty() {
-            if result.is_empty() { result = inherited.clone() }
-            else if result != inherited { result = "判別不能" }
+            if result.direction.is_empty() { result.direction = inherited.clone() }
+            else if result.direction != inherited { result.direction = "判別不能" }
         }
         return
     }
@@ -199,30 +217,39 @@ priv fn epub_writing_walk(nodes:[EpubNode],at:u64,inherited:str,ancestors:[u64],
     for n in ancestors { path.push(n) }
     path.push(at)
     let choice = EpubWriting {}
+    let spacing = EpubWriting {}
     for rule in sheet.rules {
         let specificity = epub_css_specificity(rule.selector,nodes,path)
-        if specificity == -2 {
-            result = "判別不能"
+        if specificity == -2 && !rule.writing.mode.is_empty() {
+            result.direction = "判別不能"
         } else if specificity >= 0 {
             let candidate = rule.writing.clone()
             candidate.specificity = specificity.to_u64()
             epub_writing_choice(mut choice,candidate)
+            let spaces = rule.spacing.clone()
+            spaces.specificity = specificity.to_u64()
+            epub_writing_choice(mut spacing,spaces)
         }
     }
-    let inline = epub_css_writing(epub_css_clean(epub_attr(node,"style")))
+    let declarations = epub_css_clean(epub_attr(node,"style"))
+    let inline = epub_css_property(declarations,false)
     inline.specificity = 1000000000
     epub_writing_choice(mut choice,inline)
+    let spaces = epub_css_property(declarations,true)
+    spaces.specificity = 1000000000
+    epub_writing_choice(mut spacing,spaces)
+    let literal = if spacing.mode.is_empty() || spacing.mode == "inherit" { preserve } else { spacing.mode == "preserve" }
     let mode = if choice.mode.is_empty() || choice.mode == "inherit" { inherited.clone() } else { choice.mode }
     if (node.name == "img" || node.name == "image") && (!epub_image_source(node).is_empty() || !epub_attr(node,"alt").is_empty()) {
-        if result.is_empty() { result = mode.clone() }
-        else if result != mode { result = "判別不能" }
+        if result.direction.is_empty() { result.direction = mode.clone() }
+        else if result.direction != mode { result.direction = "判別不能" }
     }
     for child in node.children {
-        epub_writing_walk(nodes,child,mode,path,sheet,excluded,mut result)
+        epub_writing_walk(nodes,child,mode,literal,path,sheet,excluded,mut result)
     }
 }
 
-priv fn epub_document_writing(files:[ImportedFile],nodes:[EpubNode],base:str,excluded:Set<u64>) -> str fails {Error} {
+priv fn epub_document_style(files:[ImportedFile],nodes:[EpubNode],base:str,excluded:Set<u64>) -> EpubReadingStyle fails {Error} {
     let html = epub_root(nodes,"html")?
     let sheet = EpubWritingSheet {}
     for i in 0..nodes.len() {
@@ -252,8 +279,8 @@ priv fn epub_document_writing(files:[ImportedFile],nodes:[EpubNode],base:str,exc
             sheet.uncertain = true
         }
     }
-    if sheet.uncertain { return "判別不能" }
-    let result = ""
-    epub_writing_walk(nodes,html,"横書き",[],sheet,excluded,mut result)
+    let result = EpubReadingStyle {}
+    epub_writing_walk(nodes,html,"横書き",false,[],sheet,excluded,mut result)
+    if sheet.uncertain { result.direction = "判別不能" }
     result
 }
