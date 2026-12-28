@@ -14,11 +14,10 @@ pub enum Request {
     Checkpoint { project:studio.Project, job:studio.Job, runs:Vec<studio.Generation> },
     Open(str),
     RescueCopy(studio.Project),
-    Save { project: studio.Project, existing: bool, backup: bool },
-    Draft(studio.Project),
+    Save { project: studio.Project, existing: bool, backup: bool, archive:bool, decisions:Vec<studio.Generation> },
+    Draft {project:studio.Project,decisions:Vec<studio.Generation>},
     Discard(str),
     Protect { project:studio.Project, action:app.Action },
-    Archive { project: studio.Project, backup: bool },
     ListSnapshots(str),
     Restore(str),
     InspectBackup(str),
@@ -43,14 +42,13 @@ pub enum Reply {
     Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project>, warning:str },
     Opened { project: studio.Project, directory: str, history: Vec<studio.Generation>, recovery: Option<studio.Project>, works: Vec<studio.Project> },
     Rescue { project:studio.Project, message:str },
-    Saved { id: str, directory: str, works: Vec<studio.Project> },
+    Saved { id: str, directory: str, works: Vec<studio.Project>, archive:str, decisions:Vec<str> },
     Removed { id:str, works:Vec<studio.Project>, warning:str },
     Preferences {prefs:studio.Settings,warning:str},
     Recorded,
     Drafted,
-    Discarded,
+    Discarded(Vec<studio.Generation>),
     Protected(app.Action),
-    Archived(str),
     Snapshots(Vec<str>),
     BackupSettings(studio.Settings),
     Published { job:studio.Job,path:str },
@@ -180,22 +178,21 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             }
         },
         .RescueCopy(project) => open_work(s,store.rescue_copy(s,project)?)?,
-        .Save { project, existing, backup } => {
-            if existing { store.draft(s,project)? }
+        .Save { project, existing, backup, archive, decisions } => {
+            if existing { store.draft(s,project,decisions)? }
             store.save(s,project)?
-            if backup { let _ = store.backup(s,project.id)? }
-            .Saved { id:project.id.clone(), directory:store.project_dir(s,project.id)?, works:store.list(s)? }
+            let path = if backup { store.backup(s,project.id)? }
+                else if archive { store.snapshot(s,project.id)? } else { "" }
+            let ids = Vec.new<str>()
+            for g in decisions { ids.push(g.id.clone()) }
+            .Saved { id:project.id.clone(), directory:store.project_dir(s,project.id)?, works:store.list(s)?,
+                archive:if archive { move path } else { "" }, decisions:move ids }
         },
-        .Draft(p) => { store.draft(s,p)?; .Drafted },
-        .Discard(id) => { store.discard_draft(s,id)?; .Discarded },
+        .Draft {project,decisions} => { store.draft(s,project,decisions)?; .Drafted },
+        .Discard(id) => { store.discard_draft(s,id)?; .Discarded(store.history(s,id)?) },
         .Protect { project, action } => {
             let _ = store.snapshot_current(s,project)?
             .Protected(action.clone())
-        },
-        .Archive { project, backup } => {
-            store.draft(s,project)?
-            store.save(s,project)?
-            .Archived(if backup { store.backup(s,project.id)? } else { store.snapshot(s,project.id)? })
         },
         .ListSnapshots(id) => .Snapshots(store.snapshots(s,id)?),
         .Restore(path) => open_work(s,store.restore(s,path)?)?,
@@ -270,7 +267,7 @@ pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random,
                         .BeginJob(j) | .Publish(j) | .BatchExport(j) | .AnalyzeEmpty {job:j,..} => Reply.JobError { id:j.id.clone(),message,runs:[] },
                         .Checkpoint { job,runs,.. } => checkpoint_failed(s,job,runs,message),
                         .AnalyzeResult {job,run,..} => checkpoint_failed(s,job,[run.record.clone()],message),
-                        _ => Reply.Failed { message, saving:command is .Save { .. } | .Archive { .. } | .Draft(_) }
+                        _ => Reply.Failed { message, saving:command is .Save { .. } | .Draft { .. } }
                     }
                 }
                 let _ = b.replies.send(move reply)

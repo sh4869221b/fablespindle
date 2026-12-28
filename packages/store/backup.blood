@@ -196,6 +196,10 @@ priv fn import_copy(s: ProjectStore, p: studio.Project, runs: [studio.Generation
     let review_ids = Map.new<str,str>()
     for run in runs {
         let g = run.clone()
+        if g.in_draft {
+            g.status = "元作品の下書きで${g.status}"
+            g.in_draft = false
+        }
         g.id = new_id()?
         g.project_id = project.id.clone()
         let _ = generation_ids.insert(run.id.clone(),g.id.clone())

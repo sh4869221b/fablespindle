@@ -20,14 +20,23 @@ priv fn review_close(mut b:Book,disk:app.disk.Bus,status:str) {
     let alternatives = std.mem.replace(mut b.work.generation.alternatives,[])
     if b.work.generation.review is .Some(run) {
         let updated = run.record.clone()
+        let adopted = status != "却下"
         for other in alternatives {
             if other.record.id == updated.id { continue }
             let record = other.record.clone()
-            record.status = if status == "却下" { "却下" } else { "不採用" }
-            record_run(mut b.work,disk,record)
+            record.status = if adopted { "不採用" } else { "却下" }
+            record.in_draft = adopted
+            if adopted { show_history(mut b.work,record) }
+            else { record_run(mut b.work,disk,record) }
         }
         updated.status = status.clone()
-        record_run(mut b.work,disk,updated)
+        updated.in_draft = adopted
+        if adopted {
+            show_history(mut b.work,updated)
+            // Do not wait for the editor debounce. The draft includes the
+            // applied result and is committed together with all alternatives.
+            write_draft(mut b.work,disk)
+        } else { record_run(mut b.work,disk,updated) }
     }
     b.work.generation.review = .None
     b.work.generation.map_review = .None

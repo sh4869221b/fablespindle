@@ -168,3 +168,36 @@ test "migration from the first storage schema preserves saved works" {
         }
     } } catch { Error { message } => std.test.fail_msg(message), _ => ? }
 }
+
+test "a failed draft decision rolls back and discard never commits a proposed edit" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-draft-decision")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let p = studio.Project {id:new_id()?,title:"保存稿",chapters:[studio.Chapter {id:"c",title:"朝",body:"晴れ"}]}
+        save(s,p)?
+        p.chapters[0].body = "雨"
+        let g = studio.Generation {id:new_id()?,project_id:p.id.clone(),operation:"推敲",status:"採用",applied:"雨",in_draft:true}
+        let invalid = g.clone()
+        invalid.project_id = new_id()?
+        assert (try draft(s,p,[g.clone(),invalid])).is_err()
+        assert recovery(s,p.id)?.is_none() && history(s,p.id)?.is_empty()
+        draft(s,p,[g.clone()])?
+        discard_draft(s,p.id)?
+        assert recovery(s,p.id)?.is_none() && load(s,p.id)?.chapters[0].body == "晴れ"
+        let h = history(s,p.id)?
+        assert !h[0].in_draft && h[0].status == "下書きを破棄" && h[0].applied.is_empty()
+        let next = g.clone()
+        next.id = new_id()?
+        draft(s,p,[next.clone()])?
+        save(s,p)?
+        // An edit queued before receiving the save completion can carry a
+        // stale copy of the same adoption.
+        p.title = "改題"
+        draft(s,p,[next.clone()])?
+        discard_draft(s,p.id)?
+        for record in history(s,p.id)? {
+            if record.id == next.id { assert !record.in_draft && record.status == "採用" && record.applied == "雨" }
+        }
+    }
+}

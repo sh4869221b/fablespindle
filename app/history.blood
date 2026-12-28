@@ -32,6 +32,16 @@ pub struct GenerationManager {
     pub alternatives: Vec<Run> = []
 }
 
+priv fn draft_decisions(s:AppState) -> Vec<studio.Generation> {
+    let records = Vec.new<studio.Generation>()
+    for g in s.history { if g.in_draft && g.project_id == s.project.id { records.push(g.clone()) } }
+    records
+}
+
+priv fn history_status(g:studio.Generation) -> str {
+    if g.in_draft { "${g.status}（未保存の下書き）" } else { g.status.clone() }
+}
+
 priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     if s.history.is_empty() {
         paragraph(mut f,.Center,mut y,"この作品ではまだ生成を行っていません。")
@@ -41,14 +51,14 @@ priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     while i > 0 {
         i -= 1
         let run = s.history[i]
-        let item = card_item(.Item,"${run.operation}    ·    ${run.status}",
+        let item = card_item(.Item,"${run.operation}    ·    ${history_status(run)}",
             "${library_full_date(run.created)}    ${run.model}    ${run.tokens} tokens","history",i)
         item.selected = i == s.generation.history_index
         row(mut f,.Center,mut y,58.0,move item)
     }
     let current = s.history[std.num.min(s.generation.history_index,s.history.len()-1)]
     heading(mut f,.Right,mut side,current.operation)
-    paragraph(mut f,.Right,mut side,"${current.status}    ·    ${current.tokens} tokens")
+    paragraph(mut f,.Right,mut side,"${history_status(current)}    ·    ${current.tokens} tokens")
     paragraph(mut f,.Right,mut side,"${current.model}   ${current.quantization}")
     paragraph(mut f,.Right,mut side,"${current.duration_us/1000} ms   ·   ${current.tokens_sec.to_u64()} tok/s   ·   seed ${current.seed}")
     caption(mut f,.Right,mut side,"出力")
