@@ -16,7 +16,7 @@ priv fn reopen_review(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,di
 }
 
 priv fn passage_body() -> str {
-    "一行は朝の漁港を出た。${"波が寄せた。".repeat(240)}旅人は秘密の赤い鍵を受け取った。${"霧が晴れた。".repeat(240)}夜、一行は山頂に到着した。"
+    "一行は朝の漁港を出た。花は負傷。秘密の暗号が判明。${"波が寄せた。".repeat(240)}旅人は秘密の赤い鍵を受け取った。${"霧が晴れた。".repeat(240)}海は発熱。隠し扉が判明。夜、一行は山頂に到着した。"
 }
 
 // Choose facts only from the actual passage sent to the model.
@@ -35,6 +35,14 @@ priv fn passage_reply(run:Run,body:str) -> str {
     assert run.kind == .Some(.State)
     let place = if opening { "朝の漁港" } else if ending { "雪の山頂" } else { "なし" }
     let reply = response(.State).replace("岬の灯台",place)
+    if text.contains("花は負傷。") {
+        reply = reply.replace("\"人物状態\":\"なし\"","\"人物状態\":\"花は負傷\"")
+        reply = reply.replace("\"判明した秘密\":\"なし\"","\"判明した秘密\":\"秘密の暗号\"")
+    }
+    if text.contains("海は発熱。") {
+        reply = reply.replace("\"人物状態\":\"なし\"","\"人物状態\":\"海は発熱\"")
+        reply = reply.replace("\"判明した秘密\":\"なし\"","\"判明した秘密\":\"隠し扉\"")
+    }
     if middle { return reply.replace("\"重要アイテム\":\"なし\"","\"重要アイテム\":\"赤い鍵束\"") }
     reply
 }
@@ -116,6 +124,8 @@ test "chapter generation reviews full Japanese passages once and uses only accep
                     assert b.work.project.chapters[0].summary.is_empty()
                 } else {
                     assert studio.get(fields,"現在地") == "雪の山頂" && studio.get(fields,"重要アイテム") == "赤い鍵束"
+                    assert studio.get(fields,"人物状態") == "花は負傷\n海は発熱"
+                    assert studio.get(fields,"判明した秘密") == "秘密の暗号\n隠し扉"
                     assert b.work.project.chapters[0].state.is_empty()
                 }
                 let before = studio.context.build(b.work.project,1,"続きを執筆","続き",8192,768)?
@@ -132,6 +142,7 @@ test "chapter generation reviews full Japanese passages once and uses only accep
             let saved = store.load(db,p.id)?
             let next = studio.context.build(saved,1,"続きを執筆","続き",8192,768)?
             assert next.contains("赤い鍵を託された。") && next.contains("雪の山頂") && next.contains("赤い鍵束")
+            for value in ["花は負傷","海は発熱","秘密の暗号","隠し扉"] { assert next.contains(value) }
             assert !next.contains("朝の漁港")
             let records = store.history(db,p.id)?
             assert records.len() == calls+1 && records[calls].status == "採用" && records[calls].applied.contains("赤い鍵束")

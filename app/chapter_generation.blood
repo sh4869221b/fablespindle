@@ -19,14 +19,16 @@ priv fn state_change(j:studio.Job,run:Run) -> studio.ai.StateChange {
 }
 
 // Only validated ranges enter the checkpoint. Summary events accumulate in
-// reading order. A state field changes at its last explicit mention.
+// reading order. State changes replace only the matching subject.
 priv fn collect_section(mut j:studio.Job,run:Run,mut candidate:studio.ai.Candidate) -> bool {
     if j.partial is .Some(prior) {
         let merged = prior.clone()
         for field in candidate.fields {
             if field.value == "なし" { continue }
             let previous = studio.get(merged.fields,field.key)
-            if run.kind == .Some(.State) || previous == "なし" {
+            if run.kind == .Some(.State) {
+                studio.set(mut merged.fields,field.key,studio.analysis.merge_state(field.key,previous,field.value))
+            } else if previous == "なし" {
                 studio.set(mut merged.fields,field.key,field.value)
             } else {
                 studio.set(mut merged.fields,field.key,"$previous\n${field.value}")

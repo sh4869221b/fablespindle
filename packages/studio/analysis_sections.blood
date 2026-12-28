@@ -32,6 +32,7 @@ pub fn consolidate_chapter(mut p:studio.Project,run:str,chapter:str) {
         let values = Vec.new<str>()
         let locations = Set.new<str>()
         let conflict = false
+        let state = ""
         let previous = parts[0]
         for i in parts {
             let f = p.facts[i]
@@ -42,7 +43,9 @@ pub fn consolidate_chapter(mut p:studio.Project,run:str,chapter:str) {
                 conflict = true
                 break
             }
-            if f.category != "State" {
+            if f.category == "State" {
+                state = merge_state(f.key,state,f.value)
+            } else {
                 // Different passes can observe one event. A repetition at a
                 // different location is still a separate part of the story.
                 if f.end <= f.start || locations.insert("${f.start}:${f.end}:${f.value}") {
@@ -54,12 +57,17 @@ pub fn consolidate_chapter(mut p:studio.Project,run:str,chapter:str) {
             previous = i
         }
         if conflict { continue }
-        let retain_last = proposal.category == "State"
+        let retain_last = proposal.category == "State" && (state.is_empty() || state == proposal.value)
         let last_index = parts[parts.len()-1]
         if retain_last {
             let _ = parts.pop() ?? continue
         } else {
-            proposal.value = std.text.join(values,"\n")
+            // A combined result must point to every contributing quote. It
+            // cannot inherit the last observation's citation or confidence.
+            if proposal.category == "State" {
+                proposal.value = move state
+                for i in parts { proposal.confidence = std.num.min(proposal.confidence,p.facts[i].confidence) }
+            } else { proposal.value = std.text.join(values,"\n") }
             proposal.start = 0
             proposal.end = 0
             proposal.evidence = ""

@@ -1,0 +1,68 @@
+namespace app
+
+test "chapter state retains distinct subjects and secrets from resumed sections with every original quote" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-state-merge")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        let b = selection_book("港で花は負傷した。暗号が判明した。${"波が寄せた。".repeat(410)}島で海は発熱した。隠し扉が判明した。")
+        b.work.project.id = store.new_id()?
+        let j = analysis_job(b,"Story State Only",0)?
+        let (opening,_) = analysis_request(b.work,b.work.project,j)?
+        opening.record.output = r#"[{"category":"State","name":"章","key":"人物状態","value":"花は負傷","classification":"Explicit","confidence":90,"evidence":"花は負傷した。"},{"category":"State","name":"章","key":"現在地","value":"港","classification":"Explicit","confidence":90,"evidence":"港で花"},{"category":"State","name":"章","key":"判明した秘密","value":"暗号","classification":"Explicit","confidence":90,"evidence":"暗号が判明した。"}]"#
+        let _ = analysis_result(mut b.work.project,mut j,opening,b.work.settings)?
+        j.status = "Paused"
+        store.checkpoint(db,b.work.project,j,[opening.record.clone()])?
+        let again = store.open(tmp.path())?
+        let p = store.load(again,j.project_id)?
+        j = store.jobs(again)?[0].clone()
+        assert studio.job_change(mut j,"resume") && j.offset == opening.end
+        let (closing,_) = analysis_request(b.work,p,j)?
+        closing.record.output = r#"[{"category":"State","name":"章","key":"人物状態","value":"海は発熱","classification":"Explicit","confidence":98,"evidence":"海は発熱した。"},{"category":"State","name":"章","key":"現在地","value":"島","classification":"Explicit","confidence":98,"evidence":"島で海"},{"category":"State","name":"章","key":"判明した秘密","value":"隠し扉","classification":"Explicit","confidence":98,"evidence":"隠し扉が判明した。"}]"#
+        let result = analysis_result(mut p,mut j,closing,b.work.settings)?
+        assert j.status == "Completed" && result.items.len() == 3 && p.chapters[0].state.is_empty()
+        for d in result.items {
+            let f = p.facts[d.fact_index]
+            assert f.decision == "未確認" && studio.analysis.citations_match(p,p.chapters[0].body,f)
+            if f.key == "現在地" { assert f.value == "島" && f.evidence == "島で海" && f.parts.len() == 1 }
+            else {
+                assert f.parts.len() == 2 && f.classification == "Inferred" && f.confidence == 90
+                assert f.value == (if f.key == "判明した秘密" { "暗号\n隠し扉" } else { "花は負傷\n海は発熱" })
+                for part in f.parts { assert p.facts[part].decision == "区間根拠" && p.facts[part].superseded }
+            }
+            apply_analysis_fact(mut p,d.fact_index,75,"",false)?
+        }
+        store.save(again,p)?
+        let saved = store.load(again,p.id)?
+        let state = studio.closing_state(saved)
+        assert studio.get(state,"人物状態") == "花は負傷\n海は発熱"
+        assert studio.get(state,"判明した秘密") == "暗号\n隠し扉" && studio.get(state,"現在地") == "島"
+        for d in result.items { assert saved.facts[d.fact_index].decision == "採用" }
+    }
+}
+
+test "state restoration updates a named person or item without erasing others or including future or inferred changes" {
+    let p = studio.Project {id:"p",title:"航海",chapters:[
+        studio.Chapter {id:"c1",title:"朝",body:"港を出た。",state:[
+            studio.Field {key:"人物状態",value:"花は負傷"},studio.Field {key:"重要アイテム",value:"鍵：花が所持"},
+            studio.Field {key:"判明した秘密",value:"港の合言葉"}]},
+        studio.Chapter {id:"c2",title:"昼",body:"浜へ着く。",state:[
+            studio.Field {key:"人物状態",value:"海は発熱"},studio.Field {key:"重要アイテム",value:"手紙：船に保管"},
+            studio.Field {key:"判明した秘密",value:"古い航路"}]},
+        studio.Chapter {id:"c3",title:"夕",body:"医者に会う。",state:[
+            studio.Field {key:"人物状態",value:"花：回復"},studio.Field {key:"重要アイテム",value:"鍵は海に譲渡"}]}
+    ],facts:[fact_for_test("State","章","人物状態","葵は負傷","Inferred")]}
+    let middle = studio.analysis.state_at(p,"c2","")
+    assert studio.get(middle,"人物状態") == "花は負傷\n海は発熱"
+    assert studio.get(middle,"重要アイテム") == "鍵：花が所持\n手紙：船に保管"
+    let context = studio.context.build(p,2,"続きを執筆","続き",8192,768)?
+    for current in ["花は負傷","海は発熱","鍵：花が所持","手紙：船に保管"] { assert context.contains(current) }
+    for absent in ["回復","譲渡","葵は負傷"] { assert !context.contains(absent) }
+    let ending = studio.closing_state(p)
+    assert studio.get(ending,"人物状態") == "花：回復\n海は発熱"
+    assert studio.get(ending,"重要アイテム") == "鍵は海に譲渡\n手紙：船に保管"
+    assert studio.get(ending,"判明した秘密") == "港の合言葉\n古い航路"
+    assert studio.analysis.merge_state("人物状態","花は負傷。海は発熱。","花は回復。") == "花は回復。\n海は発熱。"
+    assert studio.analysis.merge_state("現在地","港","島") == "島"
+    assert studio.analysis.merge_state("判明した秘密","王は不在","王は病気") == "王は不在\n王は病気"
+}

@@ -1,0 +1,36 @@
+namespace studio.analysis
+
+// State fields are stored as strings in existing projects. New prompts use
+// explicit subject labels. Also recognize the common Japanese forms in
+// previously reviewed values. Never infer a subject from an unlabeled fact.
+priv fn state_subject(text:str) -> str {
+    for separator in ["：",":","＝","=","は","が"] {
+        if text.find(separator) is .Some(at) && at > 0 && at+separator.len() < text.len() {
+            return text[..at].trim().clone()
+        }
+    }
+    ""
+}
+
+pub fn merge_state(key:str,previous:str,value:str) -> str {
+    if value.trim().is_empty() || value == "なし" { return previous.clone() }
+    if previous.is_empty() || previous == "なし" || previous == value { return value.clone() }
+    let secrets = key == "判明した秘密"
+    if !secrets && key != "人物状態" && key != "人物関係" && key != "重要アイテム" { return value.clone() }
+    let values = Vec.new<str>()
+    let positions = Map.new<str,u64>()
+    for source in [previous,value] {
+        for line in source.replace("。","。\n").split("\n") {
+            let item = line.trim()
+            if item.is_empty() || item == "なし" { continue }
+            let subject = if secrets { "" } else { state_subject(item) }
+            let identity = if subject.is_empty() { "fact/$item" } else { "subject/$subject" }
+            if positions.lookup(identity) is .Some(i) { values[i] = item.clone() }
+            else {
+                positions.insert(move identity,values.len())
+                values.push(item.clone())
+            }
+        }
+    }
+    std.text.join(values,"\n")
+}
