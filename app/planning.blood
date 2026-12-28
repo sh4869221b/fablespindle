@@ -502,7 +502,12 @@ priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sy
                 }
                 return true
             },
-            "planning-unlink" => { if !valid { return true }; remove_link(mut b.work.project.entities,selected,cmd.index,now) },
+            "planning-unlink" => {
+                if !valid || cmd.index >= b.work.project.entities[selected].links.len() { return true }
+                let link = b.work.project.entities[selected].links[cmd.index].clone()
+                studio.chronology.unlink_relationship(mut b.work.project,selected,link)
+                remove_link(mut b.work.project.entities,selected,cmd.index,now)
+            },
             _ => return false
         }
     }
