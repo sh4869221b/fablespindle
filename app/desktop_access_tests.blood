@@ -27,6 +27,8 @@ test "AT-SPI lists the library selection and preserves manuscript identity as fo
     let paper = for i in 0..writing.len() { if writing[i].role == app.a11y.ROLE_TEXT { break i } } else { writing.len() }
     assert paper < writing.len() && writing[paper].state & app.a11y.FOCUSED != 0
     assert writing[paper].caret == 2 && writing[paper].name == "出発"
+    app.editor.place(mut b.doc,0,true)
+    assert app.a11y.selection(access_nodes(b,true)[paper]) == .Some((0i32,2i32))
     app.ui.cycle(mut b.work.frame,false)
     let moved = access_nodes(b,true)
     assert moved[paper].path == writing[paper].path && moved[paper].state & app.a11y.FOCUSED == 0
@@ -73,4 +75,26 @@ test "AT-SPI exposes only the dialog target, review text and decisions before ad
             dismiss(mut b)
         }
     }
+}
+
+test "AT-SPI reports committed Unicode selections during composition, replacement, undo and redo" {
+    let b = Book {doc:app.editor.new("が🌸の花"),field:app.editor.new("")}
+    let initial = access_nodes(b,true)
+    assert app.a11y.selection(initial[1]).is_none()
+    app.editor.place(mut b.doc,"が🌸の".len(),false)
+    app.editor.place(mut b.doc,"が".len(),true)
+    let selected = access_nodes(b,true)
+    assert selected[1].caret == 2 && app.a11y.selection(selected[1]) == .Some((2i32,4i32))
+    assert app.editor.reconvert(mut b.doc,0,3)
+    app.editor.compose(mut b.doc,"桜の花",0,.Some(3))
+    let composing = access_nodes(b,true)
+    assert composing[1].caret == 2 && app.a11y.selection(composing[1]) == .Some((2i32,4i32))
+    app.editor.cancel(mut b.doc)
+    app.editor.insert(mut b.doc,"海の")
+    let replaced = access_nodes(b,true)
+    assert b.doc.body == "が海の花" && replaced[1].caret == 4 && app.a11y.selection(replaced[1]).is_none()
+    app.editor.undo(mut b.doc)
+    assert b.doc.body == "が🌸の花" && app.a11y.selection(access_nodes(b,true)[1]) == .Some((2i32,4i32))
+    app.editor.redo(mut b.doc)
+    assert b.doc.body == "が海の花" && app.a11y.selection(access_nodes(b,true)[1]).is_none()
 }

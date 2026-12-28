@@ -47,6 +47,12 @@ test "multiline profile prompts keep the lines around a Japanese IME edit select
             assert desktop_pointer(c,w,mut ctl,mut b,mut l,click)?
             assert desktop_key(mut b,mut l,65363,0,false,true)
             assert app.editor.selected(b.field) == "海"
+            let ranges = for node in access_nodes(b,true) {
+                if node.role == app.a11y.ROLE_ENTRY && node.state & app.a11y.EDITABLE != 0 {
+                    break app.a11y.selection(node)
+                }
+            } else { .None }
+            assert ranges == .Some((6i32,7i32))
             assert send_clause(c,mut ctl.ime,mut b.field,"みなと",3,9)?
             let composing = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
             assert composing.y == second.y && composing.x > second.x && b.field.body == original

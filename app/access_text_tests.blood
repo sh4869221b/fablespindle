@@ -1,0 +1,21 @@
+namespace app.a11y
+
+test "AT-SPI text deltas distinguish Japanese replacement, repetition and Unicode scalars" {
+    let cases = [
+        ("春の森","春の海",3i32,2i32,"森","海"),
+        ("空","空港",1,1,"","港"),
+        ("空港","空",1,1,"港",""),
+        ("海海","海海海",1,1,"","海"),
+        ("海海海","海海",0,0,"海",""),
+        ("が🌸の花","が🌸と雨",3,3,"の花","と雨"),
+        ("あいあ","あうあ",2,1,"い","う"),
+        ("広場へ","市場へ",1,0,"広","市"),
+        ("\n","海\n",0,0,"","海"),
+        ("","声",0,0,"","声"),
+        ("声","",0,0,"声","")
+    ]
+    for (before,after,caret,expected,removed,added) in cases {
+        let (at,old,text) = text_delta(before,after,caret)
+        assert at == expected && old == removed && text == added
+    }
+}
