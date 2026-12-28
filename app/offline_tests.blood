@@ -39,7 +39,7 @@ priv fn idle_disk(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,expected_
 
 priv fn response(kind:studio.ai.Kind,form:str="三幕構成") -> str {
     let fields = Vec.new<str>()
-    for key in studio.ai.generation_keys(kind,form) {
+    for key in studio.ai.generation_keys(kind,if kind == .Character { "Character" } else { form.clone() }) {
         let value = match key {
             "名前" => if kind == .Setting { "海辺の町" } else { "白井みなと" },
             "説明" => "霧の深い小さな町。",

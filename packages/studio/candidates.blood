@@ -33,6 +33,16 @@ pub fn keys(kind: Kind) -> Vec<str> {
 // Keep the common editing and extraction keys separate from the fields
 // requested by a particular generation, including older saved jobs.
 pub fn generation_keys(kind:Kind,form:str) -> Vec<str> {
+    if (kind == .Character && form == "Character") ||
+        (kind == .Setting && (form is "Location" | "Organization" | "Item" | "Event" | "Rule")) {
+        let requested:Vec<str> = ["名前"]
+        for key in studio.entity_fields(form) {
+            // Notes and provenance belong to the author.
+            if key is "ノート" | "関連情報" | "出典" | "メモ" { continue }
+            requested.push(key.clone())
+        }
+        return requested
+    }
     let fields = keys(kind)
     if kind == .Plot && !form.is_empty() {
         for stage in studio.plot_stages(form) { fields.push(studio.plot_stage_key(form,stage)) }
@@ -153,6 +163,27 @@ fn known(project: studio.Project, id: str) -> bool {
     false
 }
 
+pub fn setting_value(p:studio.Project,form:str,key:str,value:str) -> str fails {Invalid} {
+    if value == "なし" { return value.clone() }
+    if form == "Event" {
+        let message = studio.chronology.event_field_error(key,value)
+        if !message.is_empty() { fail Invalid {kind:.Schema,message} }
+    }
+    if studio.chapter_ref_field(key) {
+        let ids = studio.chapter_refs(p,value)
+        if ids.is_empty() || (key == "初登場章" && ids.len() != 1) {
+            fail Invalid {kind:.Reference,message:"「$key」の対象章を確認してください"}
+        }
+        for id in ids {
+            if studio.chronology.chapter_index(p,id) >= p.chapters.len() {
+                fail Invalid {kind:.Reference,message:"「$key」の章「$id」を特定できません"}
+            }
+        }
+        return std.text.join(ids,"、")
+    }
+    value.clone()
+}
+
 fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, change:StateChange=.Required,
     target:str="",form:str="") -> Candidate fails { Invalid } {
     if !node.is_object() { fail Invalid { kind: .Schema, message: "候補はJSONオブジェクトである必要があります" } }
@@ -186,7 +217,8 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, 
             total += count
             meaningful += 1
         }
-        fields.push(studio.Field { key: key.clone(), value: value.clone() })
+        let checked = if kind is .Character | .Setting { setting_value(project,form,key,value)? } else { value.clone() }
+        fields.push(studio.Field { key: key.clone(), value: checked })
     }
     let .Some(references) = node.get("参照") else { fail Invalid { kind: .Required, message: "参照がありません" } }
     if node.len() != fields.len() + 1 || !references.is_array() || references.len() > 8 {

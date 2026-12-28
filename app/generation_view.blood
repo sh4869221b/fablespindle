@@ -141,7 +141,10 @@ priv fn candidate_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
             return
         }
         for field in selected.fields {
-            paragraph(mut f,.Overlay,mut y,"${field.key}   ${field.value}")
+            let value = if chapter_ref_field(field.key) && field.value != "なし" {
+                "${chapter_ref_label(s.project,field.value)}  ·  ${field.value}"
+            } else { field.value.clone() }
+            paragraph(mut f,.Overlay,mut y,"${field.key}   $value")
         }
         if !selected.refs.is_empty() {
             caption(mut f,.Overlay,mut y,"参照先")
