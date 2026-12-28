@@ -42,7 +42,7 @@ test "derivative plot references distinguish the parent snapshot from copied or 
         let proposal = studio.ai.Candidate {refs:["shared"],fields:[studio.Field {key:"結末",value:"船長と別れる。"}]}
         let refs = plan_references(parent,proposal,"")?
         for kind in studio.derivative_types() {
-            let saved = store.derive_project(db,parent.id,kind,proposal.fields,.None,refs.clone())?
+            let saved = store.derive_project(db,parent.id,kind,proposal.fields,.None,refs)?
             let p = store.load(db,saved.id)?
             assert p.plot_refs.len() == 1 && p.plot_refs[0].id == "shared"
             if !p.chapters.is_empty() {
@@ -64,7 +64,7 @@ test "derivative plot references distinguish the parent snapshot from copied or 
         }
         parent.chapters.clear()
         store.save(db,parent)?
-        assert (try store.derive_project(db,parent.id,"外伝",proposal.fields,.None,refs.clone())).is_err()
+        assert (try store.derive_project(db,parent.id,"外伝",proposal.fields,.None,refs)).is_err()
     }
 }
 
