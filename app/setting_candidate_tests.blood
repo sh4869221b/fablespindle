@@ -1,5 +1,30 @@
 namespace app
 
+test "story bible reference fills an unspecified debut from the earliest known appearance, including retained chapters" {
+    provide {std.sys.Host} {
+        let b = selection_book("一番目の港。")
+        b.work.project.chapters.push(studio.Chapter {id:"middle",title:"二番目の港"})
+        b.work.project.chapters.push(studio.Chapter {id:"late",title:"三番目の港"})
+        let raw = setting_response(.Character,"Character","灯台守","初登場章","なし")
+        let output = raw.replace("[]","[\"late\",\"middle\"]")
+        let fresh = studio.ai.validate(.Character,false,output,b.work.project,.Required,"","Character")?
+        assert studio.get(fresh[0].fields,"初登場章") == "c"
+        apply_planning(mut b.work,.Character,"人物を生成","",fresh[0])?
+        assert studio.get(b.work.project.entities[0].fields,"初登場章") == "c"
+        let id = b.work.project.entities[0].id.clone()
+        studio.set(mut b.work.project.entities[0].fields,"初登場章","")
+        let refine = output.replace("\"登場章\":\"港\"","\"登場章\":\"なし\"")
+        let changed = studio.ai.validate(.Character,false,refine,b.work.project,.Required,"","Character",id)?
+        assert studio.get(changed[0].fields,"初登場章") == "c"
+        apply_planning(mut b.work,.Character,"詳細化",id,changed[0])?
+        assert studio.get(b.work.project.entities[0].fields,"初登場章") == "c"
+        let other = studio.ai.validate(.Character,false,refine,b.work.project,.Required,"","Character")?
+        assert studio.get(other[0].fields,"初登場章") == "middle"
+        let unspecified = studio.ai.validate(.Character,false,raw,b.work.project,.Required,"","Character")?
+        assert studio.get(unspecified[0].fields,"初登場章") == "なし"
+    }
+}
+
 test "story bible refinement checks retained first and other appearances in both directions before renaming or linking" {
     provide {std.sys.Host} {
         let b = selection_book("港に着く。")

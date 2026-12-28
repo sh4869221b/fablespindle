@@ -546,7 +546,7 @@ priv fn apply_planning(mut s:AppState,kind:studio.ai.Kind,operation:str,entity_i
         }
     }
     if !rename_only && !background_only {
-        try { studio.ai.check_first_appearance(s.project,fields,candidate.refs,if creating { "" } else { entity_id })? }
+        try { studio.ai.plan_first_appearance(s.project,mut fields,candidate.refs,form,if creating { "" } else { entity_id })? }
             catch { studio.ai.Invalid {message,..} => fail store.Error {message} }
         for id in candidate.refs {
             if entity_index(s.project,id) >= s.project.entities.len() && outline_find(s.project,id) >= s.project.chapters.len() {

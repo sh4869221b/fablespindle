@@ -196,22 +196,30 @@ fn proposed_value(p:studio.Project,subject:str,fields:[studio.Field],key:str) ->
 
 // A reference registers an appearance. Reject a contradictory proposal
 // before showing it and recheck against the current order at adoption.
-pub fn check_first_appearance(p:studio.Project,fields:[studio.Field],refs:[str],subject:str="") fails {Invalid} {
+pub fn plan_first_appearance(p:studio.Project,mut fields:Vec<studio.Field>,refs:[str],form:str,subject:str) fails {Invalid} {
+    if form != "Character" && form != "Item" { return }
     let first = proposed_value(p,subject,fields,"初登場章")
-    if first.is_empty() || first == "なし" { return }
+    let missing = first.is_empty() || first == "なし"
     let index = studio.chronology.chapter_index(p,first)
+    let earliest = p.chapters.len()
     for id in refs {
-        if studio.chronology.chapter_index(p,id) < index {
+        earliest = std.num.min(earliest,studio.chronology.chapter_index(p,id))
+        if !missing && earliest < index {
             fail Invalid {kind:.Reference,message:"「初登場章」より前の章が「参照」にあります。候補を再生成してください"}
         }
     }
+    // Without a chapter reference nothing would fill a missing debut.
+    if missing && earliest == p.chapters.len() { return }
     let appearances = proposed_value(p,subject,fields,"登場章")
-    if appearances.is_empty() || appearances == "なし" { return }
-    for id in appearances.split("、") {
-        if studio.chronology.chapter_index(p,id) < index {
-            fail Invalid {kind:.Reference,message:"「初登場章」より前の章が「登場章」にあります。候補を再生成してください"}
+    if !appearances.is_empty() && appearances != "なし" {
+        for id in appearances.split("、") {
+            earliest = std.num.min(earliest,studio.chronology.chapter_index(p,id))
+            if !missing && earliest < index {
+                fail Invalid {kind:.Reference,message:"「初登場章」より前の章が「登場章」にあります。候補を再生成してください"}
+            }
         }
     }
+    if missing { studio.set(mut fields,"初登場章",p.chapters[earliest].id) }
 }
 
 fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, change:StateChange=.Required,
@@ -281,7 +289,7 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, 
         fields.retain({ field => field.key == target })
         return Candidate {fields:move fields,refs:move refs}
     }
-    if kind is .Character | .Setting { check_first_appearance(project,fields,refs,subject)? }
+    if kind is .Character | .Setting { plan_first_appearance(project,mut fields,refs,form,subject)? }
     let allowed = kind == .State && (change == .Optional || (change == .Review && meaningful == 0))
     if total < 4 && !allowed { fail Invalid { kind: .TooShort, message: "候補の内容が短すぎます" } }
     if meaningful >= 3 {
