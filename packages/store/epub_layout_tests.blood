@@ -31,12 +31,13 @@ test "EPUB keeps pre-wrap indentation after breaks and inside paragraphs, exclud
               </p>
               <p>  波。<br/>  雲。  晴れ。</p>
               <p style="white-space: normal">   夕方。   夜。   </p>
+              <p class="normal">港の <span style="white-space: pre-wrap">A  B</span>棟。</p>
             </body></html>
             """)?
         let path = std.path.join(temp.path(),"external.epub")
         std.sys.Fs.write(path,finish_epub(move zip)?)?
         let external = import_epub(s,path)?
-        assert external.chapters[0].body == "港。 朝。 風。\n\n  波。\n  雲。  晴れ。\n\n夕方。 夜。"
+        assert external.chapters[0].body == "港。 朝。 風。\n\n  波。\n  雲。  晴れ。\n\n夕方。 夜。\n\n港の A  B棟。"
     }
 }
 

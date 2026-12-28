@@ -67,6 +67,12 @@ priv fn epub_break(mut out:EpubText,blank:bool) {
 
 priv fn epub_chars(mut out:EpubText,text:str,verbatim:bool) {
     if verbatim {
+        // A collapsed space before an inline pre-wrap span belongs before
+        // that span. Do not carry it into the following normal text.
+        if !text.is_empty() && out.pending_space {
+            if !out.body.ends_with(" ") && !out.body.ends_with("\n") { out.body.push(" ") }
+            out.pending_space = false
+        }
         out.body.push(text)
         return
     }
