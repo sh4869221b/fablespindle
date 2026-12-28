@@ -318,15 +318,14 @@ priv fn registered_nodes(entities:[studio.Entity]) -> Map<str,u64> {
     registered
 }
 
-priv fn map_link_registered(source:studio.Entity,target:studio.Entity,role:str,evidence:Option<str>) -> bool {
+priv fn map_link_registered(source:studio.Entity,target:studio.Entity,role:str,evidence:str,reverse:bool=false) -> bool {
     let field = relation_field(source.kind,role,target.kind)
     if !field.is_empty() && !target.name.is_empty() && !relation_names(studio.get(source.fields,field)).contains(target.name) { return false }
     for link in source.links {
         if link.target != target.id || link.kind != role { continue }
         // Registering an analysis-only link also makes it an explicit setting.
         if source.kind == "Character" && target.kind == "Character" && !link.configured { return false }
-        if evidence is .Some(text) && link.evidence != text { return false }
-        return true
+        return if reverse { link.reverse_evidence == evidence } else { link.evidence == evidence }
     }
     false
 }
@@ -346,17 +345,17 @@ priv fn map_registration_needed(s:AppState) -> bool {
         let .Some(z) = registered.lookup(edge.to_id) else { continue }
         let source = s.project.entities[a]
         let target = s.project.entities[z]
-        if !map_link_registered(source,target,edge.relation,.Some(edge.evidence.clone())) { return true }
+        if !map_link_registered(source,target,edge.relation,edge.evidence) { return true }
         let back = reverse_relation(edge.relation,source.kind,target.kind)
-        if !back.is_empty() && !map_link_registered(target,source,back,.None) { return true }
+        if !back.is_empty() && !map_link_registered(target,source,back,edge.evidence,true) { return true }
     }
     false
 }
 
 priv fn map_bible(mut s:AppState) needs { std.sys.Clock,std.sys.Random } fails { store.Error } {
     let ids = s.map.selected.clone()
-    let entities = s.project.entities.clone()
-    let registered = registered_nodes(entities)
+    let staged = studio.Project {id:s.project.id.clone(),title:s.project.title.clone(),entities:s.project.entities.clone()}
+    let registered = registered_nodes(staged.entities)
     let now = std.sys.Clock.wall().ns
     for id in ids {
         let i = studio.map_index(s.project.map,id)
@@ -365,6 +364,7 @@ priv fn map_bible(mut s:AppState) needs { std.sys.Clock,std.sys.Random } fails {
         if registered.contains(n.id) { continue }
         let e = studio.Entity {
             id:store.new_id()?,name:n.title.clone(),created:now,updated:now,
+            map_source_title:.Some(n.title.clone()),
             kind:if entity_kinds().contains(n.kind) { n.kind.clone() } else { "Custom" },
             fields: [
                 studio.Field { key:"説明",value:n.description.clone() },
@@ -374,10 +374,12 @@ priv fn map_bible(mut s:AppState) needs { std.sys.Clock,std.sys.Random } fails {
                 studio.Field { key:"根拠",value:n.evidence.clone() }
             ]
         }
-        registered.insert(n.id.clone(),entities.len())
-        entities.push(move e)
+        if e.kind == "Event" { studio.chronology.preserve_event_links(mut staged,e.name) }
+        registered.insert(n.id.clone(),staged.entities.len())
+        staged.entities.push(move e)
     }
     // Links also survive a later registration of the opposite endpoint.
+    let entities = std.mem.replace(mut staged.entities,[])
     for edge in s.project.map.edges {
         if !ids.contains(edge.from_id) && !ids.contains(edge.to_id) { continue }
         let a = registered.lookup(edge.from_id) ?? std.u64.MAX
@@ -385,8 +387,15 @@ priv fn map_bible(mut s:AppState) needs { std.sys.Clock,std.sys.Random } fails {
         if a < entities.len() && z < entities.len() {
             add_link(mut entities,a,z,edge.relation,now)
             let target = entities[z].id.clone()
+            let source = entities[a].id.clone()
+            let back = reverse_relation(edge.relation,entities[a].kind,entities[z].kind)
             for link in mut entities[a].links {
                 if link.target == target && link.kind == edge.relation { link.evidence = edge.evidence.clone(); break }
+            }
+            if !back.is_empty() {
+                for link in mut entities[z].links {
+                    if link.target == source && link.kind == back { link.reverse_evidence = edge.evidence.clone(); break }
+                }
             }
         }
     }

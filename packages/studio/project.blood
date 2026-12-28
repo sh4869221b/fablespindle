@@ -23,6 +23,8 @@ pub struct Link {
     pub configured: bool = false
     pub evidence: str = ""
     pub generated_description:str = ""
+    // The opposite directed map edge can have its own, different quote.
+    pub reverse_evidence:str = ""
 }
 
 @derive(std.Json)
@@ -35,6 +37,9 @@ pub struct Entity {
     // A name with several possible event targets must remain unbound even
     // if a rename later happens to leave a single namesake.
     pub ambiguous_events:Vec<Field> = []
+    // Original title used by the generated credit, independent of renames.
+    // None is a legacy record, an explicit empty value denotes a manual edit.
+    pub map_source_title:Option<str> = .None
     pub created: i64 = 0
     pub updated: i64 = 0
 }

@@ -112,6 +112,8 @@ priv fn resolve_incoming(mut p:studio.Project,target:u64,now:i64) {
 
 priv fn set_entity_field(mut p:studio.Project,index:u64,key:str,value:str,now:i64) {
     let kind = p.entities[index].kind.clone()
+    if key == "出典" && !studio.get(p.entities[index].fields,"マインドマップID").is_empty() &&
+        value != studio.get(p.entities[index].fields,key) { p.entities[index].map_source_title = .Some("") }
     if kind == "Event" && studio.chronology.event_link_key(key) {
         studio.chronology.set_event_links(mut p,index,key,value)
         return

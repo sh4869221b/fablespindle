@@ -316,6 +316,9 @@ priv fn planning_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         if !link.evidence.is_empty() {
             paragraph(mut f,.Right,mut side,"相手のID: ${link.target}\n関係の根拠: ${link.evidence}")
         }
+        if !link.reverse_evidence.is_empty() {
+            paragraph(mut f,.Right,mut side,"相手からの関係（${link.target} → ${e.id}）\n逆方向の根拠: ${link.reverse_evidence}")
+        }
         row(mut f,.Right,mut side,36.0,card_item(.Button,"関係を解除","","planning-unlink",n))
     }
     entity_evidence(mut f,s,mut side,e)
@@ -454,6 +457,7 @@ priv fn planning_action(mut b:Book,cmd:Action)->bool needs {std.sys.Clock,std.sy
                 copy.created = now
                 copy.updated = now
                 copy.fields.retain({ field => field.key != "マインドマップID" })
+                copy.map_source_title = .None
                 // An existing item keeps its sole owner. Even a copied name
                 // without an ID could otherwise rebind on a later rename.
                 if copy.kind == "Character" || copy.kind == "Organization" {
