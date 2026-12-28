@@ -34,16 +34,29 @@ priv fn map_review_view(mut f:app.ui.Frame,s:AppState,mut y:f64,run:Run) {
     else if i < s.project.map.nodes.len() { caption(mut f,.Overlay,mut y,"対象  ·  ${s.project.map.nodes[i].title}") }
     if run.record.operation != "アイデアから生成" && i >= s.project.map.nodes.len() {
         paragraph(mut f,.Overlay,mut y,"生成時に選択したノードが見つかりません。マップには反映できません。")
-    } else if run.map_source is .Some(source) && !same_map_content(s.project.map.nodes[i],source) {
+    } else if run.record.operation == "要約" || run.record.operation == "再構成" {
+        if run.map_nodes.len() != 1 || run.map_source.is_none() {
+            paragraph(mut f,.Overlay,mut y,"生成元または候補を確認できないため、マップには反映できません。")
+            button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
+            return
+        }
         let current = s.project.map.nodes[i]
+        let conflict = if run.map_source is .Some(source) { !same_map_content(current,source) } else { true }
         let next = current.clone()
         update_map_node(mut next,run.record.operation,run.map_nodes[0],"AI ${run.record.operation} · 生成履歴 ${run.record.id}")
-        paragraph(mut f,.Overlay,mut y,"生成開始後にノードが編集されました。現在の編集と採用後の内容を確認してください。")
-        caption(mut f,.Overlay,mut y,"現在の編集")
+        if conflict { paragraph(mut f,.Overlay,mut y,"生成開始後にノードが編集されました。現在の編集と採用後の内容を確認してください。") }
+        caption(mut f,.Overlay,mut y,if conflict { "現在の編集" } else { "現在の内容" })
         paragraph(mut f,.Overlay,mut y,map_node_text(current))
         caption(mut f,.Overlay,mut y,"採用後の内容")
         paragraph(mut f,.Overlay,mut y,map_node_text(next))
-        if s.generation.map_review is .Some(shown) && same_map_content(current,shown) {
+        paragraph(mut f,.Overlay,mut y,if run.record.operation == "要約" {
+            "タイトル・種別・タグと既存の関係は変更しません。"
+        } else { "既存の関係は変更しません。" })
+        if !conflict {
+            button(mut f,.Overlay,mut y,"マップに採用","accept",true)
+            button(mut f,.Overlay,mut y,"却下して閉じる","reject",false)
+            return
+        } else if s.generation.map_review is .Some(shown) && same_map_content(current,shown) {
             button(mut f,.Overlay,mut y,"現在の編集を置き換えて採用","map-replace",false)
         } else { button(mut f,.Overlay,mut y,"最新の編集を確認","review",false) }
         button(mut f,.Overlay,mut y,"現在の編集を残して却下","reject",true)

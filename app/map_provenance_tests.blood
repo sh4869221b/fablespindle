@@ -1,0 +1,139 @@
+namespace app
+
+test "map credits resolve to the copied generation in the map, setting and plot snapshot without editing free text" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-copied-map")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        let id = store.new_id()?
+        let g = studio.Generation {id:store.new_id()?,project_id:id.clone(),operation:"深掘り",status:"生成完了",created:1}
+        let quote = "記録 ${g.id}"
+        let s = AppState {project:studio.Project {id:id.clone(),title:"港",map:studio.MindMap {nodes:[
+            studio.MapNode {id:"hub",title:"海岸"}
+        ]}}}
+        let run = Run {record:g.clone(),mapping:true,entity_id:"hub",map_nodes:[
+            studio.MapCandidate {title:"船 / 航海",kind:"Item",description:"登録した説明",tags:"海",relation:"関連",evidence:quote.clone()}
+        ]}
+        map_accept(mut s,run)?
+        map_bible(mut s)?
+        map_plot(mut s,"導入")
+        rename_entity(mut s.project,0,"帆船",2)
+        s.project.map.nodes[1].title = "船旅"
+        s.project.map.nodes[1].description = "登録後の説明"
+        studio.set(mut s.project.entities[0].fields,"ノート","AI 深掘り · 生成履歴 ${g.id}")
+        let manual = "マインドマップ 海岸 / AI 深掘り · 生成履歴 ${g.id}"
+        s.map.selected = ["hub"]
+        map_bible(mut s)?
+        set_entity_field(mut s.project,1,"出典",manual,3)
+        s.project.entities.push(studio.Entity {id:"old",name:"旧形式",fields:[
+            studio.Field {key:"マインドマップID",value:"old-node"},
+            studio.Field {key:"出典",value:"マインドマップ 旧形式 / AI 深掘り · 生成履歴 ${g.id}"}]})
+        let synthesis = fact_for_test("Metadata","作品","テーマ","旅","Inferred")
+        synthesis.source_generation = g.id.clone()
+        s.project.facts.push(move synthesis)
+        store.save(db,s.project)?
+        store.record(db,g)?
+        let before = std.json.encode(store.load(db,id)?)
+        let snapshot = store.backup(db,id)?
+        for work in [store.duplicate(db,id)?,store.restore(db,snapshot)?] {
+            let reopened = store.open(temp.path())?
+            let p = store.load(reopened,work.id)?
+            let copied = store.history(reopened,work.id)?[0]
+            assert copied.id != g.id && copied.project_id == p.id
+            let origin = "AI 深掘り · 生成履歴 ${copied.id}"
+            assert p.map.nodes[1].origin == origin && p.plot_map_sources[0].node.origin == origin
+            assert studio.get(p.entities[0].fields,"出典") == "マインドマップ 船 / 航海 / $origin"
+            assert studio.get(p.entities[2].fields,"出典") == "マインドマップ 旧形式 / $origin"
+            assert studio.get(p.entities[1].fields,"出典") == manual
+            assert studio.get(p.entities[0].fields,"ノート") == "AI 深掘り · 生成履歴 ${g.id}"
+            assert p.plot_map_sources[0].node.evidence == quote && studio.get(p.entities[0].fields,"根拠") == quote
+            assert p.plot_map_sources[0].node.description == "登録した説明" && p.map.nodes[1].description == "登録後の説明"
+            assert std.json.encode(p.plot) == std.json.encode(s.project.plot)
+            assert p.facts[0].source_generation == copied.id && p.facts[0].run_id == "r"
+        }
+        assert std.json.encode(store.load(db,id)?) == before
+    }
+}
+
+test "map preview before a normal update matches the exact accepted node, keeps relations and supports undo" {
+    provide {std.sys.Host} {
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let l = app.layout.Layout {}
+        for operation in ["要約","再構成"] {
+            let b = map_generation_book()
+            b.work.project.map.nodes[0].title = "港"
+            b.work.project.map.nodes[0].kind = "Location"
+            b.work.project.map.nodes[0].tags = "海岸"
+            let before = std.json.encode(b.work.project.map)
+            start_map_update(mut b,operation)?
+            completed_generation(mut b,disk)
+            let f = app.ui.Frame {}
+            app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:true})
+            let y = 0.0
+            candidate_view(mut f,b.work,mut y)
+            assert (for item in f.items { if item.action == "accept" { break true } } else { false })
+            assert (for item in f.items { if item.name.contains("既存の関係は変更しません") { break true } } else { false })
+            assert !(for item in f.items { if item.name == "関係 · 関連" { break true } } else { false })
+            let preview = for item in f.items {
+                if item.name.contains("船が出発する。") && item.name.contains("由来") { break item.name.clone() }
+            } else { "" }
+            if operation == "要約" { assert preview.contains("タイトル · 港") && !preview.contains("航海") && preview.contains("海岸") }
+            else { assert preview.contains("タイトル · 航海") && preview.contains("種別 · Event") }
+            assert generation_action(mut b,mut l,models,disk,Action {id:"accept"})?
+            assert preview == map_node_text(b.work.project.map.nodes[0])
+            assert b.work.project.map.edges[0].relation == "渡る"
+            assert map_action(mut b,Action {id:"map-undo"})?
+            assert std.json.encode(b.work.project.map) == before
+        }
+    }
+}
+
+test "map link evidence follows IDs in both directions without replacing an independent reverse quote" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-reverse-evidence")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        for together in [false,true] {
+            let id = store.new_id()?
+            let s = AppState {project:studio.Project {id:id.clone(),title:"港",map:studio.MindMap {nodes:[
+                studio.MapNode {id:"ship",title:"船",kind:"Item"},
+                studio.MapNode {id:"port",title:"港",kind:"Location"},
+                studio.MapNode {id:"other",title:"船",kind:"Item"}
+            ],edges:[
+                studio.MapEdge {from_id:"ship",to_id:"port",relation:"現在位置",evidence:"停泊中"},
+                studio.MapEdge {from_id:"port",to_id:"ship",relation:"所在するアイテム",evidence:"港の記録"},
+                studio.MapEdge {from_id:"other",to_id:"port",relation:"現在位置",evidence:"別の船"}
+            ]}}}
+            if together { s.map.selected = ["ship","port","other"]; map_bible(mut s)? }
+            else {
+                for key in ["ship","port","other"] { s.map.selected = [key.clone()]; map_bible(mut s)? }
+            }
+            assert !map_registration_needed(s)
+            store.save(db,s.project)?
+            s.project = store.load(store.open(temp.path())?,id)?
+            let ship = s.project.entities[0]
+            let port = s.project.entities[1]
+            assert ship.links[0].target == port.id && ship.links[0].evidence == "停泊中" && ship.links[0].reverse_evidence == "港の記録"
+            assert port.links[0].target == ship.id && port.links[0].evidence == "港の記録" && port.links[0].reverse_evidence == "停泊中"
+            assert port.links[1].target == s.project.entities[2].id && port.links[1].reverse_evidence == "別の船"
+            s.nav.page = .Bible
+            s.nav.entity = 1
+            let f = app.ui.Frame {}
+            app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:false})
+            let y = 0.0
+            let side = 0.0
+            planning_view(mut f,s,mut y,mut side)
+            assert (for item in f.items {
+                if item.name.contains("逆方向の根拠: 停泊中") && item.name.contains(ship.id) { break true }
+            } else { false })
+            s.project.entities[1].links[0].reverse_evidence = ""
+            s.map.selected = ["port"]
+            assert map_registration_needed(s)
+            map_bible(mut s)?
+            assert !map_registration_needed(s) && s.project.entities[1].links[0].reverse_evidence == "停泊中"
+        }
+    }
+}

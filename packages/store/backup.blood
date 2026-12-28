@@ -189,11 +189,43 @@ pub fn backup_settings(path: str) -> studio.Settings needs { std.sys.Fs } fails 
     read_archive(path)?.settings.clone()
 }
 
+// Only the exact map credit generated at registration is a reference.
+// Notes, quotations and edited credits can contain arbitrary generation IDs.
+priv fn remap_map_credit(mut e:studio.Entity,original:studio.Project,origins:Map<str,str>) {
+    let node = studio.get(e.fields,"マインドマップID")
+    if node.is_empty() { return }
+    let titles = Vec.new<str>()
+    if e.map_source_title is .Some(title) {
+        if title.is_empty() { return }
+        titles.push(title.clone())
+    } else {
+        // Before the title was recorded separately it could be retained in
+        // the setting, the map or a plot snapshot.
+        titles.push(e.name.clone())
+        let i = studio.map_index(original.map,node)
+        if i < original.map.nodes.len() { titles.push(original.map.nodes[i].title.clone()) }
+        for source in original.plot_map_sources {
+            if source.node.id == node { titles.push(source.node.title.clone()) }
+        }
+    }
+    let credit = studio.get(e.fields,"出典")
+    for title in titles {
+        let prefix = "マインドマップ $title / "
+        if !credit.starts_with(prefix) { continue }
+        if origins.get_view(credit[prefix.len()..]) is .Some(next) {
+            studio.set(mut e.fields,"出典","$prefix$next")
+            e.map_source_title = .Some(title.clone())
+            return
+        }
+    }
+}
+
 priv fn import_copy(s: ProjectStore, p: studio.Project, runs: [studio.Generation], source: str, archived:bool) -> studio.Project needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Error } {
     let project = p.clone()
     project.id = new_id()?
     let new_runs = Vec.new<studio.Generation>()
     let generation_ids = Map.new<str,str>()
+    let origins = Map.new<str,str>()
     let review_ids = Map.new<str,str>()
     for run in runs {
         let g = run.clone()
@@ -204,20 +236,21 @@ priv fn import_copy(s: ProjectStore, p: studio.Project, runs: [studio.Generation
         g.id = new_id()?
         g.project_id = project.id.clone()
         let _ = generation_ids.insert(run.id.clone(),g.id.clone())
+        let _ = origins.insert("AI ${run.operation} · 生成履歴 ${run.id}","AI ${run.operation} · 生成履歴 ${g.id}")
         if run.operation == "詳細レビュー・文章" || run.operation == "詳細レビュー・設定" {
             let _ = review_ids.insert(run.id.clone(),g.id.clone())
         }
         new_runs.push(g)
     }
-    let marker = " · 生成履歴 "
     for node in mut project.map.nodes {
-        if !node.origin.starts_with("AI ") { continue }
-        let at = node.origin.find(marker) ?? node.origin.len()
-        if at == node.origin.len() { continue }
-        let start = at+marker.len()
-        if generation_ids.get_view(node.origin[start..]) is .Some(id) {
-            node.origin = "${node.origin[..start]}$id"
-        }
+        if origins.get_cloned(node.origin) is .Some(next) { node.origin = next }
+    }
+    for snapshot in mut project.plot_map_sources {
+        if origins.get_cloned(snapshot.node.origin) is .Some(next) { snapshot.node.origin = next }
+    }
+    for e in mut project.entities { remap_map_credit(mut e,p,origins) }
+    for f in mut project.facts {
+        if generation_ids.get_cloned(f.source_generation) is .Some(next) { f.source_generation = next }
     }
     for f in mut project.facts {
         if generation_ids.get_cloned(f.source_generation) is .Some(next) { f.source_generation = next }
