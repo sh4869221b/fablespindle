@@ -334,9 +334,8 @@ pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
         let item = items[index]
         if item.kind != "application/xhtml+xml" && item.kind != "text/html" { continue }
         let document = epub_document(files,item.path)?
-        let (chapters,excluded) = epub_chapters(document,item,toc,mut p,folder,guide,files)?
+        let (chapters,mode) = epub_chapters(document,item,toc,mut p,folder,guide,files)?
         if !chapters.is_empty() {
-            let mode = epub_document_writing(files,document,item.path,excluded)?
             if writing.is_empty() { writing = mode }
             else if !mode.is_empty() && writing != mode { writing = "判別不能" }
         }

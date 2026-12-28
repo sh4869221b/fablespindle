@@ -166,7 +166,8 @@ priv fn epub_text_body(mut zip:EpubZip,mut materials:EpubMaterials,directory:str
         if heading > 0 {
             if open { result.push("</p>\n"); open = false }
             let level = std.num.min(6u64,heading+1)
-            result.push("<h$level>${epub_inline(mut zip,mut materials,directory,label)?}</h$level>\n")
+            let extra = if heading == 6 { " data-fablespindle-level=\"6\"" } else { "" }
+            result.push("<h$level$extra>${epub_inline(mut zip,mut materials,directory,label)?}</h$level>\n")
         } else if line.is_empty() && fence.is_empty() {
             if open { result.push("</p>\n"); open = false }
         } else {

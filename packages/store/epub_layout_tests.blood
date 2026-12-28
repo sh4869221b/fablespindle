@@ -1,0 +1,74 @@
+namespace store
+
+test "EPUB keeps pre-wrap indentation after breaks and inside paragraphs, excluding formatting in normal XHTML" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let temp = std.test.TempDir.with_prefix("spindle-epub-spaces")?
+        defer std.test.TempDir.close(move temp)?
+        let s = open(temp.path())?
+        let text = "  港。  朝。\n   船。\t風。  \n\n  夕方。  "
+        let p = studio.Project {id:new_id()?,title:"島",chapters:[
+            studio.Chapter {id:"a",title:"旅",body:text},
+            studio.Chapter {id:"b",title:"便り",body:"\t  返事。\n  夜。"}
+        ]}
+        save(s,p)?
+        let first = import_epub(s,publish_epub(s,p.id)?)?
+        let again = import_epub(s,publish_epub(s,first.id)?)?
+        for i in 0..2 {
+            assert first.chapters[i].body == p.chapters[i].body
+            assert again.chapters[i].body == p.chapters[i].body
+        }
+        let zip = EpubZip {}
+        add_epub_text(mut zip,"mimetype","application/epub+zip")?
+        add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
+        add_epub_text(mut zip,"book.opf",r#"<package><metadata><title>島</title></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>"#)?
+        add_epub_text(mut zip,"one.xhtml","""
+            <html><head><style>p { white-space: pre-wrap; } p.normal { white-space: normal; }</style></head>
+            <body>
+              <h1>朝</h1>
+              <p class="normal">
+                港。  朝。
+                <span>風。</span>
+              </p>
+              <p>  波。<br/>  雲。  晴れ。</p>
+              <p style="white-space: normal">   夕方。   夜。   </p>
+              <p class="normal">港の <span style="white-space: pre-wrap">A  B</span>棟。</p>
+            </body></html>
+            """)?
+        let path = std.path.join(temp.path(),"external.epub")
+        std.sys.Fs.write(path,finish_epub(move zip)?)?
+        let external = import_epub(s,path)?
+        assert external.chapters[0].body == "港。 朝。 風。\n\n  波。\n  雲。  晴れ。\n\n夕方。 夜。\n\n港の A  B棟。"
+    }
+}
+
+test "EPUB section heading hierarchy and an inline image survive publication without duplicating chapter titles" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let temp = std.test.TempDir.with_prefix("spindle-epub-heading-levels")?
+        defer std.test.TempDir.close(move temp)?
+        let s = open(temp.path())?
+        let p = studio.Project {id:new_id()?,title:"島",chapters:[
+            studio.Chapter {id:"a",title:"朝",body:"# 海\n\n## 港\n\n### 波止場![船](<assets/epub/ship.gif>)の灯\n\n出航。\n\n#### 岬\n\n##### 島\n\n###### 灯台"},
+            // A section may have the same text as the chapter's own heading.
+            studio.Chapter {id:"b",title:"夕",body:"## 夕\n\n### 便り\n\n帰宅。"}
+        ]}
+        save(s,p)?
+        let folder = std.path.join(project_dir(s,p.id)?,"assets/epub")
+        std.sys.Fs.make_dir_all(folder)?
+        let gif = std.text.from_hex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")?
+        std.sys.Fs.write(std.path.join(folder,"ship.gif"),gif)?
+        let first = import_epub(s,publish_epub(s,p.id)?)?
+        let path = publish_epub(s,first.id)?
+        let entries = read_epub_entries(std.sys.Fs.read(path)?)?
+        let text = epub_entry_text(entries,"EPUB/chapter1.xhtml")?
+        assert text.contains("<h1>朝</h1><h2>海</h2>") && text.contains("<h3>港</h3>")
+        assert text.contains("<h4>波止場<img src=\"material1.gif\" alt=\"船\"/>の灯</h4>")
+        assert epub_entry_text(entries,"EPUB/chapter2.xhtml")?.contains("<h1>夕</h1><h3>夕</h3>")
+        assert std.bytes.eq(entries.get_cloned("EPUB/material1.gif") ?? fail Error {message:"挿絵なし"},gif)
+        let again = import_epub(s,path)?
+        for book in [first,again] {
+            assert book.chapters.len() == 2 && book.chapters[0].title == "朝" && book.chapters[1].title == "夕"
+            assert book.chapters[0].body == p.chapters[0].body.replace("ship.gif","EPUB/material1.gif")
+            assert book.chapters[1].body == p.chapters[1].body
+        }
+    }
+}

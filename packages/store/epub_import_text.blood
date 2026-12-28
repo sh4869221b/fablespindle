@@ -4,6 +4,9 @@ priv struct EpubText {
     chapter_title:str
     body:str = ""
     pending_space:bool = false
+    preserved:Set<u64> = Set.new<u64>()
+    literal_start:bool = false
+    literal_end:u64 = 0
     title_only:bool = false
     chapter_boundary:bool = false
     chapters:Vec<studio.Chapter> = []
@@ -12,15 +15,15 @@ priv struct EpubText {
     navigation_headings:Set<u64> = Set.new<u64>()
 }
 
-priv fn epub_trim(text:str) -> str {
+priv fn epub_trim(text:str,literal_start:bool=false,literal_end:u64=0) -> str {
     let start = 0u64
     let end = text.len()
-    while start < end {
+    while !literal_start && start < end {
         let b = text.byte(start)
         if b != 32 && b != 9 && b != 13 && b != 10 { break }
         start += 1
     }
-    while end > start {
+    while end > start && end > literal_end {
         let b = text.byte(end-1)
         if b != 32 && b != 9 && b != 13 && b != 10 { break }
         end -= 1
@@ -34,12 +37,14 @@ priv fn epub_blank(text:str) -> bool {
 }
 
 priv fn epub_flush(mut out:EpubText) {
-    let text = epub_trim(out.body)
+    let text = epub_trim(out.body,out.literal_start,out.literal_end)
     let text = if epub_blank(text) { "" } else { move text }
     if !text.is_empty() || out.title_only {
         out.chapters.push(studio.Chapter {id:"",title:out.chapter_title.clone(),body:text,status:"Draft"})
     }
     out.body.clear()
+    out.literal_start = false
+    out.literal_end = 0
     out.title_only = false
     out.pending_space = false
 }
@@ -50,7 +55,7 @@ priv fn epub_break(mut out:EpubText,blank:bool) {
         // Remove separators emitted by prior blocks, preserving Japanese
         // full-width spaces in paragraph text.
         let end = out.body.len()
-        while end > 0 {
+        while end > out.literal_end {
             let ch = out.body.byte(end-1)
             if ch != 10 && ch != 13 && ch != 32 && ch != 9 { break }
             end -= 1
@@ -62,6 +67,12 @@ priv fn epub_break(mut out:EpubText,blank:bool) {
 
 priv fn epub_chars(mut out:EpubText,text:str,verbatim:bool) {
     if verbatim {
+        // A collapsed space before an inline pre-wrap span belongs before
+        // that span. Do not carry it into the following normal text.
+        if !text.is_empty() && out.pending_space {
+            if !out.body.ends_with(" ") && !out.body.ends_with("\n") { out.body.push(" ") }
+            out.pending_space = false
+        }
         out.body.push(text)
         return
     }
@@ -145,7 +156,7 @@ priv fn epub_code_text(mut out:EpubText,value:str,verbatim:bool) {
     epub_chars(mut out,value[start..],verbatim)
 }
 
-priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,mut out:EpubText,verbatim:bool,code:bool = false)
+priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,mut out:EpubText,verbatim:bool,code:bool = false,chapter:bool = false)
     fails {Error} {
     let node = nodes[i]
     if out.excluded.contains(i) || epub_hidden_node(node) { return }
@@ -154,10 +165,14 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
         out.chapter_title = title
         out.chapter_boundary = true
     }
-    if epub_token(epub_attr(node,"epub:type"),"chapter") { out.chapter_boundary = true }
+    let in_chapter = chapter || epub_token(epub_attr(node,"epub:type"),"chapter")
+    if in_chapter { out.chapter_boundary = true }
     if node.name.is_empty() {
-        if code || verbatim { epub_code_text(mut out,node.value,verbatim) }
-        else { epub_chars(mut out,node.value,false) }
+        let literal = out.preserved.contains(i)
+        if literal && out.body.is_empty() { out.literal_start = true }
+        if code || verbatim { epub_code_text(mut out,node.value,verbatim || literal) }
+        else { epub_chars(mut out,node.value,literal) }
+        if literal { out.literal_end = out.body.len() }
         return
     }
     if epub_heading(node.name) {
@@ -171,7 +186,7 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
             }
         }
         let label = epub_node_text(nodes,i).trim()
-        let repeated_title = !epub_blank(label) && epub_blank(out.body) && label == out.chapter_title
+        let repeated_title = !out.title_only && !epub_blank(label) && epub_blank(out.body) && label == out.chapter_title
         if repeated_title && out.chapter_boundary && !out.navigation_headings.contains(i) {
             out.title_only = true
         }
@@ -180,10 +195,17 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
         let inline = Map.new<u64,str>()
         for child in node.children {
             if repeated_title { epub_heading_images(nodes,child,base,mut out)? }
-            else { epub_text_walk(nodes,child,base,inline,mut out,verbatim,code)? }
+            else { epub_text_walk(nodes,child,base,inline,mut out,verbatim,code,in_chapter)? }
         }
         if !repeated_title && !epub_blank(out.body[start..]) {
-            out.body = "${out.body[..start]}## ${out.body[start..]}"
+            // A chapter section already has its own h1. Reverse the offset
+            // applied on publication, retaining the hierarchy of other XHTML.
+            let level = node.name.byte(1).to_u64()-49
+            if in_chapter && level > 0 && !(level == 5 && epub_attr(node,"data-fablespindle-level") == "6") {
+                level -= 1
+            }
+            let markers = ["#","##","###","####","#####","######"]
+            out.body = "${out.body[..start]}${markers[level]} ${out.body[start..]}"
         }
         epub_break(mut out,true)
         return
@@ -203,7 +225,7 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
     if node.name == "li" { epub_chars(mut out,"- ",false) }
     if node.name == "rt" { epub_chars(mut out,"（",false) }
     for child in node.children {
-        epub_text_walk(nodes,child,base,boundaries,mut out,verbatim || node.name == "pre",code || node.name == "code")?
+        epub_text_walk(nodes,child,base,boundaries,mut out,verbatim || node.name == "pre",code || node.name == "code",in_chapter)?
     }
     if node.name == "rt" { epub_chars(mut out,"）",false) }
     if block { epub_break(mut out,true) }
@@ -333,7 +355,7 @@ priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,
 }
 
 priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:studio.Project,folder:str,guide:[EpubGuide],files:[ImportedFile])
-    -> (Vec<studio.Chapter>,Set<u64>) fails {Error} {
+    -> (Vec<studio.Chapter>,str) fails {Error} {
     let html = epub_root(document,"html")?
     let body = epub_required(document,html,"body")?
     let title = epub_doc_title(document,html,item.path)
@@ -368,7 +390,8 @@ priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:stud
             }
         }
     }
-    let out = EpubText {chapter_title:fallback,chapter_boundary:doc_toc,images:move sections.images,
+    let style = epub_document_style(files,document,item.path,sections.excluded)?
+    let out = EpubText {chapter_title:fallback,chapter_boundary:doc_toc,images:move sections.images,preserved:move style.preserved,
         excluded:move sections.excluded,navigation_headings:move sections.navigation_headings}
     epub_text_walk(document,body,item.path,boundaries,mut out,false)?
     // Only image elements refer to archive entries. Literal Markdown in a
@@ -382,5 +405,5 @@ priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:stud
     for chapter in mut out.chapters {
         studio.set(mut chapter.outline,"EPUB 元ファイル",item.path)
     }
-    (move out.chapters,move out.excluded)
+    (move out.chapters,move style.direction)
 }
