@@ -33,6 +33,16 @@ pub fn keys(kind: Kind) -> Vec<str> {
 // Keep the common editing and extraction keys separate from the fields
 // requested by a particular generation, including older saved jobs.
 pub fn generation_keys(kind:Kind,form:str) -> Vec<str> {
+    if (kind == .Character && form == "Character") ||
+        (kind == .Setting && (form is "Location" | "Organization" | "Item" | "Event" | "Rule")) {
+        let requested:Vec<str> = ["名前"]
+        for key in studio.entity_fields(form) {
+            // Notes and provenance belong to the author.
+            if key is "ノート" | "関連情報" | "出典" | "メモ" { continue }
+            requested.push(key.clone())
+        }
+        return requested
+    }
     let fields = keys(kind)
     if kind == .Plot && !form.is_empty() {
         for stage in studio.plot_stages(form) { fields.push(studio.plot_stage_key(form,stage)) }
@@ -153,8 +163,67 @@ fn known(project: studio.Project, id: str) -> bool {
     false
 }
 
+pub fn setting_value(p:studio.Project,form:str,key:str,value:str) -> str fails {Invalid} {
+    if value == "なし" { return value.clone() }
+    if form == "Event" {
+        let message = studio.chronology.event_field_error(key,value)
+        if !message.is_empty() { fail Invalid {kind:.Schema,message} }
+    }
+    if studio.chapter_ref_field(key) {
+        let ids = studio.chapter_refs(p,value)
+        if ids.is_empty() || (key == "初登場章" && ids.len() != 1) {
+            fail Invalid {kind:.Reference,message:"「$key」の対象章を確認してください"}
+        }
+        for id in ids {
+            if studio.chronology.chapter_index(p,id) >= p.chapters.len() {
+                fail Invalid {kind:.Reference,message:"「$key」の章「$id」を特定できません"}
+            }
+        }
+        return std.text.join(ids,"、")
+    }
+    value.clone()
+}
+
+// Empty or "none" fields leave the author's existing value untouched.
+fn proposed_value(p:studio.Project,subject:str,fields:[studio.Field],key:str) -> str {
+    let value = studio.get(fields,key)
+    if !value.is_empty() && value != "なし" { return value }
+    if !subject.is_empty() {
+        for e in p.entities { if e.id == subject { return studio.get(e.fields,key) } }
+    }
+    ""
+}
+
+// A reference registers an appearance. Reject a contradictory proposal
+// before showing it and recheck against the current order at adoption.
+pub fn plan_first_appearance(p:studio.Project,mut fields:Vec<studio.Field>,refs:[str],form:str,subject:str) fails {Invalid} {
+    if form != "Character" && form != "Item" { return }
+    let first = proposed_value(p,subject,fields,"初登場章")
+    let missing = first.is_empty() || first == "なし"
+    let index = studio.chronology.chapter_index(p,first)
+    let earliest = p.chapters.len()
+    for id in refs {
+        earliest = std.num.min(earliest,studio.chronology.chapter_index(p,id))
+        if !missing && earliest < index {
+            fail Invalid {kind:.Reference,message:"「初登場章」より前の章が「参照」にあります。候補を再生成してください"}
+        }
+    }
+    // Without a chapter reference nothing would fill a missing debut.
+    if missing && earliest == p.chapters.len() { return }
+    let appearances = proposed_value(p,subject,fields,"登場章")
+    if !appearances.is_empty() && appearances != "なし" {
+        for id in appearances.split("、") {
+            earliest = std.num.min(earliest,studio.chronology.chapter_index(p,id))
+            if !missing && earliest < index {
+                fail Invalid {kind:.Reference,message:"「初登場章」より前の章が「登場章」にあります。候補を再生成してください"}
+            }
+        }
+    }
+    if missing { studio.set(mut fields,"初登場章",p.chapters[earliest].id) }
+}
+
 fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, change:StateChange=.Required,
-    target:str="",form:str="") -> Candidate fails { Invalid } {
+    target:str="",form:str="",subject:str="") -> Candidate fails { Invalid } {
     if !node.is_object() { fail Invalid { kind: .Schema, message: "候補はJSONオブジェクトである必要があります" } }
     let expected = generation_keys(kind,form)
     if !target.is_empty() && !expected.contains(target) { fail Invalid {kind:.Required,message:"生成対象の項目がありません"} }
@@ -186,7 +255,8 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, 
             total += count
             meaningful += 1
         }
-        fields.push(studio.Field { key: key.clone(), value: value.clone() })
+        let checked = if kind is .Character | .Setting { setting_value(project,form,key,value)? } else { value.clone() }
+        fields.push(studio.Field { key: key.clone(), value: checked })
     }
     let .Some(references) = node.get("参照") else { fail Invalid { kind: .Required, message: "参照がありません" } }
     if node.len() != fields.len() + 1 || !references.is_array() || references.len() > 8 {
@@ -219,6 +289,7 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, 
         fields.retain({ field => field.key == target })
         return Candidate {fields:move fields,refs:move refs}
     }
+    if kind is .Character | .Setting { plan_first_appearance(project,mut fields,refs,form,subject)? }
     let allowed = kind == .State && (change == .Optional || (change == .Review && meaningful == 0))
     if total < 4 && !allowed { fail Invalid { kind: .TooShort, message: "候補の内容が短すぎます" } }
     if meaningful >= 3 {
@@ -234,18 +305,18 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, 
 }
 
 pub fn validate(kind: Kind, multiple: bool, raw: str, project: studio.Project, change:StateChange=.Required,
-    target:str="",form:str="") -> Vec<Candidate> fails { Invalid } {
+    target:str="",form:str="",subject:str="") -> Vec<Candidate> fails { Invalid } {
     if raw.trim().is_empty() { fail Invalid { kind: .Empty, message: "出力が空です" } }
     let doc = try { std.json.Doc.parse_with(raw, std.json.ParseOptions { surrogates: .Reject })? } catch {
         std.json.Bad { .. } => fail Invalid { kind: .Syntax, message: "JSONの構文が不正です" }
     }
     let root = doc.root()
-    if !multiple { return [parse_candidate(kind, root, project,change,target,form)?] }
+    if !multiple { return [parse_candidate(kind, root, project,change,target,form,subject)?] }
     if !root.is_array() || root.len() != 2 { fail Invalid { kind: .Schema, message: "異なる候補2件の配列が必要です" } }
     let candidates: Vec<Candidate> = []
     for i in 0..2 {
         let .Some(node) = root.at(i) else { fail Invalid { kind: .Schema, message: "候補配列が不正です" } }
-        candidates.push(parse_candidate(kind, node, project,change,target,form)?)
+        candidates.push(parse_candidate(kind, node, project,change,target,form,subject)?)
     }
     let different = for i in 0..candidates[0].fields.len() {
         if candidates[0].fields[i].value != candidates[1].fields[i].value { break true }

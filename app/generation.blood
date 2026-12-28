@@ -94,8 +94,13 @@ priv fn proposal_field(operation:str) -> str {
     }
 }
 
-priv fn proposal_form(s:AppState,kind:studio.ai.Kind) -> str {
+priv fn proposal_form(s:AppState,kind:studio.ai.Kind,operation:str,id:str) -> str {
     if kind == .Plot { return studio.plot_template(s.project) }
+    if kind is .Character | .Setting {
+        let n = entity_index(s.project,id)
+        if !id.is_empty() && n < s.project.entities.len() { return s.project.entities[n].kind.clone() }
+        return creation_kind(kind,operation)
+    }
     ""
 }
 
@@ -114,7 +119,16 @@ priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, m
     if operation == "章構成を生成" {
         prompt.push("次の第${s.project.chapters.len()+1}章の構成です。既存章とは異なる題名と展開を提示してください。")
     }
-    let form = proposal_form(s,kind)
+    let form = proposal_form(s,kind,operation,id)
+    if kind is .Character | .Setting {
+        prompt.push("対象の設定種別は「${entity_label(form)}」です。章は提示された章IDで、関連する設定は名前で指定し、複数の場合は読点で区切ってください。")
+        if form == "Character" || form == "Item" {
+            prompt.push("初登場章は登場章と参照先の章のいずれよりも後にならないようにしてください。")
+        }
+        if form == "Event" {
+            prompt.push("順序は0以上の整数、場面の種類は${std.text.join(studio.chronology.scene_types(),"・")}から選びます。")
+        }
+    }
     if kind == .Plot { prompt.push("構成は「$form」。既存の企画・登場人物に沿い、指定された構成段階ごとに具体的な出来事を書いてください。") }
     if operation.contains("矛盾分析") { prompt.push("各構成要素で見つけた矛盾と根拠を記述します。") }
     if kind is .Summary | .State {
@@ -213,7 +227,7 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
         studio.context.TooLong { message } => fail store.Error { message }
     }
     let selected_key = proposal_field(operation)
-    let form = if kind is .Some(k) { proposal_form(s,k) } else { "" }
+    let form = if kind is .Some(k) { proposal_form(s,k,operation,id) } else { "" }
     if kind == .Some(.Plot) && !selected_key.is_empty() && !studio.ai.generation_keys(.Plot,form).contains(selected_key) {
         fail store.Error {message:"現在のテンプレートに該当する構成段階がありません"}
     }
@@ -274,7 +288,7 @@ priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project,j:
         return []
     }
     if run.kind is .Some(kind) {
-        let out = try { studio.ai.validate(kind,run.multiple,model.output,p,state_change(j,run),run.selected_key,run.proposal_form)? } catch {
+        let out = try { studio.ai.validate(kind,run.multiple,model.output,p,state_change(j,run),run.selected_key,run.proposal_form,run.entity_id)? } catch {
             studio.ai.Invalid { message,.. } => { run.record.status = message; return [] }
         }
         return out

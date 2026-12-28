@@ -1,0 +1,36 @@
+namespace studio
+
+pub fn entity_fields(kind: str) -> Vec<str> {
+    let keys: Vec<str> = ["要約","説明","タグ","ノート","関連情報","出典"]
+    let specific: Vec<str> = match kind {
+        "Character" => ["読み","別名","愛称","年齢","性別","外見","性格","経歴","職業","所属","目的","欲求","恐怖","秘密","一人称","二人称","話し方","口癖","能力","弱点","所持品","初登場章","登場章","メモ"],
+        "Location" => ["種類","地域","外観","内部","雰囲気","歴史","関連人物","関連組織","関連イベント","関連ルール","登場章","メモ","場所","世界のルール"],
+        "Organization" => ["種類","目的","思想","組織構造","リーダー","メンバー","拠点","同盟","敵対関係","関連イベント","メモ"],
+        "Item" => ["種類","所有者","能力","由来","現在位置","初登場章","関連イベント","重要度"],
+        "Event" => ["日時","時間","順序","場面の種類","並行グループ","場所","人物","組織","原因","結果","先行イベント","後続イベント","関連イベント","関連章"],
+        "Rule" => ["種類","世界のルール","制約","適用範囲","関連章","根拠"],
+        _ => ["種類","場所","歴史","世界のルール"]
+    }
+    for key in specific { keys.push(key.clone()) }
+    keys
+}
+
+pub fn chapter_refs(p:Project,value:str) -> Vec<str> {
+    let entries = Vec.new<str>()
+    for part in value.split("、") {
+        let word = part.trim()
+        if word.is_empty() { continue }
+        let id = word.clone()
+        if chronology.chapter_index(p,word) >= p.chapters.len() {
+            let matches = Vec.new<str>()
+            for chapter in p.chapters { if chapter.title == word { matches.push(chapter.id.clone()) } }
+            if matches.len() == 1 { id = matches[0].clone() }
+        }
+        if !entries.contains(id) { entries.push(move id) }
+    }
+    entries
+}
+
+pub fn chapter_ref_field(key:str) -> bool {
+    key == "登場章" || key == "初登場章" || key == "関連章"
+}
