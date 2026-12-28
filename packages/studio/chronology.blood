@@ -323,17 +323,81 @@ pub fn move_event(mut p:studio.Project,index:u64,earlier:bool,now:i64) -> bool {
     true
 }
 
-priv fn event_reference(p:studio.Project,name:str) -> u64 {
+pub fn event_link_key(key:str) -> bool {
+    key == "先行イベント" || key == "後続イベント"
+}
+
+priv fn event_match(p:studio.Project,name:str) -> (u64,bool) {
     let match_at = p.entities.len()
+    let ambiguous = false
     for i in 0..p.entities.len() {
         let e = p.entities[i]
         if e.kind != "Event" { continue }
-        if e.id == name { return i }
+        if e.id == name { return (i,false) }
         if e.name != name { continue }
-        if match_at < p.entities.len() { return p.entities.len() }
+        if match_at < p.entities.len() { ambiguous = true }
         match_at = i
     }
-    match_at
+    (if ambiguous { p.entities.len() } else { match_at },ambiguous)
+}
+
+priv fn ambiguous_event(e:studio.Entity,key:str,name:str) -> bool {
+    for entry in e.ambiguous_events {
+        if entry.key == key && entry.value == name { return true }
+    }
+    false
+}
+
+priv fn event_reference(p:studio.Project,e:studio.Entity,key:str,name:str) -> u64 {
+    if ambiguous_event(e,key,name) { return p.entities.len() }
+    event_match(p,name).0
+}
+
+// Persist the same ID syntax already accepted by legacy projects. Unresolved
+// names are left readable and can be replaced by an explicit ID in the editor.
+pub fn set_event_links(mut p:studio.Project,index:u64,key:str,value:str) {
+    let parts = Vec.new<str>()
+    let unclear = Vec.new<studio.Field>()
+    for raw in value.split("、") {
+        let token = raw.trim()
+        if token.is_empty() { continue }
+        let (target,ambiguous) = event_match(p,token)
+        // Editing another entry, spacing or order does not select this event.
+        // An explicit ID replaces the token and drops its pending marker.
+        let pending = ambiguous || ambiguous_event(p.entities[index],key,token)
+        if pending { unclear.push(studio.Field {key:key.clone(),value:token.clone()}) }
+        let item = if !pending && target < p.entities.len() { p.entities[target].id.clone() } else { token.clone() }
+        if !parts.contains(item) { parts.push(move item) }
+    }
+    p.entities[index].ambiguous_events.retain({ f => f.key != key })
+    for field in unclear { p.entities[index].ambiguous_events.push(field.clone()) }
+    studio.set(mut p.entities[index].fields,key,std.text.join(parts,"、"))
+}
+
+// Resolve old, name-only books before the set of matching names changes.
+pub fn preserve_event_links(mut p:studio.Project,name:str) {
+    if name.is_empty() { return }
+    for i in 0..p.entities.len() {
+        if p.entities[i].kind != "Event" { continue }
+        for key in ["先行イベント","後続イベント"] {
+            let value = studio.get(p.entities[i].fields,key)
+            if !value.contains(name) { continue }
+            let found = for word in value.split("、") { if word.trim() == name { break true } } else { false }
+            if found { set_event_links(mut p,i,key,value) }
+        }
+    }
+}
+
+pub fn event_link_label(p:studio.Project,e:studio.Entity,key:str) -> str {
+    let parts = Vec.new<str>()
+    for raw in studio.get(e.fields,key).split("、") {
+        let token = raw.trim()
+        if token.is_empty() { continue }
+        let n = event_reference(p,e,key,token)
+        if n < p.entities.len() { parts.push("${p.entities[n].name}（ID ${p.entities[n].id}）") }
+        else { parts.push("要確認（$token）") }
+    }
+    std.text.join(parts,"、")
 }
 
 priv fn timeline_issue(p:studio.Project,e:studio.Entity,key:str,severity:str,message:(str,str)) -> Issue {
@@ -425,7 +489,7 @@ priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<I
         for key in ["先行イベント","後続イベント"] {
             for name in studio.get(e.fields,key).split("、") {
                 if name.trim().is_empty() { continue }
-                let other = event_reference(p,name.trim())
+                let other = event_reference(p,e,key,name.trim())
                 if other >= p.entities.len() {
                     if !inspect { continue }
                     results.push(timeline_issue(p,e,key,"Warning",("「${e.name}」の$key「$name」が特定できません。",
@@ -482,7 +546,7 @@ priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<I
         for _ in 0..ordered.len() { node = prior[node] }
         let from = prior[node]
         let incoming = for name in studio.get(p.entities[node].fields,"先行イベント").split("、") {
-            if !name.trim().is_empty() && event_reference(p,name.trim()) == from { break true }
+            if !name.trim().is_empty() && event_reference(p,p.entities[node],"先行イベント",name.trim()) == from { break true }
         } else { false }
         let key = if incoming { "先行イベント" } else { "後続イベント" }
         let e = p.entities[if incoming { node } else { from }]

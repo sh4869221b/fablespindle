@@ -112,6 +112,10 @@ priv fn resolve_incoming(mut p:studio.Project,target:u64,now:i64) {
 
 priv fn set_entity_field(mut p:studio.Project,index:u64,key:str,value:str,now:i64) {
     let kind = p.entities[index].kind.clone()
+    if kind == "Event" && studio.chronology.event_link_key(key) {
+        studio.chronology.set_event_links(mut p,index,key,value)
+        return
+    }
     if relation_target_kind(kind,key).is_empty() {
         studio.set(mut p.entities[index].fields,key,value)
         if kind == "Character" && studio.analysis.alias_key(key) { resolve_incoming(mut p,index,now) }
@@ -136,6 +140,11 @@ priv fn set_entity_field(mut p:studio.Project,index:u64,key:str,value:str,now:i6
 priv fn rename_entity(mut p:studio.Project,index:u64,name:str,now:i64) {
     let id = p.entities[index].id.clone()
     if p.entities[index].name != name {
+        if p.entities[index].kind == "Event" {
+            let old = p.entities[index].name.clone()
+            studio.chronology.preserve_event_links(mut p,old)
+            studio.chronology.preserve_event_links(mut p,name)
+        }
         for i in 0..p.entities.len() {
             for j in 0..p.entities[i].links.len() {
                 if p.entities[i].links[j].target != id { continue }

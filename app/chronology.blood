@@ -42,7 +42,7 @@ priv fn chronology_event_detail(p:studio.Project,e:studio.Entity) -> str {
     if !scene.is_empty() { detail.push(" / $scene") }
     if !group.is_empty() { detail.push(" / 並行 $group") }
     for key in ["先行イベント","後続イベント"] {
-        let references = studio.get(e.fields,key)
+        let references = studio.chronology.event_link_label(p,e,key)
         if !references.is_empty() { detail.push(" / $key $references") }
     }
     detail
