@@ -105,6 +105,21 @@ priv fn reference_warning(c:studio.Chapter,title:str,key:str,entity:str) -> stud
         suggested_fix:"章の変更により参照を外しました。該当する章があれば選び直してください。"}
 }
 
+priv fn reorder_appearances(mut p:studio.Project) {
+    for i in 0..p.entities.len() {
+        if p.entities[i].kind != "Character" { continue }
+        let old = chapter_refs(p,studio.get(p.entities[i].fields,"初登場章"))
+        // Keep missing, ambiguous and unresolved first appearances editable.
+        if old.len() != 1 || outline_find(p,old[0]) >= p.chapters.len() { continue }
+        let n = studio.chronology.first_appearance(p,p.entities[i])
+        if n >= p.chapters.len() || p.chapters[n].id == old[0] { continue }
+        let ids = chapter_refs(p,studio.get(p.entities[i].fields,"登場章"))
+        if !ids.contains(old[0]) { ids.push(old[0].clone()) }
+        studio.set(mut p.entities[i].fields,"登場章",std.text.join(ids,"、"))
+        studio.set(mut p.entities[i].fields,"初登場章",p.chapters[n].id)
+    }
+}
+
 priv fn shift_entities(mut p:studio.Project,c:studio.Chapter,change:ChapterChange) {
     for i in 0..p.entities.len() {
         let e = p.entities[i].clone()

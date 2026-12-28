@@ -302,6 +302,7 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
         let old = b.work.project.chapters[n].clone()
         b.work.project.chapters[n] = b.work.project.chapters[destination].clone()
         b.work.project.chapters[destination] = move old
+        reorder_appearances(mut b.work.project)
         editor_for(mut b,mut l,destination)
         modified(mut b.work)
     } else if id == "confirm" && (b.work.nav.key == "outline_merge" || b.work.nav.key == "outline_delete") {

@@ -34,6 +34,9 @@ pub struct ReviewDecision {
     pub first:Source
     pub second:Source
     pub interpretation:str
+    // Older decisions have only the two stable source identifiers.
+    pub quotes:Vec<str> = []
+    pub checked_text:bool = false
 }
 
 @derive(std.Json)
