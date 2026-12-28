@@ -120,6 +120,7 @@ priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         if !analysis_visible(s,i) { continue }
         let fact = s.project.facts[i]
         let badge = if fact.decision == "未確認" { d.status.clone() } else { fact.decision.clone() }
+        if fact.observation.is_some() { badge = "選択範囲の観測" }
         if !fact.detached_from.is_empty() { badge = "要確認 · 変更前の章 · $badge" }
         else if !fact.review_run.is_empty() {
             let change = if d.missing.is_empty() { "根拠を再確認" } else { "原文引用が消失" }
@@ -133,7 +134,7 @@ priv fn analysis_results(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         app.ui.put(mut f,.Center,app.ui.rect(list_x,list_y,list_w-44.0,62.0),move row)
         let checked = s.analysis.checked.contains(i)
         let check = card_item(.Button,if checked { "✓" } else { "□" },"",
-            if !fact.superseded && fact.decision == "未確認" { "analysis-check" } else { "" },i)
+            if !fact.superseded && fact.observation.is_none() && fact.decision == "未確認" { "analysis-check" } else { "" },i)
         check.selected = checked
         check.stable_action = true
         app.ui.put(mut f,.Center,app.ui.rect(list_x+list_w-36.0,list_y+10.0,36.0,36.0),move check)
@@ -194,6 +195,10 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     heading(mut f,.Right,mut side,fact.name)
     caption(mut f,.Right,mut side,"${studio.analysis.category_label(fact.category)} · ${fact.key}")
     paragraph(mut f,.Right,mut side,fact.value)
+    if fact.observation is .Some(range) {
+        caption(mut f,.Right,mut side,"選択範囲の観測  ·  解析時の UTF-8 範囲 ${range.start} – ${range.end}")
+        paragraph(mut f,.Right,mut side,"章末の状態には反映されません。状態を採用するには章末まで含めて解析してください。")
+    }
     let .Some(difference) = comparison_for(s,i) else {
         caption(mut f,.Right,mut side,"設定との差分を照合中です…")
         return
@@ -218,7 +223,9 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
     }
     caption(mut f,.Right,mut side,"原文根拠")
     if !fact.parts.is_empty() {
-        caption(mut f,.Right,mut side,if fact.category == "State" { "章末の状態と区間ごとの推移" } else { "章全体の候補と区間ごとの根拠" })
+        let heading = if fact.observation.is_some() { "選択範囲での推移" }
+            else if fact.category == "State" { "章末の状態と区間ごとの推移" } else { "章全体の候補と区間ごとの根拠" }
+        caption(mut f,.Right,mut side,heading)
         for source in fact.parts {
             if source >= s.project.facts.len() { continue }
             let part = s.project.facts[source]
@@ -272,7 +279,7 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
         caption(mut f,.Right,mut side,"再解析前の記録です。現在の設定差分には含まれません。")
         return
     }
-    if fact.decision == "採用" || fact.decision == "修正済み" { return }
+    if fact.observation.is_some() || fact.decision == "採用" || fact.decision == "修正済み" { return }
     heading(mut f,.Right,mut side,"候補の反映")
     button(mut f,.Right,mut side,"この内容を採用","analysis-accept",true)
     pair(mut f,.Right,mut side,("修正","analysis-edit"),("却下","analysis-reject"))

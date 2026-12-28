@@ -45,7 +45,7 @@ pub fn strong(f:studio.Fact,threshold:u32) -> bool {
 }
 
 priv fn active_candidate(f:studio.Fact) -> bool {
-    !f.superseded && f.detached_from.is_empty() && f.decision != "却下" && f.decision != "修正済み"
+    !f.superseded && f.observation.is_none() && f.detached_from.is_empty() && f.decision != "却下" && f.decision != "修正済み"
 }
 
 // Unchanged chapters keep their original run IDs after incremental analysis.
@@ -221,7 +221,7 @@ priv fn compare(p:studio.Project,index:u64,threshold:u32,merge_policy:str,names:
         }
     } else { old = current_value(p,f) }
     result.previous = old.clone()
-    if !strong(f,threshold) || identity_uncertain {
+    if f.observation.is_some() || !strong(f,threshold) || identity_uncertain {
         return result
     }
     if (sources && different_source_values(p,index,f,result.canonical_name,threshold,names)) ||
@@ -264,7 +264,7 @@ pub fn chapter_state(p:studio.Project,chapter:u64) -> Vec<studio.Field> {
     let c = p.chapters[chapter]
     let result = Vec.new<studio.Field>()
     for fact in p.facts {
-        if fact.decision == "採用" && fact.chapter_id == c.id && target_category(fact) == "State" &&
+        if fact.decision == "採用" && fact.observation.is_none() && fact.chapter_id == c.id && target_category(fact) == "State" &&
             !fact.superseded && fact.detached_from.is_empty() && !c.stale_state.contains(fact.key) &&
             !fact.value.trim().is_empty() && fact.value != "なし" {
             studio.set(mut result,fact.key,fact.value)

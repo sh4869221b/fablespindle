@@ -1,5 +1,9 @@
 namespace studio.analysis
 
+pub fn partial_selection(body:str,end:u64) -> bool {
+    end > 0 && end < body.len() && body.is_char_boundary(end) && !body[end..].trim().is_empty()
+}
+
 pub fn cited_text_matches(body:str,f:studio.Fact) -> bool {
     f.end > f.start && !f.evidence.is_empty() && f.end <= body.len() && body.is_char_boundary(f.start) && body.is_char_boundary(f.end) &&
         body[f.start..f.end] == f.evidence
@@ -51,11 +55,13 @@ pub fn track_source(f:studio.Fact) -> bool {
 pub fn replace_sources(mut p:studio.Project,j:studio.Job,chapter:u64) {
     let c = p.chapters[chapter]
     let covered = permitted(j.target)
+    let partial = partial_selection(c.body,j.end)
     for i in 0..p.facts.len() {
         let prior = p.facts[i]
         if prior.chapter_id != c.id || prior.run_id == j.id || !covered.contains(prior.category) ||
             !track_source(prior) { continue }
         if j.end > 0 && !(prior.end > prior.start && prior.start >= j.start && prior.end <= j.end) { continue }
+        if partial && target_category(prior) == "State" && prior.observation.is_none() { continue }
         let review = j.end == 0 && prior.detached_from.is_empty() && prior.decision != "却下" &&
             prior.decision != "修正済み" && prior.decision != "区間根拠" &&
             (!missing_quotes(p,i,c.body).is_empty() || (!c.analyzed &&
