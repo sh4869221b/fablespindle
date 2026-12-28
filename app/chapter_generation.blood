@@ -54,6 +54,14 @@ priv fn restart_sections(mut j:studio.Job,body:str) {
     studio.set(mut j.options,"JSON修復","")
 }
 
+priv fn continue_written(mut j:studio.Job,c:studio.Chapter) {
+    j.status = "Pending"
+    restart_sections(mut j,c.body)
+    if studio.current_summary(c).is_empty() { j.stage = "章要約" }
+    else if studio.current_state(c).is_empty() { j.stage = "物語状態" }
+    else { next_chapter(mut j) }
+}
+
 // Through the next manuscript request the preceding chapter is still a
 // source. If it changed while paused, rebuild its drafts, never its body.
 priv fn reset_changed_writing(mut w:Work) -> bool {
@@ -66,9 +74,11 @@ priv fn reset_changed_writing(mut w:Work) -> bool {
     if n >= w.project.chapters.len() { return false }
     let body = w.project.chapters[n].body
     if !j.source.is_empty() && j.source == body { return false }
-    if j.source.is_empty() && j.offset == 0 && (j.stage == "章要約" ||
-        (prior && studio.context.draft_fields(w.project,j.id,id,"Summary").is_empty() &&
-        studio.context.draft_fields(w.project,j.id,id,"State").is_empty())) { return false }
+    if j.source.is_empty() && j.offset == 0 && j.stage == "章要約" { return false }
+    if body.trim().is_empty() {
+        pause_chapters(mut w.job,"保存済みの対象章が空になっています。本文を確認して再開してください")
+        return true
+    }
     for fact in mut w.project.facts {
         if fact.run_id == j.id && fact.chapter_id == id && (fact.category == "Summary" || fact.category == "State") {
             fact.superseded = true
@@ -76,8 +86,70 @@ priv fn reset_changed_writing(mut w:Work) -> bool {
     }
     if prior { w.job.cursor -= 1 }
     w.job.chapter_id = id
-    w.job.stage = "章要約"
+    continue_written(mut w.job,w.project.chapters[n])
+    true
+}
+
+priv fn pause_chapters(mut j:studio.Job,reason:str) {
+    let _ = studio.job_change(mut j,"pause")
+    j.error = reason.clone()
+}
+
+// Fill the remaining outline slots from the saved manuscript, in manuscript
+// order. Never append extra chapters or redirect a checkpoint to another ID.
+priv fn reconcile_chapters(mut w:Work) -> bool {
+    let j = w.job
+    if j.kind != "Batch" && !(j.kind == "Series" && j.operation == "全編生成") { return false }
+    let planning = j.stage == "章構成"
+    if !planning && j.stage != "本文" && j.stage != "章要約" && j.stage != "物語状態" { return false }
+    let preserved = Set.new<str>()
+    if j.kind == "Series" {
+        if j.preserved_chapters is .Some(ids) {
+            for id in ids { let _ = preserved.insert(id.clone()) }
+        } else {
+            // Older jobs did not record the already written chapters. With
+            // no open slots, the saved target IDs are authoritative even if
+            // the configured goal was smaller than the original manuscript.
+            let goal = std.num.parse_u64(studio.get(w.project.meta,"目標章数")) ?? w.project.chapters.len()
+            let count = goal-std.num.min(goal,j.total)
+            for c in w.project.chapters {
+                if j.chapters.len() < j.total && preserved.len() == count { break }
+                if !j.chapters.contains(c.id) && (c.status == "Completed" || !c.body.is_empty()) {
+                    let _ = preserved.insert(c.id.clone())
+                }
+            }
+        }
+    }
+    let targets = Vec.new<str>()
+    for c in w.project.chapters {
+        if !preserved.contains(c.id) { targets.push(c.id.clone()) }
+    }
+    if targets.len()+preserved.len() != w.project.chapters.len() || (!planning && targets.len() < j.total) {
+        pause_chapters(mut w.job,"予定していた章が見つかりません。保存された章構成を確認し、元に戻すかジョブを作り直してください")
+        return true
+    }
+    if targets.len() > j.total {
+        let goal = j.total+preserved.len()
+        pause_chapters(mut w.job,"保存済みの章数が予定の${goal}章を超えました。章構成を確認し、予定に合わせるかジョブを作り直してください")
+        return true
+    }
+    let same = targets.len() == j.chapters.len()
+    if same {
+        for i in 0..targets.len() {
+            if targets[i] != j.chapters[i] { same = false; break }
+        }
+    }
+    if same && (!planning || targets.len() < j.total) { return false }
+    if !planning || targets.is_empty() || (for id in j.chapters { if !targets.contains(id) { break true } } else { false }) {
+        pause_chapters(mut w.job,"対象の章や順序が変わりました。保存された章構成を確認し、元に戻すかジョブを作り直してください")
+        return true
+    }
+    w.job.chapters = move targets
+    if w.job.chapters.len() == w.job.total {
+        w.job.chapter_id = w.job.chapters[0].clone()
+        w.job.stage = "本文"
+    }
     w.job.status = "Pending"
-    restart_sections(mut w.job,body)
+    restart_sections(mut w.job,"")
     true
 }

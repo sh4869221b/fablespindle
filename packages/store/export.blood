@@ -62,7 +62,11 @@ priv fn export_text_data(p:studio.Project,markdown:bool,named:bool) -> Vec<u8> {
 
 pub fn publish_named(s:ProjectStore,id:str,format:str,prefix:str) -> str
     needs { std.sys.Fs, std.sys.Clock } fails { Error } {
-    let p = load(s,id)?
+    publish_saved(s,load(s,id)?,format,prefix)?
+}
+
+priv fn publish_saved(s:ProjectStore,p:studio.Project,format:str,prefix:str) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     if p.chapters.is_empty() { fail Error { message:"書き出す章がありません" } }
     let ext = match format {
         "txt" => "txt",
@@ -70,7 +74,7 @@ pub fn publish_named(s:ProjectStore,id:str,format:str,prefix:str) -> str
         "epub" => "epub",
         _ => fail Error { message:"対応していない出力形式です" }
     }
-    let bytes = if ext == "epub" { epub_data(p, project_dir(s,id)?, std.sys.Clock.wall())? }
+    let bytes = if ext == "epub" { epub_data(p, project_dir(s,p.id)?, std.sys.Clock.wall())? }
         else { export_text_data(p,ext == "md",!prefix.trim().is_empty()) }
     let path = export_destination(s,p,ext,prefix)?
     try {

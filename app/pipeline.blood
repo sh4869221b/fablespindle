@@ -62,6 +62,8 @@ priv fn saved_step(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,j:studio
     }
     if b.work.jobs[i].status == "Paused" && studio.pending_plan(j) {
         notice(mut b.work,"「${job_title(b.work,j)}」の${j.stage}に手編集があります。処理状況から生成案を確認してください",false)
+    } else if j.status == "Paused" && !j.error.is_empty() {
+        notice(mut b.work,j.error,false)
     } else if j.status == "Completed" {
         notice(mut b.work,"${j.operation} が完了しました",false)
         refresh_search(mut b.work,disk)
@@ -263,10 +265,11 @@ priv fn skip_written(mut w:Work) -> bool {
     if n >= w.project.chapters.len() { return false }
     let c = w.project.chapters[n]
     if c.status != "Completed" && c.body.is_empty() { return false }
-    w.job.status = "Pending"
-    w.job.attempts = 0
-    w.job.source = ""
-    next_chapter(mut w.job)
+    if c.body.trim().is_empty() {
+        pause_chapters(mut w.job,"対象章が空のまま完成扱いです。本文か章の状態を確認してください")
+        return true
+    }
+    continue_written(mut w.job,c)
     true
 }
 
@@ -281,9 +284,10 @@ priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
             unlock(mut s,w.job)
             continue
         }
-        let revised = reset_changed_writing(mut w)
-        if revised { notice(mut s,"本文の変更を検出しました。変更した章の要約から作り直します",false) }
-        if revised || skip_written(mut w) || reset_changed_analysis(mut w) {
+        let planned = reconcile_chapters(mut w)
+        let revised = !planned && reset_changed_writing(mut w)
+        if revised { notice(mut s,"本文の変更を検出しました。現在の章に必要な要約と物語状態を確認します",false) }
+        if planned || revised || skip_written(mut w) || reset_changed_analysis(mut w) {
             s.committing.push(w.job.id.clone())
             send_disk(mut s,disk,.Checkpoint {project:w.project.clone(),job:w.job.clone(),runs:[]})
             continue

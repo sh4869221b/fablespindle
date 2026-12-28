@@ -12,6 +12,12 @@ pub struct Job {
     pub stage: str = ""
     pub chapter_id: str = ""
     pub chapters: Vec<str> = []
+    // Chapters already written when a full series was requested. They
+    // consume space in the manuscript but were never scheduled for writing.
+    pub preserved_chapters: Option<Vec<str>> = .None
+    // Analysis may use a different chapter subset. Keep the writing plan
+    // stable until all requested output formats have been published.
+    pub manuscript_chapters: Vec<str> = []
     pub cursor: u64 = 0
     pub total: u64 = 1
     pub batch_id: str = ""

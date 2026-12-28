@@ -262,7 +262,8 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 else if job.status == "Completed" {
                     refresh_search(mut b.work,disk)
                     notice(mut b.work,"一括制作の作品が完成しました",false)
-                } else if b.work.jobs[i].status == "Paused" { notice(mut b.work,"出力済みのファイルを残して一時停止しました",false) }
+                } else if job.status == "Paused" && !job.error.is_empty() { notice(mut b.work,job.error,false) }
+                else if b.work.jobs[i].status == "Paused" { notice(mut b.work,"出力済みのファイルを残して一時停止しました",false) }
                 else if b.work.jobs[i].status == "Cancelled" { notice(mut b.work,"残りの形式の出力を取り消しました",false) }
             },
             .Published { job,path } => {
