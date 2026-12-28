@@ -61,10 +61,7 @@ priv fn safe_switch(mut s:AppState, viewing_worker:bool = false) -> bool {
 priv fn recovery_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd:Action) -> bool needs { std.sys.Clock } {
     if cmd.id == "snapshot" || cmd.id == "backup" {
         if !has_project(b.work) || b.work.directory.is_empty() { return true }
-        let project = persistent_project(b.work)
-        b.work.dirty = false
-        b.work.due = 0
-        send_disk(mut b.work,disk,.Archive { project:move project, backup:cmd.id == "backup" })
+        write_work(mut b.work,disk,cmd.id == "backup",true)
     } else if cmd.id == "restore_menu" {
         if has_project(b.work) {
             let id = b.work.project.id.clone()

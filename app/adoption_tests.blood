@@ -1,0 +1,130 @@
+namespace app
+
+test "adopted text summary and state each reopen with their own draft before the save deadline" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-accept")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let db = store.open(root)?
+        let p = studio.Project {id:store.new_id()?,title:"港",chapters:[studio.Chapter {id:"c",title:"夏"}]}
+        store.save(db,p)?
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.enabled = true
+        scope {
+            let files = fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            b.work.settings.autosave = false
+            go(mut b,.Manuscript)
+            assert app.model.submit(models,mut b.work.model,.Load {device:0,backend:"fake",path:""})
+            app.model.answer(models,mut engine,"")?
+            let _ = tick(mut b,mut l,models,disk)
+            action(mut b,mut l,models,disk,Action {id:"generate"})?
+            let outputs = ["配達員は岬へ向かった。",response(.Summary),response(.State)]
+            for i in 0..outputs.len() {
+                app.model.answer(models,mut engine,outputs[i])?
+                let _ = tick(mut b,mut l,models,disk)
+                action(mut b,mut l,models,disk,Action {id:"accept"})?
+                // Drain only the disk queue. No timer tick, Ctrl+S or quit.
+                idle_disk(mut b,mut l,disk)?
+                assert b.work.dirty && b.work.due != 0
+                let fresh = store.open(root)?
+                assert store.load(fresh,p.id)?.chapters[0].body.is_empty()
+                let .Some(draft) = store.recovery(fresh,p.id)? else { assert false; return }
+                assert draft.chapters[0].body == outputs[0]
+                assert (i < 1) == draft.chapters[0].summary.is_empty()
+                assert (i < 2) == draft.chapters[0].state.is_empty()
+                let records = store.history(fresh,p.id)?
+                assert records[i].in_draft && history_status(records[i]).contains("下書き")
+            }
+            b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog == "recovery"
+            action(mut b,mut l,models,disk,Action {id:"recover"})?
+            assert b.doc.body == outputs[0] && studio.get(b.work.project.chapters[0].state,"現在地") == "岬の灯台"
+            let folder = std.path.join(b.work.directory,"manuscript")
+            let away = std.path.join(root,"unavailable")
+            std.sys.Fs.rename(folder,away)?
+            std.sys.write_text(folder,"blocked")?
+            action(mut b,mut l,models,disk,Action {id:"save"})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.dirty && store.recovery(db,p.id)?.is_some()
+            assert store.history(db,p.id)?[2].in_draft
+            std.sys.Fs.rename(folder,std.path.join(root,"obstruction"))?
+            std.sys.Fs.rename(away,folder)?
+            action(mut b,mut l,models,disk,Action {id:"save"})?
+            idle_disk(mut b,mut l,disk)?
+            assert store.recovery(db,p.id)?.is_none() && !b.work.dirty
+            let saved = store.load(db,p.id)?
+            assert saved.chapters[0].body == outputs[0] && studio.get(saved.chapters[0].summary,"要約") == "配達員が灯台に着く。"
+            assert studio.get(saved.chapters[0].state,"現在地") == "岬の灯台"
+            for g in store.history(db,p.id)? { assert !g.in_draft && g.status == "採用" }
+            assert draft_decisions(b.work).is_empty()
+        }
+    }
+}
+
+test "manual snapshot and backup refresh the library filter and both old and new manuscript searches" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-refresh")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let db = store.open(root)?
+        let p = studio.Project {id:store.new_id()?,title:"港",chapters:[studio.Chapter {id:"c",title:"夏",body:"古い桟橋"}]}
+        store.save(db,p)?
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        scope {
+            let files = fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            b.work.settings.autosave = false
+            for (command,word) in [("snapshot","新しい橋"),("backup","白い帆船")] {
+                b.work.filter = ""
+                b.work.search = b.doc.body.clone()
+                refresh_search(mut b.work,disk)
+                idle_disk(mut b,mut l,disk)?
+                assert b.work.hits.len() == 1 && library_order(b.work).len() == 1
+                b.work.project.title = "新題$command"
+                studio.set(mut b.work.project.meta,"タグ",command)
+                app.editor.select_all(mut b.doc)
+                app.editor.insert(mut b.doc,word)
+                edited_chapter(mut b)
+                action(mut b,mut l,models,disk,Action {id:command.clone()})?
+                idle_disk(mut b,mut l,disk)?
+                assert !b.work.dirty && b.work.nav.dialog == "archive" && !b.work.backup_path.is_empty()
+                dismiss(mut b)
+                go(mut b,.Library)
+                assert b.work.library[0].title == "新題$command" && b.work.hits.is_empty() && library_order(b.work).is_empty()
+                b.work.filter = "tag:$command"
+                b.work.search = word.clone()
+                refresh_search(mut b.work,disk)
+                idle_disk(mut b,mut l,disk)?
+                assert b.work.hits.len() == 1 && library_order(b.work) == [0u64]
+                go(mut b,.Manuscript)
+            }
+        }
+    }
+}

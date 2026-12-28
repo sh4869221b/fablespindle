@@ -48,13 +48,20 @@ priv fn persistent_project(s:AppState) -> studio.Project {
     project
 }
 
-priv fn write_work(mut s: AppState, disk: app.disk.Bus, backup: bool) {
+priv fn write_draft(mut s:AppState,disk:app.disk.Bus) {
+    let project = persistent_project(s)
+    let decisions = draft_decisions(s)
+    send_disk(mut s,disk,.Draft {project:move project,decisions:move decisions})
+}
+
+priv fn write_work(mut s: AppState, disk: app.disk.Bus, backup: bool, archive:bool=false) {
     if !has_project(s) { return }
     s.due = 0
     s.dirty = false
     let copy = persistent_project(s)
     let existing = !s.directory.is_empty()
-    send_disk(mut s,disk,.Save { project:move copy, existing, backup })
+    let decisions = draft_decisions(s)
+    send_disk(mut s,disk,.Save { project:move copy, existing, backup, archive, decisions:move decisions })
     notice(mut s,"保存中…",false)
 }
 
@@ -201,12 +208,17 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 } else { search_after_open(mut b,mut l) }
                 b.work.importing = false
             },
-            .Saved { id,directory,works } => {
+            .Saved { id,directory,works,archive,decisions } => {
                 refresh_search(mut b.work,disk)
                 b.work.library = move works
                 if b.work.project.id == id {
                     b.work.directory = move directory
-                    if !b.work.dirty { notice(mut b.work,"保存済み",false) }
+                    for g in mut b.work.history { if decisions.contains(g.id) { g.in_draft = false } }
+                    if !archive.is_empty() {
+                        b.work.backup_path = move archive
+                        dialog(mut b,"archive","保存したバックアップ","",0)
+                        notice(mut b.work,"バックアップを作成しました",false)
+                    } else if !b.work.dirty { notice(mut b.work,"保存済み",false) }
                 }
             },
             .Removed { id,works,warning } => {
@@ -249,15 +261,13 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
             .Drafted => {
                 if b.work.dirty { notice(mut b.work,"下書きを記録しました  ·  Ctrl S で保存",false) }
             },
-            .Discarded => notice(mut b.work,"保存済みの作品を使用します",false),
+            .Discarded(history) => {
+                b.work.history = move history
+                notice(mut b.work,"保存済みの作品を使用します",false)
+            },
             .Protected(cmd) => {
                 b.work.opening = false
                 if !b.work.quitting { b.work.action = move cmd }
-            },
-            .Archived(path) => {
-                b.work.backup_path = move path
-                dialog(mut b,"archive","保存したバックアップ","",0)
-                notice(mut b.work,"バックアップを作成しました",false)
             },
             .Snapshots(paths) => {
                 b.work.snapshots = move paths
@@ -467,8 +477,7 @@ priv fn tick(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk:
         if b.work.settings.autosave || b.work.directory.is_empty() { save(mut b.work,disk) }
         else {
             b.work.due = 0
-            let project = persistent_project(b.work)
-            send_disk(mut b.work,disk,.Draft(move project))
+            write_draft(mut b.work,disk)
             if b.work.quitting { b.work.dirty = false }
         }
         changed = true

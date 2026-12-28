@@ -1,16 +1,46 @@
 namespace store
 
-pub fn draft(s: ProjectStore, p: studio.Project) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+pub fn draft(s: ProjectStore, p: studio.Project, decisions:[studio.Generation] = []) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     let data = std.json.encode(p)
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
-            let _ = sql.exec("INSERT INTO drafts VALUES(?,?) ON CONFLICT(project_id) DO UPDATE SET data=excluded.data",
-                [sql.text(p.id), sql.text(data)])?
+            sql.tx_write(|mut tx:sql.Tx| -> () {
+                let _ = tx.exec(sql"INSERT INTO drafts VALUES(${p.id},$data) ON CONFLICT(project_id) DO UPDATE SET data=excluded.data")?
+                for g in decisions {
+                    if g.project_id != p.id || !g.in_draft { fail Error {message:"下書きと生成履歴の対象が一致しません"} }
+                    // The UI can queue another edit before receiving the last
+                    // save acknowledgement. Never demote that saved decision.
+                    let settled = g.clone()
+                    settled.in_draft = false
+                    let published = std.json.encode(settled)
+                    if tx.scalar<i64>(sql"SELECT count(*) FROM generations WHERE id=${g.id} AND project_id=${p.id} AND data=$published")? != 0 { continue }
+                    let record = std.json.encode(g)
+                    let changed = tx.exec(sql"INSERT INTO generations VALUES(${g.id},${p.id},${g.created},$record) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE generations.project_id=excluded.project_id")?
+                    if changed == 0 { fail Error {message:"別作品の生成履歴は更新できません"} }
+                }
+            })?
         }
     } catch {
+        Error {message} => fail Error {message},
         e => fail Error { message: "下書きを記録できませんでした: ${e}" }
     }
+}
+
+// Resolve the draft and its decisions in the same transaction. Do not scan
+// generation history for routine batch checkpoints which have no draft.
+priv fn finish_draft(mut tx:sql.Tx,id:str,discard:bool) needs {sql.Db} fails {sql.Error,std.json.Bad} {
+    if tx.scalar<i64>(sql"SELECT count(*) FROM drafts WHERE project_id=$id")? == 0 { return }
+    let marker = r#""in_draft":true"#
+    for row in tx.query_as<DataRow>(sql"SELECT data FROM generations WHERE project_id=$id AND instr(data,$marker)>0")? {
+        let g = std.json.decode<studio.Generation>(row.data)?
+        if !g.in_draft { continue }
+        g.in_draft = false
+        if discard { g.status = "下書きを破棄"; g.applied = "" }
+        let data = std.json.encode(g)
+        let _ = tx.exec(sql"UPDATE generations SET data=$data WHERE project_id=$id AND id=${g.id}")?
+    }
+    let _ = tx.exec(sql"DELETE FROM drafts WHERE project_id=$id")?
 }
 
 pub fn recovery(s: ProjectStore, id: str) -> Option<studio.Project> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
@@ -38,9 +68,10 @@ pub fn discard_draft(s: ProjectStore, id: str) needs { std.sys.Fs, std.sys.Clock
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
-            let _ = sql.exec("DELETE FROM drafts WHERE project_id=?", [sql.text(id)])?
+            sql.tx_write(|mut tx:sql.Tx| -> () { finish_draft(mut tx,id,true)? })?
         }
     } catch {
+        std.json.Bad {at,..} => fail Error {message:"下書きの生成履歴が不正です: $at"},
         e => fail Error { message: "下書きを破棄できませんでした: ${e}" }
     }
 }

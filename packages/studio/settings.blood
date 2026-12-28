@@ -66,5 +66,7 @@ pub struct Generation {
     pub tokens_sec: f64 = 0.0
     pub duration_us: i64 = 0
     pub status: str
+    // This decision belongs to the recoverable draft until the project is saved.
+    pub in_draft: bool = false
     pub created: i64 = 0
 }

@@ -55,6 +55,11 @@ test "a partial AI diff edits only the selected text, keeps the rejected change 
             assert b.work.history[0].before == "青い海。白い花。"
             assert b.work.history[0].applied == "赤い海。白い花。"
             assert b.work.history[0].output == "赤い海。黒い花。"
+            idle_disk(mut b,mut l,disk)?
+            let reopened = store.open(root)?
+            let .Some(draft) = store.recovery(reopened,p.id)? else { assert false; return }
+            assert draft.chapters[0].body == b.doc.body && store.load(reopened,p.id)?.chapters[0].body == original
+            assert store.history(reopened,p.id)?[0].in_draft
             action(mut b,mut l,models,disk,Action {id:"undo"})?
             assert b.doc.body == original
             action(mut b,mut l,models,disk,Action {id:"redo"})?

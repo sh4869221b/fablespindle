@@ -41,7 +41,14 @@ priv fn crash_project(root:str) needs { std.sys.Fs, std.sys.Random, std.sys.Cloc
         stage:"本文解析",status:"Failed",chapter_id:"two",error:"メモリ不足",position:3,attempts:1 }
     store.update_jobs(s,[waiting,failed],[])?
     p.chapters[1].body = "未保存の下書き。"
-    store.draft(s,p)?
+    studio.set(mut p.chapters[1].summary,"要約","帰港した。")
+    studio.set(mut p.chapters[1].state,"現在地","港")
+    let adopted = Vec.new<studio.Generation>()
+    for (operation,text) in [("単章生成","変更前の下書き。"),("推敲","未保存の下書き。"),("章要約","帰港した。"),("物語状態の更新","港")] {
+        adopted.push(studio.Generation {id:"draft-$operation",project_id:p.id.clone(),chapter_id:"two",
+            operation:operation.clone(),status:"採用",in_draft:true,applied:text.clone(),created:18+adopted.len().to_i64()})
+    }
+    store.draft(s,p,adopted)?
     // Simulate an interrupted next stage, including a tempting but incorrect
     // Completed checkpoint. The database must roll back every reference.
     let premature = batch.clone()
@@ -97,7 +104,7 @@ priv fn recover_project(root:str) needs { std.sys.Fs, std.sys.Clock, std.sys.Std
         fact.confidence != 90 || fact.start != 0 || fact.end != p.chapters[0].body.len() ||
         fact.evidence != p.chapters[0].body { fail sql.Error.Internal }
     let recorded = store.history(s,p.id)?
-    if recorded.len() != 2 || recorded[0].id != "completed-run" || recorded[0].job_id != "batch-running" ||
+    if recorded.len() != 6 || recorded[0].id != "completed-run" || recorded[0].job_id != "batch-running" ||
         recorded[0].batch_id != "test-batch" || recorded[0].chapter_id != "one" ||
         recorded[0].output != "完成稿。" || recorded[0].seed != 42 || recorded[0].status != "採用" { fail sql.Error.Internal }
     if recorded[1].id != "analysis-history" || recorded[1].job_id != fact.run_id ||
@@ -106,6 +113,13 @@ priv fn recover_project(root:str) needs { std.sys.Fs, std.sys.Clock, std.sys.Std
         recorded[1].context != fact.evidence || !recorded[1].output.contains(fact.evidence) { fail sql.Error.Internal }
     let .Some(draft) = store.recovery(s,p.id)? else { fail sql.Error.Internal }
     if draft.chapters.len() != 2 || draft.chapters[1].body != "未保存の下書き。" { fail sql.Error.Internal }
+    for i in 2..6 {
+        if !recorded[i].in_draft || recorded[i].chapter_id != "two" || recorded[i].status != "採用" { fail sql.Error.Internal }
+    }
+    if recorded[2].applied != "変更前の下書き。" || recorded[3].applied != draft.chapters[1].body ||
+        recorded[4].applied != studio.get(draft.chapters[1].summary,"要約") ||
+        recorded[5].applied != studio.get(draft.chapters[1].state,"現在地") ||
+        !p.chapters[1].summary.is_empty() || !p.chapters[1].state.is_empty() { fail sql.Error.Internal }
     let stored = store.jobs(s)?
     if stored.len() != 3 || (stored[0].status != "Running" && stored[0].status != "Paused") ||
         stored[0].id != "batch-running" { fail sql.Error.Internal }

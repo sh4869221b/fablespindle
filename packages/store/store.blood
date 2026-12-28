@@ -322,7 +322,7 @@ priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generatio
             let _ = tx.exec(sql"INSERT INTO generations VALUES(${g.id},$id,${g.created},$run_data) ON CONFLICT(id) DO UPDATE SET data=excluded.data")?
         }
         if job is .Some(j) { put_job(mut tx,j)? }
-        let _ = tx.exec(sql"DELETE FROM drafts WHERE project_id=$id")?
+        finish_draft(mut tx,id,false)?
     })?
 }
 
