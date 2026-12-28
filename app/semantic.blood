@@ -35,7 +35,11 @@ priv fn semantic_input(s:AppState,p:studio.Project,run:Run,opts:inference.Option
         operation!="本文の複数案" && operation!="指定章から続ける" {return .None}
     if run.record.prompt.len()+run.record.context.len()+opts.max_tokens.to_u64()+128>=opts.context.to_u64() {return .None}
     let current=outline_find(p,run.record.chapter_id)
-    let chapter=if run.kind.is_some() || run.mapping || !run.derivative.is_empty() {p.chapters.len()} else {current}
+    let existing_outline=run.kind==.Some(.Outline) && operation!="章構成を生成"
+    if existing_outline && current>=p.chapters.len() {return .None}
+    let chapter=if existing_outline {current}
+        else if run.kind.is_some() || run.mapping || !run.derivative.is_empty() {p.chapters.len()}
+        else {current}
     let query=studio.semantic.generation_query(p,current,run.record.prompt)
     if query.trim().is_empty() {return .None}
     .Some(app.model.SemanticInput {root:s.root.clone(),project:p.clone(),model:semantic_model(s),query,chapter})

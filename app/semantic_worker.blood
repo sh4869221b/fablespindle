@@ -46,6 +46,10 @@ priv fn search_embeddings(b:Bus,mut engine:inference.Engine,input:SemanticInput,
     try {store.semantic_store(cache,updates,removed)?} catch {
         store.Error {message}=>fail inference.Error {kind:.Generation,message}
     }
+    rank_embeddings(input,move hits)
+}
+
+priv fn rank_embeddings(input:SemanticInput,move hits:Vec<studio.semantic.Hit>) -> Vec<studio.semantic.Hit> {
     if input.chapter!=std.u64.MAX {return studio.context.semantic_rank(input.project,input.chapter,input.query,hits)}
     studio.semantic.sort(mut hits)
     hits[..std.num.min(hits.len(),12u64)].to_vec()
@@ -59,6 +63,10 @@ priv fn semantic_prompt(b:Bus,mut engine:inference.Engine,input:GroupInput,index
     let budget=std.num.min(2400u64,input.options.context.to_u64()-reserved)
     if budget<180 {return input.prompt.clone()}
     let hits=search_embeddings(b,mut engine,semantic,index)?
+    inject_semantic(b,input,index,semantic,hits,budget)
+}
+
+priv fn inject_semantic(b:Bus,input:GroupInput,index:u64,semantic:SemanticInput,hits:[studio.semantic.Hit],budget:u64) -> str {
     let name=std.path.file_name_in(std.path.host_flavor(),semantic.model) ?? semantic.model.clone()
     let addition=studio.context.semantic_context(hits,input.prompt,name,budget)
     if addition.is_empty() {return input.prompt.clone()}
