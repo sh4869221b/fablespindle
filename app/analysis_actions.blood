@@ -198,6 +198,7 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,_threshold:u32,existi
             if creating {
                 let name = new_entity_name(f)
                 if name.trim().is_empty() { fail store.Error { message:"設定の名前がありません" } }
+                if kind == "Event" { studio.chronology.preserve_event_links(mut p,name) }
                 p.entities.push(studio.Entity { id:store.new_id()?,kind:kind.clone(),name,created:now,updated:now })
                 target = p.entities.len()-1
             }

@@ -1,0 +1,64 @@
+namespace app
+
+test "event identity retains named predecessors and successors through rename, namesakes and reopening" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-event-ref")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let id = store.new_id()?
+        b.work.nav.page = .Timeline
+        b.work.project = studio.Project {id:id.clone(),title:"船",entities:[
+            studio.Entity {id:"end",kind:"Event",name:"到着"},
+            studio.Entity {id:"middle",kind:"Event",name:"寄港",fields:[
+                studio.Field {key:"先行イベント",value:"出発"}
+            ]},
+            studio.Entity {id:"start",kind:"Event",name:"出発"}
+        ]}
+        assert planning_action(mut b,Action {id:"planning-entity-field",name:"後続イベント",index:1})?
+        b.field.body = "到着"
+        assert planning_action(mut b,Action {id:"apply"})?
+        assert studio.chronology.events(b.work.project,"Story","","") == [2u64,1u64,0u64]
+        for i in [2u64,0u64] {
+            assert planning_action(mut b,Action {id:"planning-entity-name",index:i})?
+            b.field.body = if i == 2 { "旅立ち" } else { "帰港" }
+            assert planning_action(mut b,Action {id:"apply"})?
+            assert planning_action(mut b,Action {id:"planning-create",index:4})?
+            b.field.body = if i == 2 { "出発" } else { "到着" }
+            assert planning_action(mut b,Action {id:"apply"})?
+        }
+        store.save(db,b.work.project)?
+        b.work.project = store.load(store.open(temp.path())?,id)?
+        let middle = b.work.project.entities[1]
+        assert studio.get(middle.fields,"先行イベント") == "start"
+        assert studio.get(middle.fields,"後続イベント") == "end"
+        let detail = chronology_event_detail(b.work.project,middle)
+        assert detail.contains("先行イベント 旅立ち（ID start）") && detail.contains("後続イベント 帰港（ID end）")
+        assert studio.chronology.events(b.work.project,"Story","","") == [2u64,1u64,0u64,3u64,4u64]
+        assert studio.chronology.timeline_issues(b.work.project).is_empty()
+    }
+}
+
+test "event identity leaves originally ambiguous names unresolved until the reader selects an ID" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-event-ambiguous")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        let p = studio.Project {id:store.new_id()?,title:"船",entities:[
+            studio.Entity {id:"end",kind:"Event",name:"到着"},
+            studio.Entity {id:"a",kind:"Event",name:"出発"},studio.Entity {id:"b",kind:"Event",name:"出発"}
+        ]}
+        set_entity_field(mut p,0,"先行イベント","出発",1)
+        rename_entity(mut p,1,"旅立ち",2)
+        store.save(db,p)?
+        let saved = store.load(db,p.id)?
+        assert studio.chronology.events(saved,"Story","","") == [0u64,1u64,2u64]
+        assert chronology_event_detail(saved,saved.entities[0]).contains("要確認（出発）")
+        assert (for issue in studio.chronology.timeline_issues(saved) {
+            if issue.description.contains("特定できません") { break true }
+        } else { false })
+        set_entity_field(mut saved,0,"先行イベント","a",3)
+        assert studio.chronology.events(saved,"Story","","") == [1u64,0u64,2u64]
+        assert studio.chronology.timeline_issues(saved).is_empty()
+    }
+}

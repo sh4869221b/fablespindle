@@ -32,6 +32,9 @@ pub struct Entity {
     pub name: str = ""
     pub fields: Vec<Field> = []
     pub links: Vec<Link> = []
+    // A name with several possible event targets must remain unbound even
+    // if a rename later happens to leave a single namesake.
+    pub ambiguous_events:Vec<Field> = []
     pub created: i64 = 0
     pub updated: i64 = 0
 }
