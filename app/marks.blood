@@ -69,8 +69,8 @@ priv fn mark_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         return true
     }
     if applying && key == "mark-new" {
-        let text = b.field.body.trim()
-        if text.is_empty() { fail store.Error {message:"内容を入力してください"} }
+        let text = if kinds[i] == "Note" { b.field.body.clone() } else { b.field.body.trim() }
+        if text.trim().is_empty() { fail store.Error {message:"内容を入力してください"} }
         let m = studio.Mark {id:store.new_id()?,kind:kinds[i].clone(),text,start,end}
         b.work.project.chapters[n].marks.push(move m)
         let last = b.work.project.chapters[n].marks.len()-1
@@ -82,8 +82,8 @@ priv fn mark_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         if cmd.id == "mark-edit" { input(mut b,"目印の内容","mark-update",i,m.text); return true }
         if cmd.id == "mark-jump" { dismiss(mut b); jump_mark(mut b,mut l,m); return true }
         if applying {
-            let text = b.field.body.trim()
-            if text.is_empty() { fail store.Error {message:"内容を入力してください"} }
+            let text = if m.kind == "Note" { b.field.body.clone() } else { b.field.body.trim() }
+            if text.trim().is_empty() { fail store.Error {message:"内容を入力してください"} }
             b.work.project.chapters[n].marks[i].text = text
             dismiss(mut b)
         } else if cmd.id == "mark-move" {

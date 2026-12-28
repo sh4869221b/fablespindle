@@ -185,6 +185,17 @@ pub fn input(mut b: Book, title: str, key: str, index: u64, value: str) {
     app.editor.select_all(mut b.field)
 }
 
+pub fn multiline(b:Book) -> bool {
+    if b.mode != .Form { return false }
+    if b.field.body.contains("\n") || b.field.body.contains("\r") || b.field.preedit.contains("\n") { return true }
+    match b.work.nav.key {
+        "profile-text" | "mark-new" | "mark-update" | "note" | "planning-idea" | "planning-entity-field" |
+        "summary_edit_value" | "state_edit_value" | "plot_edit_value" => true,
+        "outline_edit_value" => b.work.nav.title != "タイトル",
+        _ => false
+    }
+}
+
 pub fn activate(mut s: AppState, n: u64) {
     if !app.ui.selectable(s.frame,n) || !app.ui.visible(s.frame,n) { return }
     let item = s.frame.items[n]

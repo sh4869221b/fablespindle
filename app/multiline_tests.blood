@@ -1,0 +1,103 @@
+namespace app
+
+test "multiline profile prompts keep the lines around a Japanese IME edit selected with the pointer or arrows" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,
+        app.paint.Cairo,app.wire.Unix,app.keys.Xkb,std.os.Libc,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-profile-lines")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let s = store.open(root)?
+        let c = app.wire.open(-1)?
+        defer app.wire.close(c)
+        let w = map_window(880)
+        let pixels = app.wire.buffer(w)?
+        defer app.wire.release(pixels)
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let b = Book {doc:app.editor.new("原稿"),field:app.editor.new("")}
+        let ctl = Controls {focus:true,ime:app.ime.Input {active:true,entered:true,serial:1}}
+        let l = app.layout.Layout {}
+        b.work.enabled = true
+        scope {
+            let files = fork { provide {std.mem.Arena} {app.disk.run(disk,root)} }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"profile-select"})?
+            action(mut b,mut l,models,disk,Action {id:"profile-new"})?
+            b.field = app.editor.new("情景")
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            arrange(mut b,w)
+            assert b.work.nav.key == "profile-text" && text_target(b) && multiline(b)
+            assert receive_paste(mut b,mut l,ctl.ime,.Some("　朝の港。"))
+            assert desktop_key(mut b,mut l,65293,0,false,true)
+            assert receive_paste(mut b,mut l,ctl.ime,.Some("海を見る。\n夜の山。\n"))
+            let original = b.field.body.clone()
+            assert desktop_key(mut b,mut l,65360,0,true,false)
+            let top = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+            assert desktop_key(mut b,mut l,65364,0,false,false)
+            let second = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+            assert second.y == top.y+app.layout.FIELD_STEP && b.field.cursor == "　朝の港。\n".len()
+            assert desktop_key(mut b,mut l,65362,0,false,false) && b.field.cursor == 0
+            ctl.pointer = app.layout.Point {x:second.x,y:second.y+8.0}
+            let click = app.wire.Event {id:w.pointer,opcode:3,data:app.wire.words([1,0,272,1]).into_vec()}
+            assert desktop_pointer(c,w,mut ctl,mut b,mut l,click)?
+            assert desktop_key(mut b,mut l,65363,0,false,true)
+            assert app.editor.selected(b.field) == "海"
+            assert send_clause(c,mut ctl.ime,mut b.field,"みなと",3,9)?
+            let composing = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+            assert composing.y == second.y && composing.x > second.x && b.field.body == original
+            ctl.ime.pending = app.ime.Pending {commit:.Some("港")}
+            assert app.ime.event(c,mut ctl.ime,mut b.field,app.wire.Event {id:w.input,opcode:5,data:app.wire.words([1]).into_vec()},true)?
+            let expected = "　朝の港。\n港を見る。\n夜の山。\n"
+            assert b.field.body == expected && b.doc.body == "原稿"
+            arrange(mut b,w)
+            let found = false
+            for node in access_nodes(b,true) {
+                if node.role == app.a11y.ROLE_ENTRY && node.state & app.a11y.EDITABLE != 0 {
+                    assert node.state & app.a11y.MULTI_LINE != 0 && node.state & app.a11y.SINGLE_LINE == 0
+                    assert node.caret == 7 && node.value == expected
+                    found = true
+                }
+            }
+            assert found
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            assert store.settings(s)?.prompts[0].text == expected
+            action(mut b,mut l,models,disk,Action {id:"profile-edit"})?
+            assert b.field.body == expected && app.editor.selected(b.field) == expected
+        }
+    }
+}
+
+test "long notes reveal offscreen lines and Shift Up selects across a blank line without losing whitespace" {
+    provide {std.sys.Host,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,app.paint.Cairo,app.wire.Unix} {
+        let w = map_window(680)
+        let pixels = app.wire.buffer(w)?
+        defer app.wire.release(pixels)
+        let b = Book {doc:app.editor.new("港"),field:app.editor.new("")}
+        b.work.enabled = true
+        b.work.project = studio.Project {id:"p",title:"日記",chapters:[studio.Chapter {id:"c",title:"一日目",body:"港"}]}
+        let l = app.layout.Layout {}
+        let ctl = Controls {focus:true}
+        go(mut b,.Manuscript)
+        assert mark_action(mut b,mut l,Action {id:"mark-add",index:2})?
+        let note = "　一行目。\n${"長いノート。\n".repeat(12)}\n最後の行"
+        assert receive_paste(mut b,mut l,ctl.ime,.Some(note.clone()))
+        arrange(mut b,w)
+        let last = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+        assert l.field.first > 0
+        assert app.layout.field_hit(l.field,last.x,last.y+8.0) == .Some(note.len())
+        assert desktop_key(mut b,mut l,65362,0,false,true)
+        assert app.editor.selected(b.field) == "\n最後の行"
+        for _ in 0..14 { assert desktop_key(mut b,mut l,65362,0,false,true) }
+        let top = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+        assert top.y < last.y && l.field.first == 0 && app.editor.selected(b.field) == note
+        assert mark_action(mut b,mut l,Action {id:"apply"})?
+        assert mark_action(mut b,mut l,Action {id:"mark-edit"})?
+        assert b.field.body == note && b.doc.body == "港"
+    }
+}
