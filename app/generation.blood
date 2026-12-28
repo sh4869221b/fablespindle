@@ -288,7 +288,7 @@ priv fn result_status(mut run: Run, model:app.model.Manager, p:studio.Project,j:
         return []
     }
     if run.kind is .Some(kind) {
-        let out = try { studio.ai.validate(kind,run.multiple,model.output,p,state_change(j,run),run.selected_key,run.proposal_form)? } catch {
+        let out = try { studio.ai.validate(kind,run.multiple,model.output,p,state_change(j,run),run.selected_key,run.proposal_form,run.entity_id)? } catch {
             studio.ai.Invalid { message,.. } => { run.record.status = message; return [] }
         }
         return out

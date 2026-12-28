@@ -1,5 +1,37 @@
 namespace app
 
+test "story bible refinement checks retained first and other appearances in both directions before renaming or linking" {
+    provide {std.sys.Host} {
+        let b = selection_book("港に着く。")
+        b.work.project.chapters.push(studio.Chapter {id:"late",title:"出港"})
+        b.work.project.entities = [studio.Entity {id:"hero",name:"水先人",kind:"Character"}]
+        for changed in ["登場章","初登場章"] {
+            let previous = if changed == "登場章" { "late" } else { "c" }
+            let updated = if changed == "登場章" { "港" } else { "出港" }
+            studio.set(mut b.work.project.entities[0].fields,"初登場章",previous)
+            studio.set(mut b.work.project.entities[0].fields,"登場章",previous)
+            let full = setting_response(.Character,"Character","新しい名前",changed,updated)
+            let output = if changed == "登場章" { full.replace("\"初登場章\":\"港\"","\"初登場章\":\"なし\"") }
+                else { full.replace("\"登場章\":\"港\"","\"登場章\":\"なし\"") }
+            let j = request_job(b.work,.Some(.Character),"詳細化")?
+            let (run,_) = prepare_run(b.work,.Some(.Character),"詳細化",j)?
+            b.work.model.output = output
+            assert result_status(mut run,b.work.model,b.work.project,j).is_empty()
+            assert run.record.status.contains("初登場章")
+            let choices = studio.ai.validate(.Character,false,b.work.model.output,b.work.project,.Required,"","Character")?
+            assert (try apply_planning(mut b.work,.Character,"詳細化","hero",choices[0])).is_err()
+            assert b.work.project.entities[0].name == "水先人" && !b.work.dirty
+            assert studio.get(b.work.project.entities[0].fields,changed) == previous
+        }
+        let good = setting_response(.Character,"Character","船長","登場章","出港")
+            .replace("\"初登場章\":\"港\"","\"初登場章\":\"なし\"")
+        let choices = studio.ai.validate(.Character,false,good,b.work.project,.Required,"","Character")?
+        apply_planning(mut b.work,.Character,"詳細化","hero",choices[0])?
+        assert studio.get(b.work.project.entities[0].fields,"初登場章") == "c"
+        assert studio.get(b.work.project.entities[0].fields,"登場章") == "late"
+    }
+}
+
 test "explicit first appearances cannot be silently overwritten by earlier references or chapters after review" {
     provide {std.sys.Host} {
         for form in ["Character","Item"] {
