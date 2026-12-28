@@ -98,10 +98,28 @@ priv fn bar(mut f: app.ui.Frame, s: AppState) {
     }
 }
 
+// The footer tracks a live worker even while the editor displays a
+// different book. Its stage and totals must refer to the same job.
+priv fn status_job(s:AppState) -> u64 {
+    let current = current_work_job(s)
+    let fallback = s.jobs.len()
+    for i in 0..s.workers.len() {
+        if i < s.model.group.len() && s.model.group[i].done { continue }
+        let n = studio.job_index(s.jobs,s.workers[i].record.job_id)
+        if n == s.jobs.len() || s.jobs[n].status != "Running" { continue }
+        if s.jobs[n].id == current { return n }
+        if fallback == s.jobs.len() || s.jobs[n].id == s.running { fallback = n }
+    }
+    if fallback < s.jobs.len() { return fallback }
+    let n = studio.job_index(s.jobs,s.running)
+    if n < s.jobs.len() && s.jobs[n].status == "Running" { return n }
+    s.jobs.len()
+}
+
 priv fn status_bar(mut f: app.ui.Frame, s: AppState) {
     let y = f.height-app.ui.footer_height(f.width)+2.0
     let width = f.width-24.0
-    let active = studio.job_index(s.jobs,if has_project(s) && !s.workers.is_empty() { current_work_job(s) } else { s.running.clone() })
+    let active = status_job(s)
     let count = queue_count(s)
     let running = 0u64
     for job in s.jobs { if job.status == "Running" { running += 1 } }

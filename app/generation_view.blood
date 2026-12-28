@@ -178,7 +178,7 @@ priv fn work_progress(mut f:app.ui.Frame,s:AppState,mut y:f64) {
     let status = if slot.done { group_slot_status(slot) } else { job_label(job.status) }
     let stage = if job.kind == "Batch" { job_stage_label(job) }
         else { "${job.stage}   ${std.num.min(job.total,job.cursor+1)}/${job.total} 章" }
-    caption(mut f,.Center,mut y,"$stage   ·   $status   ·   ${stats.generated_tokens} tokens    ${job_rate(s,job)} tok/s")
+    caption(mut f,.Center,mut y,"$stage   ·   $status   ·   ${stats.generated_tokens} tokens    ${job_rate(s,job)} tok/s${job_elapsed(s,job)}")
     if job.stage == "本文" {
         let text = slot.output
         let start = text.floor_char_boundary(text.len()-std.num.min(360u64,text.len()))
