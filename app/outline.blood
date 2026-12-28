@@ -359,6 +359,7 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
             }
             b.work.project.chapters[n] = move ch
             let _ = b.work.project.chapters.try_remove(n+1)
+            move_plan_references(mut b.work.project,other.id,b.choices[0])
         } else {
             needs_review = shift_references(mut b.work.project,n,ChapterChange {})
             let _ = b.work.project.chapters.try_remove(n)
@@ -447,6 +448,10 @@ priv fn outline_action(mut b:Book,mut l:app.layout.Layout,cmd:Action)->bool
             b.work.project.chapters[n].updated = now
             try { b.work.project.chapters.insert(n+1,move next)? } catch {
                 _ => fail store.Error { message:"章の追加位置が見つかりません" }
+            }
+            if split == 0 && !original.body.is_empty() {
+                let target = b.work.project.chapters[n+1].id.clone()
+                move_plan_references(mut b.work.project,original.id,target)
             }
             editor_for(mut b,mut l,n+1)
         } else { return false }

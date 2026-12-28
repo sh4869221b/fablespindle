@@ -149,6 +149,7 @@ priv fn explicit_id(text:str,id:str) -> bool {
 }
 
 priv fn focus_link(mut plan:PlanFocus,link:studio.PlanReference) {
+    if link.parent.is_some() { return }
     if link.chapter {
         let _ = plan.chapters.insert(link.id.clone())
         let _ = plan.titles.insert(link.name.clone())
@@ -358,6 +359,17 @@ fn chapter_mentioned(chapter: studio.Chapter, value: str) -> bool {
 }
 
 fn summaries(mut text: str, limit: u64, p: studio.Project, chapter: u64, instruction: str, scores: [u32],plan:PlanFocus) {
+    let form = studio.plot_template(p)
+    let cap = if chapter > 0 { text.len()+(limit-text.len())/2 } else { limit }
+    for link in p.plot_refs {
+        if link.parent is .Some(parent) && studio.visible_reference(link,form) {
+            // Only local sources may publish an ID= marker for new proposals.
+            let before = text.len()
+            line(mut text,cap,"[親作品の章（採用時） / 作品=${parent.project_id} / 章=${link.id}]",
+                "「${parent.title}」${link.name}",128)
+            if text.len() > before { fields(mut text,cap,parent.summary,240,true) }
+        }
+    }
     let end = std.num.min(chapter,p.chapters.len())
     let recent = end
     while recent > 0 {

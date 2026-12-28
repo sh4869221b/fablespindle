@@ -39,15 +39,29 @@ priv fn replace_plan_refs(mut previous:Vec<studio.PlanReference>,next:[studio.Pl
     for link in next { previous.push(link.clone()) }
 }
 
+priv fn move_plan_references(mut p:studio.Project,from:str,to:str) {
+    for link in mut p.plot_refs {
+        if link.chapter && link.parent.is_none() && link.id == from { link.id = to.clone() }
+    }
+    for chapter in mut p.chapters {
+        for link in mut chapter.outline_refs {
+            if link.chapter && link.parent.is_none() && link.id == from { link.id = to.clone() }
+        }
+    }
+}
+
 priv fn plan_reference_view(mut f:app.ui.Frame,area:app.ui.Region,p:studio.Project,mut y:f64,refs:[studio.PlanReference]) {
     let seen = Set.new<str>()
     let form = studio.plot_template(p)
     for link in refs {
-        if !studio.visible_reference(link,form) || seen.contains(link.id) { continue }
+        let key = if link.parent is .Some(parent) { "${parent.project_id}/${link.id}" } else { "/${link.id}" }
+        if !studio.visible_reference(link,form) || seen.contains(key) { continue }
         if seen.is_empty() { caption(mut f,area,mut y,"採用した参照先") }
-        let _ = seen.insert(link.id.clone())
+        let _ = seen.insert(move key)
         let name = "参照先なし（採用時：${link.name}）"
-        if link.chapter {
+        if link.parent is .Some(parent) {
+            name = "親作品「${parent.title}」（作品ID ${parent.project_id}）の章「${link.name}」（採用時）"
+        } else if link.chapter {
             let n = outline_find(p,link.id)
             if n < p.chapters.len() { name = chapter_heading(n,p.chapters[n].title) }
         } else {

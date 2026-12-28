@@ -46,10 +46,18 @@ pub struct Mark {
 }
 
 @derive(std.Json)
+pub struct ParentChapter {
+    pub project_id:str
+    pub title:str
+    pub summary:Vec<Field> = []
+}
+
+@derive(std.Json)
 pub struct PlanReference {
     pub id:str
     pub name:str
     pub chapter:bool = false
+    pub parent:Option<ParentChapter> = .None
     pub keys:Vec<str> = []
 }
 

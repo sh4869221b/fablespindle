@@ -17,12 +17,29 @@ pub fn derive_project(s:ProjectStore,id:str,relation:str,plot:[studio.Field],exp
         }
         p.initial_state = move state
     }
-    if relation == "別視点版" || relation == "別の結末" || relation == "改稿版" {
+    let copy_chapters = relation == "別視点版" || relation == "別の結末" || relation == "改稿版"
+    if copy_chapters {
         p.chapters = source.chapters.clone()
         p.entities = source.entities.clone()
         for c in mut p.chapters { c.status = "Draft"; c.analyzed = false }
     } else { p.entities = studio.reusable_entities(source,false) }
     for field in plot { p.plot.push(field.clone()) }
-    p.plot_refs = refs.clone()
+    for ref in refs {
+        let link = ref.clone()
+        if link.chapter {
+            let n = for i in 0..source.chapters.len() {
+                if source.chapters[i].id == link.id { break i }
+            } else { fail Error {message:"派生元で参照した章がありません。プロットを生成し直してください"} }
+            // A standalone child can outlive its parent. Keep the approved
+            // summary at creation, without copying a manuscript or stale data.
+            if !copy_chapters {
+                link.parent = .Some(studio.ParentChapter {project_id:source.id.clone(),title:source.title.clone(),
+                    summary:studio.current_summary(source.chapters[n])})
+            }
+        } else if !(for e in source.entities { if e.id == link.id { break true } } else { false }) {
+            fail Error {message:"派生元で参照した設定がありません。プロットを生成し直してください"}
+        }
+        p.plot_refs.push(move link)
+    }
     import_copy(s,p,[],project_dir(s,id)?,false)?
 }
