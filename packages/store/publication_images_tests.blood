@@ -39,6 +39,15 @@ test "EPUB import checks a cover without a manifest designation and a frontispie
     }
 }
 
+test "Markdown inline examples and incomplete destinations never consume the next line's image" {
+    let live = "![図](<assets/epub/page.png>)"
+    for before in ["![未完](<assets/epub/broken.png","<!-- $live -->","`$live`"] {
+        let images = inline_images("例 $before\r\n$live",true)
+        assert images.len() == 1 && images[0].path == "assets/epub/page.png"
+        assert images[0].start == "例 $before\r\n".len()
+    }
+}
+
 test "Markdown resolves both EPUB images from ordinary and batch destinations without editing code or source" {
     provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
         let temp = std.test.TempDir.with_prefix("spindle-markdown-materials")?
@@ -57,7 +66,12 @@ test "Markdown resolves both EPUB images from ordinary and batch destinations wi
         let example = "![例](<assets/epub/OPS/missing.gif>)"
         let code = "\r\n~~~~\r\n$example\r\n~~~~\r\n`$example`\n    $example\n\\$example"
         code.push("\n\n<pre class=\"example\">\n\n$example\n</pre>\n<!--\n$example\n-->")
+        code.push("\n\n説明 <!-- $example --> 注釈 <!-- $example -->")
+        code.push("\n説明 <!-- 補足\r\n$example\r\n--> 続き")
+        code.push("\n\n範囲 `例示\n$example` の終わり")
         p.chapters[0].body.push(code)
+        let live = "![朝](<assets/epub/OPS/朝.gif>)"
+        p.chapters[0].body.push("\n\n例 $live <!-- $live --> $live\n`<!--` $live\n\\<!-- $live -->")
         save(s,p)?
         let md = publish_text(s,p.id,true)?
         let job = studio.Job {id:new_id()?,project_id:p.id.clone(),operation:"Batch",ordinal:1,
@@ -69,6 +83,8 @@ test "Markdown resolves both EPUB images from ordinary and batch destinations wi
         for path in [md,ordered] {
             let text = std.sys.Fs.read_text(path)?
             assert text.contains(code)
+            let link = "![朝](<../assets/epub/OPS/朝.gif>)"
+            assert text.contains("例 $link <!-- $live --> $link\n`<!--` $link\n\\<!-- $link -->")
             let exports = std.path.parent_view(path) ?? fail Error {message:"出力先がありません"}
             for link in ["../assets/epub/OPS/朝.gif","../assets/epub/OPS/夜%20%23%25.gif"] {
                 assert text.contains("](<$link>)")

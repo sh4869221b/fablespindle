@@ -74,12 +74,19 @@ priv struct InlineImage {
 }
 
 // Publication and archive checks must interpret the same local Markdown references.
-priv fn inline_images(line:str) -> Vec<InlineImage> {
+priv fn inline_images(line:str,skip_comments:bool=false) -> Vec<InlineImage> {
     let images = Vec.new<InlineImage>()
     if !line.contains("](<assets/epub/") { return images }
     let i = 0u64
     while i < line.len() {
         if line.byte(i) == 92 { i += 2; continue }
+        if skip_comments && line.byte(i) == 60 && line[i..].starts_with("<!--") {
+            let close = line[i+4..].find("-->") ?? line.len()
+            if close < line.len() {
+                i += 4+close+3
+                continue
+            }
+        }
         if line.byte(i) == 96 {
             let start = i
             while i < line.len() && line.byte(i) == 96 { i += 1 }
@@ -99,6 +106,8 @@ priv fn inline_images(line:str) -> Vec<InlineImage> {
         let path = close+3
         let end = path+(line[path..].find(">)") ?? line.len()-path)
         if end >= line.len() { break }
+        // A destination in angle brackets cannot continue on another line.
+        if line[path..end].contains("\n") || line[path..end].contains("\r") { i = path; continue }
         images.push(InlineImage {start:i,end:end+2,path:line[path..end].clone(),alt:line[label..close].clone()})
         i = end+2
     }
