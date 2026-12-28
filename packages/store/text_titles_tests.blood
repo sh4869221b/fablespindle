@@ -1,5 +1,26 @@
 namespace store
 
+test "Markdown keeps indented ATX and setext blocks inside list items across blank lines" {
+    for item in ["- 項目\n\n  ## 補足\n  内容","1. 項目\n   ## 補足\n   内容",
+        "- 項目\n\n  内側\n  ---\n  内容","- 項目\n  - 小項目\n\n  ## 補足\n  内容"] {
+        let (_,chapters) = import_file_layout("# 本\n\n## 朝\n$item\n\n## 夜\n本文",true,"本")
+        assert chapters.len() == 2 && chapters[0].title == "朝" && chapters[1].title == "夜"
+        assert chapters[0].body == "$item\n\n"
+    }
+    let (_,top) = import_file_layout("# 本\n\n## 朝\n- 項目\n\n ## 夜\n本文",true,"本")
+    assert top.len() == 2 && top[1].title == "夜"
+}
+
+test "Markdown setext consumes the entire title paragraph with its soft line breaks" {
+    let (title,chapters) = import_file_layout("# 本\n\n長い章題の\n続き\n---\n本文",true,"本")
+    assert title == "本" && chapters.len() == 1
+    assert chapters[0].title == "長い章題の\n続き" && chapters[0].body == "本文"
+    let (book,other) = import_file_layout(" 海路\n 旅の記録\n===\n\n 朝の港\n 出発\n---\n船。\n\n夕暮れ\n帰港\n---\n島。",true,"本")
+    assert book == "海路\n旅の記録" && other.len() == 2
+    assert other[0].title == "朝の港\n出発" && other[0].body == "船。\n\n"
+    assert other[1].title == "夕暮れ\n帰港" && other[1].body == "島。"
+}
+
 test "Markdown leaves list and quotation continuations before thematic breaks inside the original chapter" {
     for item in ["- 項目\n  続き","1. 項目\n   説明\n   続き","* 項目\n続き","> 引用\n続き"] {
         let (title,chapters) = import_file_layout("# 本\n\n## 朝\n$item\n---\n## 夜\n本文",true,"本")
@@ -65,9 +86,9 @@ test "Markdown chapters accept indented ATX and setext titles without promoting 
         assert p.title == "海の旅" && p.chapters.len() == 2
         assert p.chapters[0].title == "朝" && p.chapters[0].body == examples
         assert p.chapters[1].title == "夜" && p.chapters[1].body == "帰宅した。\n"
-        std.sys.write_text(path,"朝\n===\n船を出す。\n夜\n===\n島に着く。")?
+        std.sys.write_text(path,"朝\n===\n船を出す。\n\n夜\n===\n島に着く。")?
         let two = import_text(db,path)?
-        assert two.chapters.len() == 2 && two.chapters[0].body == "船を出す。\n" && two.chapters[1].title == "夜"
+        assert two.chapters.len() == 2 && two.chapters[0].body == "船を出す。\n\n" && two.chapters[1].title == "夜"
         std.sys.write_text(path,"# 船\n\n## 朝\n\n出発。\n\n  ## 夜\n到着。")?
         let mixed = import_text(db,path)?
         assert mixed.chapters.len() == 2 && mixed.chapters[1].title == "夜"

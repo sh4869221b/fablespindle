@@ -38,17 +38,15 @@ priv fn markdown_indent(line:str) -> u64 {
 }
 
 priv fn markdown_heading(line: str) -> (u64,str) {
-    let start = markdown_indent(line)
-    if start > 3 { return (0,"") }
-    let n = start
-    while n < line.len() && n-start < 6 && line.byte(n) == 35 { n += 1 }
-    if n == start || n == line.len() || (line.byte(n) != 32 && line.byte(n) != 9) { return (0,"") }
+    let n = 0u64
+    while n < line.len() && n < 6 && line.byte(n) == 35 { n += 1 }
+    if n == 0 || n == line.len() || (line.byte(n) != 32 && line.byte(n) != 9) { return (0,"") }
     let title = line[n..].trim()
     // Closing ATX hashes are optional. Retain literal hashes in the title.
     let end = title.len()
     while end > 0 && title.byte(end-1) == 35 { end -= 1 }
     let name = if end < title.len() && end > 0 && title.byte(end-1) == 32 { title[..end].trim() } else { title }
-    if name.is_empty() { (0,"") } else { (n-start,move name) }
+    if name.is_empty() { (0,"") } else { (n,move name) }
 }
 
 priv fn markdown_underline(line:str) -> u64 {
@@ -77,46 +75,100 @@ priv fn markdown_rule(label:str) -> bool {
     false
 }
 
-priv fn markdown_container(label:str) -> bool {
-    if label.is_empty() { return false }
-    if label.starts_with(">") { return true }
-    let first = label.byte(0)
-    let at = 0u64
-    while at < label.len() && at < 9 && label.byte(at) >= 48 && label.byte(at) <= 57 { at += 1 }
-    if at == 0 {
-        if first != 42 && first != 43 && first != 45 { return false }
-    } else if at == label.len() || (label.byte(at) != 46 && label.byte(at) != 41) { return false }
-    at+1 == label.len() || label.byte(at+1) == 32 || label.byte(at+1) == 9
+// The outer list's content column distinguishes an indented continuation
+// (also after a blank line) from a new top-level heading.
+priv fn markdown_list_column(line:str,start:u64) -> u64 {
+    let at = start
+    while at < line.len() && at-start < 9 && line.byte(at) >= 48 && line.byte(at) <= 57 { at += 1 }
+    if at >= line.len() { return 0 }
+    let marker = line.byte(at)
+    if at == start {
+        if marker != 42 && marker != 43 && marker != 45 { return 0 }
+    } else if marker != 46 && marker != 41 { return 0 }
+    at += 1
+    if at == line.len() { return at+1 }
+    if line.byte(at) == 9 { return 4 }
+    if line.byte(at) != 32 { return 0 }
+    let content = at
+    while content < line.len() && line.byte(content) == 32 { content += 1 }
+    if content-at > 4 || content == line.len() { at+1 } else { content }
 }
 
-// Setext is a paragraph heading. A list or quote may continue across
-// several lines without repeating its marker, up to the next block.
-priv fn markdown_continuation(lines:[str],row:u64) -> bool {
-    let i = row
-    while i > 0 {
-        i -= 1
+priv struct MarkdownSection {
+    first:u64
+    last:u64
+    level:u64
+    title:str
+}
+
+// Keep source ranges so that counting headings and consuming their text
+// agree. Unselected subheadings are left in the original body verbatim.
+priv fn markdown_sections(lines:[str]) -> Vec<MarkdownSection> {
+    let sections = Vec.new<MarkdownSection>()
+    let fence = ""
+    let list = 0u64
+    let continuation = false
+    let paragraph = std.u64.MAX
+    for i in 0..lines.len() {
         let line = lines[i]
+        let indent = markdown_indent(line)
         let label = line.trim()
-        if label.is_empty() || markdown_rule(label) || markdown_underline(line) != 0 ||
-            !markdown_fence(line,"").is_empty() { break }
-        let (level,_) = markdown_heading(line)
-        if level != 0 { break }
-        if markdown_indent(line) <= 3 && markdown_container(label) { return true }
-    }
-    false
-}
+        let next = markdown_fence(line,fence)
+        let code = !fence.is_empty() || !next.is_empty()
+        if !next.is_empty() && fence.is_empty() && indent < list { list = 0 }
+        fence = next
+        if code || label.is_empty() {
+            paragraph = std.u64.MAX
+            continuation = false
+            continue
+        }
+        if indent > 3 || (list != 0 && indent >= list) {
+            paragraph = std.u64.MAX
+            continuation = list != 0
+            continue
+        }
 
-// Look ahead only from a text line outside code.
-priv fn markdown_section(lines:[str],i:u64) -> (u64,str,bool) {
-    let line = lines[i]
-    let (level,name) = markdown_heading(line)
-    if level != 0 || i+1 >= lines.len() { return (level,move name,false) }
-    let underline = markdown_underline(lines[i+1])
-    if underline == 0 || markdown_indent(line) > 3 || markdown_underline(line) != 0 { return (0,"",false) }
-    let label = line.trim()
-    if label.is_empty() || markdown_rule(label) || markdown_container(label) ||
-        markdown_continuation(lines,i) { return (0,"",false) }
-    (underline,move label,true)
+        let underline = markdown_underline(line)
+        if underline != 0 && paragraph < i {
+            let title = ""
+            for row in paragraph..i {
+                if row > paragraph { title.push("\n") }
+                title.push(lines[row].trim())
+            }
+            // A conventional name such as 第一章 within this paragraph
+            // belongs to the explicit heading, not to a separate chapter.
+            while !sections.is_empty() && sections[sections.len()-1].first >= paragraph {
+                let _ = sections.pop() ?? break
+            }
+            sections.push(MarkdownSection {first:paragraph,last:i,level:underline,title:move title})
+            paragraph = std.u64.MAX
+            continue
+        }
+        let (level,name) = markdown_heading(line[indent..])
+        if level != 0 || markdown_rule(label) || underline != 0 {
+            list = 0
+            continuation = false
+            paragraph = std.u64.MAX
+            if level != 0 {
+                sections.push(MarkdownSection {first:i,last:i,level,title:move name})
+            }
+            continue
+        }
+        let column = markdown_list_column(line,indent)
+        if column != 0 || label.starts_with(">") {
+            list = column
+            continuation = true
+            paragraph = std.u64.MAX
+            continue
+        }
+        if continuation { continue }
+        list = 0
+        if paragraph == std.u64.MAX { paragraph = i }
+        if chapter_name(line) {
+            sections.push(MarkdownSection {first:i,last:i,level:0,title:label})
+        }
+    }
+    sections
 }
 
 // Return the opening delimiter (including its length) while inside a code block.
@@ -249,10 +301,10 @@ priv fn import_plain_export(text:str,markdown:bool,base:str) -> Option<(str,Vec<
     if title.is_empty() || title.contains("\n") || !text_filename_matches(title,base) { return .None }
     if markdown {
         let lines = std.text.split(text,"\n")
-        for row in 0..lines.len() {
-            let (level,_,underlined) = markdown_section(lines,row)
-            if underlined || (level == 1 && row > 0) ||
-                (level == 2 && (row == 0 || !lines[row-1].is_empty() || !lines[row].starts_with("## "))) { return .None }
+        for h in markdown_sections(lines) {
+            let row = h.first
+            if h.last != row || (h.level == 1 && row > 0) ||
+                (h.level == 2 && (row == 0 || !lines[row-1].is_empty() || !lines[row].starts_with("## "))) { return .None }
         }
     }
     if !markdown && (chapter_name(title) || parts.len()%2 == 0) { return .None }
@@ -288,18 +340,10 @@ priv fn import_layout(source: str, markdown: bool, base: str) -> (str,Vec<studio
     let lines = std.text.split(text,"\n")
     let h1 = 0u64
     let h2 = 0u64
-    let first_h1 = std.u64.MAX
-    let fence = ""
-    if markdown {
-        for i in 0..lines.len() {
-            let next = markdown_fence(lines[i],fence)
-            let code = !fence.is_empty() || !next.is_empty()
-            fence = next
-            if code { continue }
-            let (level,_,_) = markdown_section(lines,i)
-            if level == 1 { h1 += 1; if first_h1 == std.u64.MAX { first_h1 = i } }
-            if level == 2 { h2 += 1 }
-        }
+    let sections = if markdown { markdown_sections(lines) } else { Vec.new<MarkdownSection>() }
+    for h in sections {
+        if h.level == 1 { h1 += 1 }
+        if h.level == 2 { h2 += 1 }
     }
     // # title followed by ## chapters is the application's Markdown format.
     let book_header = markdown && h1 == 1 && h2 > 0
@@ -308,29 +352,25 @@ priv fn import_layout(source: str, markdown: bool, base: str) -> (str,Vec<studio
     let name = ""
     let body = ""
     let chapters = Vec.new<studio.Chapter>()
-    fence = ""
-    let skip = std.u64.MAX
+    let section = 0u64
+    let skip = 0u64
     for i in 0..lines.len() {
-        if i == skip { continue }
+        if i < skip { continue }
         let line = lines[i]
         let heading = ""
-        if markdown {
-            let next = markdown_fence(line,fence)
-            let code = !fence.is_empty() || !next.is_empty()
-            fence = next
-            if !code {
-                let (at,label,underlined) = markdown_section(lines,i)
-                if book_header && i == first_h1 {
-                    title = label
-                    if underlined { skip = i+1 }
-                    continue
-                }
-                if at == level {
-                    heading = label
-                    if underlined { skip = i+1 }
-                } else if at == 0 && markdown_indent(line) < 4 && chapter_name(line) { heading = line.trim() }
+        if section < sections.len() && sections[section].first == i {
+            let h = sections[section]
+            section += 1
+            if book_header && h.level == 1 {
+                title = h.title.clone()
+                skip = h.last+1
+                continue
             }
-        } else if chapter_name(line) { heading = line.trim() }
+            if h.level == level || h.level == 0 {
+                heading = h.title.clone()
+                skip = h.last+1
+            }
+        } else if !markdown && chapter_name(line) { heading = line.trim() }
         if !heading.is_empty() {
             if !name.is_empty() || !body.trim().is_empty() {
                 let label = if name.is_empty() { "序章" } else { name }
