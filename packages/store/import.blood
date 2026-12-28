@@ -110,8 +110,8 @@ priv fn text_title_line(title:str,escaped:bool) -> str {
     title.replace("\\","\\\\").replace("\r","\\r").replace("\n","\\n")
 }
 
-priv fn text_read_title(value:str,escaped:bool) -> str {
-    if !escaped || !value.contains("\\") { return value.clone() }
+priv fn text_read_title(move value:str,escaped:bool) -> str {
+    if !escaped || !value.contains("\\") { return move value }
     let slash = false
     let title = ""
     for ch in value.chars() {
