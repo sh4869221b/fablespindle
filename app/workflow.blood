@@ -29,7 +29,7 @@ priv fn edited_chapter(mut b: Book) needs { std.sys.Clock } {
         return
     }
     app.editor.sync_marks(b.doc,mut b.work.project.chapters[n].marks)
-    if b.work.project.chapters[n].body != b.doc.body { studio.revised_chapter(mut b.work.project,n) }
+    if b.work.project.chapters[n].body != b.doc.body { studio.revised_chapter(mut b.work.project,n,b.doc.body) }
     b.work.project.chapters[n].body = b.doc.body.clone()
     b.work.chapter_counts = chapter_counts(b.doc.body)
     b.work.project.chapters[n].analyzed = false

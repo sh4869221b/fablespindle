@@ -156,9 +156,13 @@ priv fn different_source_values(p:studio.Project,at:u64,f:studio.Fact,canonical:
             !active_candidate(other) || other.value == f.value || other.classification == "Unknown" { continue }
         if chapter_category(f.category) && other.chapter_id != f.chapter_id { continue }
         if named_entity {
-            let other_name = if names.len() == p.facts.len() { normalized(names[i]) }
-                else { normalized(canonical_name(p,other,threshold)) }
-            if other_name != subject && other_name != original { continue }
+            if !f.entity_id.is_empty() && !other.entity_id.is_empty() {
+                if f.entity_id != other.entity_id { continue }
+            } else {
+                let other_name = if names.len() == p.facts.len() { normalized(names[i]) }
+                    else { normalized(canonical_name(p,other,threshold)) }
+                if other_name != subject && other_name != original { continue }
+            }
         }
         return true
     }

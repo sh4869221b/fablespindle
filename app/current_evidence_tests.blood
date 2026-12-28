@@ -1,0 +1,124 @@
+namespace app
+
+test "revised character quotes stop contributing aliases and conflicts before reanalysis" {
+    provide {std.sys.Host} {
+        let before = "港のミナ。美奈の別名はミナ。ミナは20歳。"
+        let b = Book {doc:app.editor.new(before),field:app.editor.new("")}
+        let observed = fact_for_test("Character","ミナ","年齢","21歳","Explicit")
+        observed.chapter_id = "c2"
+        let alias = fact_for_test("Character","美奈","別名","ミナ","Explicit")
+        alias.evidence = "美奈の別名はミナ。"
+        alias.start = "港のミナ。".len()
+        alias.end = alias.start+alias.evidence.len()
+        let age = fact_for_test("Character","ミナ","年齢","20歳","Explicit")
+        age.evidence = "ミナは20歳。"
+        age.start = alias.end
+        age.end = before.len()
+        b.work.project = studio.Project {id:"p",title:"旅",chapters:[
+            studio.Chapter {id:"c1",title:"朝",body:before.clone(),analyzed:true},
+            studio.Chapter {id:"c2",title:"夜",body:"港のミナは21歳。",analyzed:true}],
+            facts:[alias,age,observed,fact_for_test("Character","ミナ","職業","船長","Explicit")]}
+        apply_analysis_fact(mut b.work.project,3,75,"",false)?
+        let initial = compare_analysis(b.work.project,b.work.settings)
+        assert initial.items[2].status == "Conflict" && initial.items[2].canonical_name == "美奈"
+        b.work.analysis.comparison = move initial
+        b.doc = app.editor.new("港のミナ。船に乗る。")
+        edited_chapter(mut b)
+        assert !compared(b.work)
+        let p = b.work.project.clone()
+        assert p.facts[0].superseded && p.facts[1].superseded && !p.facts[2].superseded
+        assert p.facts[0].evidence == "美奈の別名はミナ。" && p.facts[0].decision == "未確認"
+        assert p.facts[3].decision == "採用" && !p.facts[3].superseded && studio.get(p.entities[0].fields,"職業") == "船長"
+        let current = studio.analysis.difference(p,2,75,"Review")
+        assert current.status == "Updated" && current.canonical_name == "ミナ"
+        assert compare_analysis(p,b.work.settings).items[2].status == "Updated"
+        assert (try apply_analysis_fact(mut p,0,75,"",false)).is_err()
+        p.chapters[0].body = before.clone()
+        let job = studio.Job {id:"new",project_id:"p",operation:"再解析",target:"Character Only"}
+        let fresh = p.facts[0].clone()
+        fresh.run_id = "new"
+        fresh.superseded = false
+        fresh.source_decision = ""
+        p.facts.push(move fresh)
+        studio.analysis.replace_sources(mut p,job,0)
+        assert studio.analysis.difference(p,2,75,"Review").canonical_name == "美奈"
+    }
+}
+
+test "resolved namesakes compare by saved ID, preserving conflicts within one identity and uncertain unbound names" {
+    provide {std.sys.Host,std.Unsafe,std.mem.Arena} {
+        let tmp = std.test.TempDir.with_prefix("spindle-homonyms")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        let young = fact_for_test("Character","葵","年齢","18歳","Explicit")
+        young.evidence = "葵は18歳"
+        young.end = young.evidence.len()
+        let older = young.clone()
+        older.value = "30歳"
+        older.chapter_id = "c2"
+        older.evidence = "葵は30歳"
+        let p = studio.Project {id:store.new_id()?,title:"ふたり",chapters:[
+            studio.Chapter {id:"c1",title:"朝",body:"葵は18歳。"},
+            studio.Chapter {id:"c2",title:"夜",body:"葵は30歳。"}],facts:[young,older]}
+        for i in 0..2 { apply_analysis_fact(mut p,i,75,"",true)? }
+        assert !p.facts[0].entity_id.is_empty() && p.facts[0].entity_id != p.facts[1].entity_id
+        store.save(db,p)?
+        let saved = store.load(db,p.id)?
+        let compared = compare_analysis(saved,studio.Settings {})
+        for i in 0..2 {
+            assert compared.items[i].status == "Match" && compared.items[i].candidate_id == p.facts[i].entity_id
+            assert studio.analysis.difference(saved,i,75,"Review").status == "Match"
+        }
+        let changed = saved.facts[0].clone()
+        changed.name = "アオイ"
+        changed.value = "19歳"
+        saved.facts.push(move changed)
+        assert studio.analysis.difference(saved,0,75,"Review").status == "Conflict"
+        assert studio.analysis.difference(saved,1,75,"Review").status == "Match"
+        saved.facts.push(fact_for_test("Character","葵","年齢","20歳","Explicit"))
+        let unresolved = studio.analysis.difference(saved,3,75,"Review")
+        assert unresolved.ambiguous && unresolved.status == "Uncertain"
+    }
+}
+
+test "detailed review references skip revised summaries and states until each field is confirmed" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project = studio.Project {id:"p",title:"旅",chapters:[
+            studio.Chapter {id:"c1",title:"朝",body:"出航した。",state:[studio.Field {key:"現在地",value:"旧港"}]},
+            studio.Chapter {id:"c2",title:"夜",body:"着いた。",summary:[studio.Field {key:"要約",value:"旧要約"}],
+                state:[studio.Field {key:"現在地",value:"旧灯台"},studio.Field {key:"人物状態",value:"旧状態"}]}]}
+        b.work.model.loaded = .Some(inference.Capabilities {backend:"fake",device:"fake",model_name:"fake",
+            architecture:"fake",context:12288,quantization:""})
+        let j = new_job(b.work,"Review","詳細レビュー")?
+        j.chapter_id = "c2"
+        let (first,_) = checks_request(b.work,b.work.project,j)?
+        first.record.output = "[]"
+        checks_result(mut b.work.project,mut j,first)?
+        let (initial,_) = checks_request(b.work,b.work.project,j)?
+        for prior in ["旧港","旧要約","旧灯台","旧状態"] { assert initial.record.context.contains(prior) }
+        for i in 0..2 {
+            b.work.nav.chapter = i
+            b.doc = app.editor.new(if i == 0 { "島に渡った。" } else { "村を訪ねた。" })
+            edited_chapter(mut b)
+        }
+        assert (try checks_request(b.work,b.work.project,j)).is_err()
+        j = new_job(b.work,"Review","詳細レビュー")?
+        j.chapter_id = "c2"
+        let (restart,_) = checks_request(b.work,b.work.project,j)?
+        restart.record.output = "[]"
+        checks_result(mut b.work.project,mut j,restart)?
+        let (revised,_) = checks_request(b.work,b.work.project,j)?
+        assert !revised.record.context.contains("旧") && revised.record.context.contains("村を訪ねた。")
+        for (i,key,value) in [(0u64,"現在地","島"),(1,"要約","村を訪問"),(1,"現在地","村の宿")] {
+            let edit = if key == "要約" { "summary_edit" } else { "state_edit" }
+            assert summary_action(mut b,Action {id:edit,index:i,name:key.clone()})?
+            b.field = app.editor.new(value)
+            assert summary_action(mut b,Action {id:"apply"})?
+            let (run,_) = checks_request(b.work,b.work.project,j)?
+            assert run.record.context.contains(value) && !run.record.context.contains("旧")
+        }
+        assert studio.get(b.work.project.chapters[1].state,"人物状態") == "旧状態"
+        assert b.work.project.chapters[1].stale_state.contains("人物状態")
+    }
+}
