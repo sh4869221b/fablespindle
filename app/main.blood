@@ -186,6 +186,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
         let focused = ctl.focus
         let range = selection(b)
         let edits = b.doc.edits
+        let field_edits = b.field.edits
         let wait_until = deadline(b.work,ctl.repeat.deadline)
         match app.wire.clipboard_wait(c,mut board,app.a11y.fd(a11y),wait_until)? {
             .Wayland => {
@@ -262,8 +263,11 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
             ctl.ime.external = true
             ctl.ime.hidden = false
         }
-        if drawing {
+        // Don't coalesce two text edits or a brief selection into one frame.
+        if drawing || edits != b.doc.edits || field_edits != b.field.edits || selection(b) != range {
             accessible(mut a11y,ctl.focus,b)
+        }
+        if drawing {
             provide { std.mem.Arena } { redraw(mut c,mut w,mut ctl,b,mut l)? }
         }
     }

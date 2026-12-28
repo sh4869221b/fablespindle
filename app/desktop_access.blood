@@ -17,6 +17,12 @@ priv fn access_role(widget: app.ui.Item) -> u32 {
     }
 }
 
+priv fn access_offsets(e: app.editor.Editor) -> (i32,i32) {
+    let (cursor,anchor) = app.editor.committed_selection(e)
+    let caret = app.a11y.caret_offset(e.body,cursor)
+    (caret,if anchor == cursor { caret } else { app.a11y.caret_offset(e.body,anchor) })
+}
+
 priv fn access_nodes(b: Book, focus: bool) -> Vec<app.a11y.Node> {
     let nodes: Vec<app.a11y.Node> = [app.a11y.root()]
     let editor = "/org/a11y/atspi/accessible/editor"
@@ -24,8 +30,8 @@ priv fn access_nodes(b: Book, focus: bool) -> Vec<app.a11y.Node> {
     if !b.work.enabled {
         let state = interactive | app.a11y.VISIBLE | app.a11y.SHOWING | app.a11y.EDITABLE | app.a11y.MULTI_LINE
         if focus && b.mode == .Body { state |= app.a11y.FOCUSED }
-        nodes.push(app.a11y.Node {path:editor,role:app.a11y.ROLE_TEXT,name:"章エディター",state,
-            caret:app.a11y.caret_offset(b.doc.body,b.doc.cursor)})
+        let (caret,anchor) = access_offsets(b.doc)
+        nodes.push(app.a11y.Node {path:editor,role:app.a11y.ROLE_TEXT,name:"章エディター",state,caret,anchor})
         return nodes
     }
     let f = b.work.frame
@@ -49,20 +55,25 @@ priv fn access_nodes(b: Book, focus: bool) -> Vec<app.a11y.Node> {
         }
         if widget.selected && widget.role != .Entry { state |= app.a11y.SELECTED }
         let caret = -1i32
+        let anchor = -1i32
         let value = widget.value.clone()
         if widget.role == .Paper {
             state |= app.a11y.MULTI_LINE
             if !b.work.locked.contains(b.work.project.id) && !b.work.opening && !b.work.quitting { state |= app.a11y.EDITABLE }
-            caret = app.a11y.caret_offset(b.doc.body,b.doc.cursor)
+            let offsets = access_offsets(b.doc)
+            caret = offsets.0
+            anchor = offsets.1
         } else if widget.role == .Entry {
             state |= if widget.selected && multiline(b) { app.a11y.MULTI_LINE } else { app.a11y.SINGLE_LINE }
             if widget.selected {
                 if target { state |= app.a11y.EDITABLE }
                 value = b.field.body.clone()
-                caret = app.a11y.caret_offset(b.field.body,b.field.cursor)
+                let offsets = access_offsets(b.field)
+                caret = offsets.0
+                anchor = offsets.1
             }
         }
-        nodes.push(app.a11y.Node {path,role,name:widget.name.clone(),state,value,caret})
+        nodes.push(app.a11y.Node {path,role,name:widget.name.clone(),state,value,caret,anchor})
     }
     nodes
 }

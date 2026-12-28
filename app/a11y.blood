@@ -96,6 +96,12 @@ pub struct Node {
     pub state: u32
     pub value: str = ""
     pub caret: i32 = -1
+    pub anchor: i32 = -1
+}
+
+pub fn selection(node: Node) -> Option<(i32,i32)> {
+    if node.caret < 0 || node.anchor < 0 || node.caret == node.anchor { return .None }
+    .Some((std.num.min(node.caret,node.anchor),std.num.max(node.caret,node.anchor)))
 }
 
 pub fn root() -> Node {
@@ -105,6 +111,7 @@ pub fn root() -> Node {
 pub linear struct Connection {
     priv bus: Option<Bus>,
     priv nodes: Vec<Node> = [],
+    priv manuscript: str = "",
 }
 
 // AT-SPI text offsets count Unicode code points, not UTF-8 bytes.
@@ -207,6 +214,14 @@ priv fn handle(bus: Bus, msg: Message, nodes: [Node], manuscript: str) needs { N
         checked(Native.append_i(ans, 105u8, [if root { 0i32 } else { at.to_i32()-1 }]))?
     } else if Native.method(msg, c"org.a11y.atspi.Application", c"GetApplicationBusAddress") > 0 && root {
         checked(Native.append_str(ans, 115u8, c""))?
+    } else if Native.method(msg, c"org.a11y.atspi.Text", c"GetNSelections") > 0 && has_text {
+        checked(Native.append_i(ans,105u8,[if selection(node).is_some() { 1i32 } else { 0i32 }]))?
+    } else if Native.method(msg, c"org.a11y.atspi.Text", c"GetSelection") > 0 && has_text {
+        let index = [0i32]
+        if Native.read_i(msg,105u8,mut index) != 1 || index[0] != 0 { fail .Invalid }
+        let .Some((begin,end)) = selection(node) else { fail .Invalid }
+        checked(Native.append_i(ans,105u8,[begin]))?
+        checked(Native.append_i(ans,105u8,[end]))?
     } else if Native.method(msg, c"org.a11y.atspi.Text", c"GetText") > 0 && has_text {
         let begin = [0i32]
         let end = [0i32]
@@ -318,7 +333,7 @@ pub fn init() -> Connection needs { Native, std.sys.Stdio } {
 }
 
 pub fn close(move connection: Connection) needs { Native } {
-    let Connection { bus, nodes: _ } = move connection
+    let Connection { bus, nodes: _, manuscript: _ } = move connection
     if bus is .Some(handle) { let _ = Native.unref(handle) }
 }
 
@@ -327,21 +342,24 @@ pub fn fd(connection: Connection) -> i32 needs { Native } {
 }
 
 @derive(Copy,Eq)
-priv enum Change { Add, Remove, Focus, Selected, Showing, Enabled, Sensitive, Caret, Role, Name, Description }
+priv enum Change { Add, Remove, Focus, Selected, Showing, Enabled, Sensitive, Caret, Role, Name, Description, Insert, Delete, Selection }
 
-priv fn event(bus: Bus, node: Node, change: Change, value: i32) needs { Native } fails { BusError, std.Malformed } {
+priv fn event(bus: Bus, node: Node, change: Change, value: i32, text: str = "") needs { Native } fails { BusError, std.Malformed } {
     let raw = [0u64]
     let member = match change {
         .Add | .Remove => c"ChildrenChanged",
         .Role | .Name | .Description => c"PropertyChange",
         .Caret => c"TextCaretMoved",
+        .Insert | .Delete => c"TextChanged",
+        .Selection => c"TextSelectionChanged",
         _ => c"StateChanged"
     }
     let detail = match change {
         .Add => c"add", .Remove => c"remove", .Focus => c"focused",
         .Selected => c"selected", .Showing => c"showing", .Enabled => c"enabled",
         .Sensitive => c"sensitive", .Caret => c"", .Role => c"accessible-role",
-        .Name => c"accessible-name", .Description => c"accessible-description"
+        .Name => c"accessible-name", .Description => c"accessible-description",
+        .Insert => c"insert", .Delete => c"delete", .Selection => c""
     }
     provide { std.mem.Arena } {
         let path = if change == .Add || change == .Remove { c"/org/a11y/atspi/accessible/root" } else { std.ffi.CStr.from_str(node.path)? }
@@ -351,7 +369,7 @@ priv fn event(bus: Bus, node: Node, change: Change, value: i32) needs { Native }
     defer { let _ = Native.msg_unref(signal) }
     checked(Native.append_str(signal, 115u8, detail))?
     checked(Native.append_i(signal, 105u8, [value]))?
-    checked(Native.append_i(signal, 105u8, [0i32]))?
+    checked(Native.append_i(signal, 105u8, [character_count(text)]))?
     match change {
         .Add | .Remove => {
             checked(Native.open_container(signal, 118u8, c"(so)"))?
@@ -361,11 +379,12 @@ priv fn event(bus: Bus, node: Node, change: Change, value: i32) needs { Native }
             checked(Native.open_container(signal, 118u8, c"u"))?
             checked(Native.append_i(signal, 117u8, [node.role.to_i32()]))?
         },
-        .Name | .Description => {
+        .Name | .Description | .Insert | .Delete => {
             checked(Native.open_container(signal, 118u8, c"s"))?
             provide { std.mem.Arena } {
-                let text = if change == .Name { std.ffi.CStr.from_str(node.name)? } else { std.ffi.CStr.from_str(node.value)? }
-                checked(Native.append_str(signal, 115u8, text))?
+                let payload = match change { .Name => node.name, .Description => node.value, _ => text }
+                checked(Native.append_str(signal, 115u8, std.ffi.CStr.from_str(payload)?))?
+
             }
         },
         _ => {
@@ -381,10 +400,40 @@ priv fn event(bus: Bus, node: Node, change: Change, value: i32) needs { Native }
 
 pub fn available(connection: Connection) -> bool { connection.bus.is_some() }
 
+// Compare committed text only. Two adjacent Japanese characters can share
+// their leading or trailing bytes. Never cut either string inside a scalar.
+priv fn text_delta(before: str, after: str, near: i32) -> (i32,str,str) {
+    let common = std.num.min(before.len(),after.len())
+    let start = 0u64
+    while start < common && before.byte(start) == after.byte(start) { start += 1 }
+    start = before.floor_char_boundary(start)
+    let tail = 0u64
+    while tail < common && before.byte(before.len()-1-tail) == after.byte(after.len()-1-tail) { tail += 1 }
+    while tail > 0 && !before.is_char_boundary(before.len()-tail) { tail -= 1 }
+    // In repeated text prefer the actual caret, not the last equal character.
+    if start+tail > common {
+        start = std.num.clamp(byte_at(before,near),common-tail,start)
+        tail = common-start
+    }
+    (caret_offset(before,start),before[start..before.len()-tail].clone(),after[start..after.len()-tail].clone())
+}
+
+priv fn text_events(bus: Bus, previous: Node, node: Node, before: str, after: str) needs { Native } fails { BusError, std.Malformed } {
+    if before != after {
+        let (at,removed,inserted) = text_delta(before,after,std.num.min(previous.caret,node.caret))
+        if !removed.is_empty() { event(bus,node,.Delete,at,removed)? }
+        if !inserted.is_empty() { event(bus,node,.Insert,at,inserted)? }
+    }
+    if selection(previous) != selection(node) { event(bus,node,.Selection,0)? }
+}
+
 pub fn process(mut connection: Connection, move nodes: Vec<Node>, manuscript: str) needs { Native, std.sys.Stdio } {
     let .Some(bus) = connection.bus else { return }
     try {
-        update(bus, connection.nodes, nodes)?
+        update(bus,connection.nodes,nodes,connection.manuscript,manuscript)?
+        let exposed = for node in nodes { if node.role == ROLE_TEXT { break true } } else { false }
+        if !exposed { connection.manuscript.clear() }
+        else if connection.manuscript != manuscript { connection.manuscript = manuscript.clone() }
         connection.nodes = move nodes
         dispatch(bus, connection.nodes, manuscript)?
     } catch {
@@ -396,7 +445,7 @@ pub fn process(mut connection: Connection, move nodes: Vec<Node>, manuscript: st
     }
 }
 
-priv fn update(bus: Bus, old: [Node], nodes: [Node]) needs { Native } fails { BusError, std.Malformed } {
+priv fn update(bus: Bus, old: [Node], nodes: [Node], before: str, after: str) needs { Native } fails { BusError, std.Malformed } {
     // Drop focus before removing a subtree. Removing in reverse keeps parent indices valid.
     let i = old.len()
     while i > 1 {
@@ -423,6 +472,18 @@ priv fn update(bus: Bus, old: [Node], nodes: [Node]) needs { Native } fails { Bu
                     event(bus,node,change,if node.state & mask != 0 { 1 } else { 0 })?
                 }
             }
+        }
+        if node.role == ROLE_TEXT {
+            // The editor path stays stable even when the sidebar changes size.
+            for previous in old {
+                if previous.role == ROLE_TEXT && previous.path == node.path {
+                    text_events(bus,previous,node,before,after)?
+                    break
+                }
+            }
+        } else if node.role == ROLE_ENTRY && !added && old[n].role == node.role && old[n].name == node.name &&
+            node.caret >= 0 && old[n].caret >= 0 {
+            text_events(bus,old[n],node,old[n].value,node.value)?
         }
         if node.state & FOCUSED != 0 {
             let gained = added || old[n].state & FOCUSED == 0

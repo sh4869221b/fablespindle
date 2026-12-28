@@ -126,6 +126,12 @@ pub fn start(e: Editor) -> u64 { std.num.min(e.cursor, e.anchor) }
 pub fn end(e: Editor) -> u64 { std.num.max(e.cursor, e.anchor) }
 pub fn selected(e: Editor) -> str { e.body[start(e)..end(e)].clone() }
 pub fn reconverting(e: Editor) -> bool { e.original_selection.is_some() }
+
+// Reconversion may temporarily expand the range while the committed text is intact.
+pub fn committed_selection(e: Editor) -> (u64,u64) {
+    e.original_selection ?? (e.cursor,e.anchor)
+}
+
 pub fn composing(e:Editor) -> bool { !e.preedit.is_empty() || reconverting(e) }
 
 pub fn compose(mut e: Editor, text: str, cursor: u64, target_end:Option<u64> = .None) {
