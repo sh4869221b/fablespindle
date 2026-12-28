@@ -214,3 +214,61 @@ test "basic review accepts a review only model and preserves the chosen route or
         }
     }
 }
+
+test "registered model metadata is editable independently of historical models and the active backend" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-batch-model")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let s = store.open(root)?
+        let fields = studio.batch.defaults(studio.Settings {})
+        studio.set(mut fields,"作品数","1")
+        studio.set(mut fields,"モデル","予約モデル")
+        let _ = store.create_batch(s,studio.batch.configure(fields)?)?
+        let id = store.jobs(s)?[0].project_id.clone()
+        store.record(s,studio.Generation {id:store.new_id()?,project_id:id.clone(),model:"実際のモデル",operation:"企画",status:"採用"})?
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let engine = inference.new()
+        defer inference.close(mut engine)
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        b.work.enabled = true
+        scope {
+            let files = fork { provide {std.mem.Arena} {app.disk.run(disk,root)} }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            assert app.model.submit(models,mut b.work.model,.Load {device:0,backend:"fake",path:""})
+            app.model.answer(models,mut engine,"")?
+            let _ = tick(mut b,mut l,models,disk)
+            arrange(mut b,map_window(1280))
+            let index = for item in b.work.frame.items {
+                if item.name == "使用モデル" && item.action == "library_edit_meta" { break item.index }
+            } else { std.u64.MAX }
+            assert index < library_meta_keys().len()
+            action(mut b,mut l,models,disk,Action {id:"library_edit_meta",index})?
+            assert b.field.body == "予約モデル"
+            b.field.body = "手入力"
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            save(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.model.loaded is .Some(info) && info.backend == "fake"
+            assert b.work.history[0].model == "実際のモデル"
+        }
+        let edited = store.load(s,id)?
+        assert studio.get(edited.meta,"使用モデル") == "手入力" && store.jobs(s)?[0].model == "予約モデル"
+        assert store.history(s,id)?[0].model == "実際のモデル"
+        studio.set(mut edited.meta,"モデル","旧形式の設定")
+        store.save(s,edited)?
+        assert studio.get(store.load(s,id)?.meta,"使用モデル") == "手入力"
+        for field in mut edited.meta { if field.key == "使用モデル" { field.key = "別の設定" } }
+        store.save(s,edited)?
+        assert studio.get(store.load(s,id)?.meta,"使用モデル") == "旧形式の設定"
+    }
+}

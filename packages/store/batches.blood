@@ -1,15 +1,37 @@
 namespace store
 
-// Only the common plan and jobs are retained. Each project is materialized
-// once, independently of how many manuscripts are already in the library.
-pub fn create_batch(s:ProjectStore,plan:studio.batch.Plan) -> str
+// One durable plan rather than a copy of the shared world per pending work.
+// The member IDs and random seeds are fixed before publishing the first job.
+@derive(std.Json)
+struct Registration {
+    id:str
+    created:i64
+    plan:studio.batch.Plan
+    seeds:Vec<u32>
+    projects:Vec<str>
+    jobs:Vec<str>
+    world:Vec<studio.Entity>
+    notes:Vec<studio.Field>
+    brief:str
+}
+
+@derive(sql.Row)
+struct RegistrationRow { id:str, ordinal:i64, data:str }
+
+priv fn normalize_batch_model(mut p:studio.Project) {
+    if studio.get(p.meta,"Batch ID").is_empty() { return }
+    for field in p.meta { if field.key == "使用モデル" { return } }
+    for field in mut p.meta {
+        if field.key == "モデル" { field.key = "使用モデル"; return }
+    }
+}
+
+priv fn begin_registration(s:ProjectStore,plan:studio.batch.Plan) -> Registration
     needs {std.sys.Clock,std.sys.Random,std.sys.Fs} fails {Error} {
     let id = new_id()?
     let now = std.sys.Clock.wall().ns
     let seeds = try { studio.batch.seeds(plan)? }
         catch { studio.batch.Invalid {message} => fail Error {message} }
-    let model = studio.get(plan.options,"モデル")
-    let vertical = studio.get(plan.options,"EPUB 文字組み")
     let world = Vec.new<studio.Entity>()
     let world_notes = Vec.new<studio.Field>()
     let source = studio.get(plan.options,"共有元")
@@ -36,19 +58,67 @@ pub fn create_batch(s:ProjectStore,plan:studio.batch.Plan) -> str
         }
         brief = brief[..brief.floor_char_boundary(std.num.min(1500u64,brief.len()))].clone()
     }
-    for n in 0..plan.count {
+    let projects = Vec.new<str>()
+    let jobs = Vec.new<str>()
+    for _ in 0..plan.count {
+        projects.push(new_id()?)
+        jobs.push(new_id()?)
+    }
+    let intent = Registration {id:id.clone(),created:now,plan:plan.clone(),seeds,projects,jobs,world,notes:world_notes,brief}
+    let data = std.json.encode(intent)
+    try {
+        provide { sql.sqlite.Open(db_path(s),.{}) } {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            sql.tx_write(|mut tx:sql.Tx| -> () {
+                let _ = tx.exec(sql.frag("CREATE TABLE IF NOT EXISTS batch_registrations(id TEXT PRIMARY KEY NOT NULL,ordinal INTEGER NOT NULL,data TEXT NOT NULL)"))?
+                let _ = tx.exec(sql"INSERT INTO batch_registrations VALUES($id,1,$data)")?
+            })?
+        }
+    } catch { e => fail Error {message:"一括制作の登録予定を保存できませんでした $e"} }
+    intent
+}
+
+// Advance in the same transaction as the member and its job. A missing job
+// never implies an interrupted registration (it may have been deleted).
+priv fn advance_registration(mut tx:sql.Tx,j:studio.Job,count:u64) needs {sql.Db} fails {sql.Error,Error} {
+    let id = j.batch_id
+    let n = j.ordinal.to_i64()
+    if tx.scalar<i64>(sql"SELECT count(*) FROM projects WHERE id=${j.project_id}")? != 0 ||
+        tx.scalar<i64>(sql"SELECT count(*) FROM jobs WHERE id=${j.id}")? != 0 {
+        fail Error {message:"登録先の作品またはジョブが既に存在します"}
+    }
+    let changed = if j.ordinal == count {
+        tx.exec(sql"DELETE FROM batch_registrations WHERE id=$id AND ordinal=$n")?
+    } else {
+        tx.exec(sql"UPDATE batch_registrations SET ordinal=ordinal+1 WHERE id=$id AND ordinal=$n")?
+    }
+    if changed != 1 { fail Error {message:"登録予定の作品番号が一致しません"} }
+}
+
+priv fn register_members(s:ProjectStore,intent:Registration,first:u64,last:u64)
+    needs {std.sys.Clock,std.sys.Random,std.sys.Fs} fails {Error} {
+    let plan = intent.plan
+    let now = intent.created
+    let seeds = intent.seeds
+    let id = intent.id
+    let brief = intent.brief
+    let model = studio.get(plan.options,"モデル")
+    let vertical = studio.get(plan.options,"EPUB 文字組み")
+    let source = studio.get(plan.options,"共有元")
+    for n in first..last {
         let ordinal = n+1
         let label = studio.batch.label(ordinal)
-        let p = studio.Project { id:new_id()?,title:"${plan.name} $label",created:now,updated:now }
+        let p = studio.Project { id:intent.projects[n].clone(),title:"${plan.name} $label",created:now,updated:now }
         if !brief.is_empty() {
-            p.entities = world.clone()
-            p.meta = world_notes.clone()
+            p.entities = intent.world.clone()
+            p.meta = intent.notes.clone()
             studio.set(mut p.meta,"共有元",source)
         }
-        for key in ["ジャンル","テーマ","キーワード","作者ロール","文体","視点","想定読者","NG要素","人物方針","Temperature","Top P","Max Tokens","モデル"] {
+        for key in ["ジャンル","テーマ","キーワード","作者ロール","文体","視点","想定読者","NG要素","人物方針","Temperature","Top P","Max Tokens"] {
             let text = studio.get(plan.options,key)
             if !text.is_empty() { studio.set(mut p.meta,key,text) }
         }
+        if !model.is_empty() { studio.set(mut p.meta,"使用モデル",model) }
         studio.set(mut p.meta,"目標章数","${plan.chapters}")
         studio.set(mut p.meta,"目標文字数",studio.get(plan.options,"作品目標文字数"))
         studio.set(mut p.meta,"Seed","${seeds[n]}")
@@ -58,15 +128,41 @@ pub fn create_batch(s:ProjectStore,plan:studio.batch.Plan) -> str
         if !vertical.is_empty() { studio.set(mut p.meta,"EPUB 文字組み",vertical) }
         studio.set(mut p.idea,"基本アイデア",studio.get(plan.options,"基本アイデア"))
         let job = studio.Job {
-            id:new_id()?,project_id:p.id.clone(),operation:"一括制作",kind:"Batch",stage:"企画",
+            id:intent.jobs[n].clone(),project_id:p.id.clone(),operation:"一括制作",kind:"Batch",stage:"企画",
             batch_id:id.clone(),batch_name:plan.name.clone(),ordinal,position:now+n.to_i64(),
             retries:plan.retries,seed:seeds[n],model:model.clone(),options:plan.options.clone(),
             total:plan.chapters,created:now
         }
         studio.set(mut job.options,"制作条件","${studio.batch.brief(plan,ordinal,seeds[n])}$brief")
-        checkpoint(s,p,job,[])?
+        publish_project(s,p,[],.Some(move job),plan.count)?
     }
-    id
+}
+
+pub fn create_batch(s:ProjectStore,plan:studio.batch.Plan) -> str
+    needs {std.sys.Clock,std.sys.Random,std.sys.Fs} fails {Error} {
+    let intent = begin_registration(s,plan)?
+    register_members(s,intent,0,plan.count)?
+    intent.id.clone()
+}
+
+pub fn resume_batches(s:ProjectStore) needs {std.sys.Clock,std.sys.Random,std.sys.Fs} fails {Error} {
+    let rows = try {
+        provide { sql.sqlite.Open(db_path(s),.{}) } {
+            if sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='batch_registrations'",[])? == 0 { return }
+            sql.query_as<RegistrationRow>("SELECT id,ordinal,data FROM batch_registrations ORDER BY rowid",[])?
+        }
+    } catch { e => fail Error {message:"一括制作の登録予定を読み込めませんでした $e"} }
+    for row in rows {
+        let intent = try { std.json.decode<Registration>(row.data)? } catch {
+            std.json.Bad {..} => fail Error {message:"一括制作の登録予定の形式が不正です"}
+        }
+        let count = intent.plan.count
+        if intent.id != row.id || count == 0 || count > 100 || row.ordinal < 1 || row.ordinal.to_u64() > count ||
+            intent.seeds.len() != count || intent.projects.len() != count || intent.jobs.len() != count {
+            fail Error {message:"一括制作の登録予定の作品数が一致しません"}
+        }
+        register_members(s,intent,row.ordinal.to_u64()-1,count)?
+    }
 }
 
 test "each batch member is an independent editable work with the configured seed" {
@@ -115,4 +211,68 @@ pub fn publish_batch(s:ProjectStore,j:studio.Job) -> studio.Job needs {std.sys.C
     updated.cursor = updated.total
     update_jobs(s,[updated.clone()],[])?
     updated
+}
+
+test "interrupted batch registration resumes only unpublished ordinals with the original assigned seeds" {
+    provide {std.sys.Host} {
+        for strategy in ["Fixed","Increment","Random"] {
+            let tmp = std.test.TempDir.with_prefix("spindle-batch-restore")?
+            defer std.test.TempDir.close(move tmp)?
+            let s = open(tmp.path())?
+            let fields = studio.batch.defaults(studio.Settings {})
+            studio.set(mut fields,"Seed Strategy",strategy)
+            studio.set(mut fields,"作品数","3")
+            studio.set(mut fields,"基本アイデア","舟で島へ渡る")
+            studio.set(mut fields,"モデル","指定したモデル")
+            let intent = begin_registration(s,studio.batch.configure(fields)?)?
+            register_members(s,intent,0,1)?
+            let existing = jobs(s)?
+            assert existing.len() == 1 && existing[0].id == intent.jobs[0]
+            let first = load(s,intent.projects[0])?
+            first.title = "手で直した既存作品"
+            save(s,first)?
+            let reopened = open(tmp.path())?
+            resume_batches(reopened)?
+            let queue = recover_jobs(reopened)?
+            assert queue.len() == 3 && list(reopened)?.len() == 3
+            assert load(reopened,intent.projects[0])?.title == "手で直した既存作品"
+            for i in 0..3 {
+                let job = queue[i]
+                assert job.batch_id == intent.id && job.id == intent.jobs[i] && job.project_id == intent.projects[i]
+                assert job.ordinal == i+1 && job.seed == intent.seeds[i] && job.model == "指定したモデル"
+                let p = load(reopened,job.project_id)?
+                assert studio.get(p.meta,"Seed") == "${intent.seeds[i]}" && studio.get(p.idea,"基本アイデア") == "舟で島へ渡る"
+                assert studio.get(p.meta,"使用モデル") == "指定したモデル" && studio.get(p.meta,"モデル").is_empty()
+            }
+            update_jobs(reopened,[],[queue[1].id.clone()])?
+            let again = open(tmp.path())?
+            resume_batches(again)?
+            assert list(again)?.len() == 3 && jobs(again)?.len() == 2 && jobs(again)?[1].ordinal == 3
+        }
+    }
+}
+
+test "batch registration preserves the original shared world and never overwrites a conflicting work" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-batch-world-recovery")?
+        defer std.test.TempDir.close(move tmp)?
+        let s = open(tmp.path())?
+        let world = studio.Project {id:new_id()?,title:"世界"}
+        studio.set(mut world.meta,"地理","島々")
+        save(s,world)?
+        let fields = studio.batch.defaults(studio.Settings {})
+        studio.set(mut fields,"モード","Shared World")
+        studio.set(mut fields,"共有元",world.id)
+        studio.set(mut fields,"作品数","2")
+        let intent = begin_registration(s,studio.batch.configure(fields)?)?
+        register_members(s,intent,0,1)?
+        studio.set(mut world.meta,"地理","大陸")
+        save(s,world)?
+        update_jobs(s,[],[intent.jobs[0].clone()])?
+        resume_batches(open(tmp.path())?)?
+        assert jobs(s)?.len() == 1 && jobs(s)?[0].ordinal == 2
+        assert studio.get(load(s,intent.projects[1])?.meta,"地理") == "島々"
+        assert (try register_members(s,intent,0,1)).is_err()
+        assert jobs(s)?.len() == 1 && list(s)?.len() == 3
+    }
 }

@@ -187,6 +187,7 @@ priv fn chapter_rows(id:str) -> Vec<ChapterRow> needs { sql.Db } fails { sql.Err
 priv fn decode_project(row:ProjectRow, chapters:[ChapterRow], with_body:bool) -> studio.Project needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.Malformed, Error } {
     let project = std.json.decode<studio.Project>(row.data)?
     if project.id != row.id { fail Error { message: "作品のIDが一致しません: ${row.id}" } }
+    normalize_batch_model(mut project)
     project.chapters = []
     if !with_body {
         project.facts.clear()
@@ -265,7 +266,7 @@ pub fn project_dir(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.
     }
 }
 
-priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generation], job:Option<studio.Job>) needs { sql.Db, std.sys.Fs, std.sys.Random } fails { sql.Error, std.json.Bad, std.sys.IoError, std.Malformed, Error } {
+priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generation], job:Option<studio.Job>, registration_count:u64=0) needs { sql.Db, std.sys.Fs, std.sys.Random } fails { sql.Error, std.json.Bad, std.sys.IoError, std.Malformed, Error } {
     let _ = std.Uuid.parse(p.id)?
     let directory = match sql.scalar_opt<str>("SELECT directory FROM projects WHERE id=?", [sql.text(p.id)])? {
         .Some(path) => path,
@@ -306,6 +307,10 @@ priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generatio
     let data = std.json.encode(metadata)
     let id = p.id.clone()
     sql.tx_write(|mut tx: sql.Tx| -> () {
+        if registration_count > 0 {
+            let .Some(j) = job else { fail Error {message:"登録中のジョブがありません"} }
+            advance_registration(mut tx,j,registration_count)?
+        }
         let _ = tx.exec(sql"INSERT INTO projects VALUES($id,$directory,$data) ON CONFLICT(id) DO UPDATE SET data=excluded.data")?
         let _ = tx.exec(sql"DELETE FROM chapters WHERE project_id=$id")?
         for i in 0..p.chapters.len() {
@@ -340,12 +345,12 @@ pub fn checkpoint(s:ProjectStore,p:studio.Project,j:studio.Job,runs:[studio.Gene
     publish_project(s,p,runs,.Some(j.clone()))?
 }
 
-priv fn publish_project(s:ProjectStore,p:studio.Project,runs:[studio.Generation],job:Option<studio.Job>)
+priv fn publish_project(s:ProjectStore,p:studio.Project,runs:[studio.Generation],job:Option<studio.Job>,registration_count:u64=0)
     needs { std.sys.Fs,std.sys.Clock,std.sys.Random } fails { Error } {
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
-            save_project(s, p, runs,job)?
+            save_project(s, p, runs,job,registration_count)?
         }
     } catch {
         Error { message } => fail Error { message: message },
