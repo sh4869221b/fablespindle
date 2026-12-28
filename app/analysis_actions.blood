@@ -192,6 +192,10 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,_threshold:u32,existi
             register_relation_appearance(mut p,target,f.chapter_id)
             register_relation_appearance(mut p,other,f.chapter_id)
             add_link(mut p.entities,target,other,f.key,now,true)
+            if f.entity_id != p.entities[target].id || f.relation_target_id != p.entities[other].id {
+                p.facts[index].ended_relations.clear()
+            }
+            p.facts[index].relation_unlinked = false
             p.facts[index].relation_target_id = p.entities[other].id.clone()
         } else {
             let creating = target >= p.entities.len()

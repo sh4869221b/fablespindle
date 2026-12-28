@@ -153,8 +153,10 @@ pub fn relations_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         let second_name = if second < s.project.entities.len() { s.project.entities[second].name.clone() } else { fact.value.clone() }
         if !filter.is_empty() && !std.text.lower(fact.name).contains(filter) && !std.text.lower(fact.value).contains(filter) &&
             !std.text.lower(first_name).contains(filter) && !std.text.lower(second_name).contains(filter) { continue }
-        let state = if fact.superseded { "過去の解析（${fact.decision}）" } else { fact.decision.clone() }
+        let state = if fact.relation_unlinked { "解除済み（${fact.decision}）" }
+            else if fact.superseded { "過去の解析（${fact.decision}）" } else { fact.decision.clone() }
         let detail = "第${chapter+1}章 · ${fact.key} · $state · ${fact.classification} ${fact.confidence}%"
+        for kind in fact.ended_relations { detail.push(" · ${kind}の終了を確認") }
         if studio.chronology.verified_offset(s.project,fact) == std.u64.MAX { detail.push(" · 引用位置を要確認") }
         if s.chronology.relation_story {
             let event = history.events.lookup(i) ?? std.u64.MAX
@@ -169,6 +171,15 @@ pub fn relations_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
             if history.uncertain.contains(i) { detail.push(" · 物語内の時点未特定") }
         }
         row(mut f,.Center,mut y,58.0,card_item(.Item,"$first_name ${relation_arrow(fact.key)} $second_name",detail,"relations-source",i))
+        if fact.key == "和解" && fact.decision == "採用" && !fact.relation_unlinked {
+            for kind in ["敵対","対立"] {
+                if !studio.chronology.can_end_relation(s.project,history,i,kind) { continue }
+                let label = if fact.ended_relations.contains(kind) { "「$kind」の終了確認を取り消す" }
+                    else { "この和解で「$kind」が終了したと確認" }
+                let action = if kind == "敵対" { "relations-end-hostility" } else { "relations-end-conflict" }
+                row(mut f,.Center,mut y,40.0,card_item(.Button,label,"",action,i))
+            }
+        }
     }
     heading(mut f,.Right,mut side,"人物の詳細")
     if graph.people.is_empty() { caption(mut f,.Right,mut side,"表示対象の人物がいません") }
@@ -190,7 +201,7 @@ pub fn relations_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     }
 }
 
-priv fn relations_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool fails {store.Error} {
+priv fn relations_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool needs {std.sys.Clock} fails {store.Error} {
     if cmd.id == "apply" && b.work.nav.key == "relations-filter" {
         b.work.chronology.relation_filter = b.field.body.trim()
         dismiss(mut b)
@@ -212,6 +223,17 @@ priv fn relations_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool 
     match cmd.id {
         "relations-filter" => input(mut b,"表示する人物名","relations-filter",0,b.work.chronology.relation_filter),
         "relations-order" => { b.work.chronology.relation_story = !b.work.chronology.relation_story },
+        "relations-end-hostility" | "relations-end-conflict" => {
+            let kind = if cmd.id == "relations-end-hostility" { "敵対" } else { "対立" }
+            let history = studio.chronology.relationship_history(b.work.project,relations_cutoff(b.work),b.work.chronology.relation_story)
+            if !studio.chronology.can_end_relation(b.work.project,history,cmd.index,kind) {
+                fail store.Error {message:"和解の原文と終了する関係を確認してください"}
+            }
+            if b.work.project.facts[cmd.index].ended_relations.contains(kind) {
+                b.work.project.facts[cmd.index].ended_relations.retain({ value => value != kind })
+            } else { b.work.project.facts[cmd.index].ended_relations.push(move kind) }
+            modified(mut b.work)
+        },
         "relations-prev" => {
             let cutoff = relations_cutoff(b.work)
             if cutoff > 0 { b.work.chronology.relation_chapter = cutoff-1 }
