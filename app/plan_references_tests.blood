@@ -32,6 +32,10 @@ test "adopted plot and outline references follow stable IDs through save, rename
             let context = studio.context.build(b.work.project,0,"単章生成","執筆",8192,768)?
             assert context.contains("chosen-id") && context.contains("航海士") && context.contains("花")
             assert !context.contains("other-id") && !context.contains("仕立屋")
+            let explicit = studio.context.build(b.work.project,0,"単章生成","ID=other-id も登場させる",8192,768)?
+            assert explicit.contains("other-id") && explicit.contains("仕立屋") && explicit.contains("航海士")
+            let similar = studio.context.build(b.work.project,0,"単章生成","ID=other-id-2",8192,768)?
+            assert !similar.contains("仕立屋")
             b.work.nav.page = if kind == .Plot { .Plot } else { .Outline }
             let frame = app.ui.Frame {}
             let y = 20.0
@@ -50,6 +54,9 @@ test "adopted plot and outline references follow stable IDs through save, rename
                 if chunk.kind == "Entity" { hits.push(studio.semantic.Hit {source:chunk.clone(),similarity:0.99,rank:0.99}) }
             }
             assert !hits.is_empty() && studio.context.semantic_rank(b.work.project,0,"葵",hits).is_empty()
+            let named = studio.context.semantic_rank(b.work.project,0,"ID=other-id の人物を使う",hits)
+            assert !named.is_empty() && named[0].source.target_id == "other-id"
+            assert studio.context.semantic_rank(b.work.project,0,"ID=new-other-id",hits).is_empty()
         }
     }
 }
