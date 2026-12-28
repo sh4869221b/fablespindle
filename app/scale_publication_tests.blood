@@ -49,6 +49,8 @@ test "one recovered million-character work publishes all hundred chapters throug
             let recovered = store.load(s,p.id)?
             assert recovered.entities.len() == p.entities.len() && recovered.map.nodes.len() == p.map.nodes.len()
             assert recovered.map.edges.len() == p.map.edges.len() && recovered.chapters.len() == 100
+            assert std.json.encode(recovered.entities) == std.json.encode(p.entities)
+            assert std.json.encode(recovered.map) == std.json.encode(p.map)
             let chars = 0u64
             for i in 0..p.chapters.len() {
                 let chapter = recovered.chapters[i]
@@ -63,9 +65,11 @@ test "one recovered million-character work publishes all hundred chapters throug
                 assert b.work.published.ends_with(format.1)
                 let copy = store.import_source(copies,b.work.published)?
                 assert copy.title == p.title && copy.chapters.len() == p.chapters.len()
+                let reopened = store.load(copies,copy.id)?
+                assert reopened.title == p.title && reopened.chapters.len() == p.chapters.len()
                 for i in 0..p.chapters.len() {
                     let chapter = p.chapters[i]
-                    assert copy.chapters[i].title == chapter.title && copy.chapters[i].body == chapter.body
+                    assert reopened.chapters[i].title == chapter.title && reopened.chapters[i].body == chapter.body
                 }
                 assert copy.chapters[49].body.ends_with(middle) && copy.chapters[99].body.ends_with(last)
                 std.sys.Stdio.eprintln("format=${format.0} chars=$chars chapters=100 entities=${recovered.entities.len()} nodes=${recovered.map.nodes.len()}")
