@@ -108,6 +108,25 @@ pub fn event_field_error(key:str,value:str) -> str {
     ""
 }
 
+pub fn verified_offset(p:studio.Project,f:studio.Fact) -> u64 {
+    let i = chapter_index(p,f.chapter_id)
+    if i >= p.chapters.len() || !f.detached_from.is_empty() || !p.chapters[i].deferred_revision.is_empty() ||
+        !studio.analysis.cited_text_matches(p.chapters[i].body,f) { return std.u64.MAX }
+    f.start
+}
+
+pub fn event_position_uncertain(p:studio.Project,e:studio.Entity,chapter:u64) -> bool {
+    if chapter >= p.chapters.len() { return false }
+    let missing = false
+    for f in p.facts {
+        if f.category != "Event" || f.entity_id != e.id || f.chapter_id != p.chapters[chapter].id ||
+            f.decision != "採用" || f.superseded || !f.detached_from.is_empty() { continue }
+        if verified_offset(p,f) != std.u64.MAX { return false }
+        missing = true
+    }
+    missing
+}
+
 // Story time and the place where it was narrated are independent. Chapter
 // references alone identify an occurrence when no verified quote is saved.
 pub fn text_position(p:studio.Project,e:studio.Entity) -> (u64,u64) {
@@ -120,7 +139,7 @@ pub fn text_position(p:studio.Project,e:studio.Entity) -> (u64,u64) {
     for f in p.facts {
         if f.category != "Event" || f.entity_id != e.id || f.decision != "採用" || f.superseded || !f.detached_from.is_empty() { continue }
         let at = chapter_index(p,f.chapter_id)
-        let position = if f.start < f.end { f.start } else { std.u64.MAX }
+        let position = verified_offset(p,f)
         if at < chapter { chapter = at; offset = position }
         else if at == chapter { offset = std.num.min(offset,position) }
     }
@@ -243,10 +262,7 @@ priv fn base_order(p:studio.Project,mode:str) -> Vec<u64> {
 
 pub fn events(p:studio.Project,mode:str,query:str,scene:str) -> Vec<u64> {
     let indices = base_order(p,mode)
-    if mode == "Story" {
-        let issues = Vec.new<Issue>()
-        order_references(p,mut indices,mut issues,false)
-    }
+    if mode == "Story" { let _ = story_order(p,mut indices) }
     // Hidden events can connect two visible ones through a chain of references.
     if query.is_empty() && scene.is_empty() { return move indices }
     let terms = std.text.lower(query)
@@ -299,7 +315,7 @@ pub fn move_event(mut p:studio.Project,index:u64,earlier:bool,now:i64) -> bool {
     }
     let ordered = proposed.clone()
     let issues = Vec.new<Issue>()
-    order_references(p,mut ordered,mut issues,false)
+    let _ = order_references(p,mut ordered,mut issues,false)
     if ordered != proposed { return false }
     let renumber = ranks[position] == std.u64.MAX || ranks[other] == std.u64.MAX
     for i in 1..ranks.len() {
@@ -473,18 +489,103 @@ pub fn timeline_issues(p:studio.Project) -> Vec<Issue> {
         }
         previous = index
     }
-    order_references(p,mut ordered,mut results,true)
+    let _ = order_references(p,mut ordered,mut results,true)
     check_text_order(p,mut results)
     results
 }
 
-priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<Issue>,inspect:bool) {
-    let follows = Vec.filled<Vec<u64>>(p.entities.len(),[])
-    let indegree = Vec.filled<u64>(p.entities.len(),0u64)
-    let priority = Vec.filled<u64>(p.entities.len(),0u64)
+// Among ready events keep the numeric, date and text tie-breakers.
+priv fn reference_sequence(ordered:[u64],follows:[Vec<u64>]) -> (Vec<u64>,Vec<u64>) {
+    let indegree = Vec.filled<u64>(follows.len(),0u64)
+    let priority = Vec.filled<u64>(follows.len(),0u64)
     for i in 0..ordered.len() {
         let index = ordered[i]
         priority[index] = i
+        for to in follows[index] { indegree[to] += 1 }
+    }
+    let sorted = Vec.new<u64>()
+    let next = 0u64
+    while next < ordered.len() {
+        let index = ordered[next]
+        next += 1
+        if indegree[index] != 0 { continue }
+        indegree[index] = std.u64.MAX
+        sorted.push(index)
+        for to in follows[index] {
+            indegree[to] -= 1
+            if indegree[to] == 0 { next = std.num.min(next,priority[to]) }
+        }
+    }
+    (move sorted,move indegree)
+}
+
+@derive(Copy)
+priv struct StoryPoint {
+    family:u64
+    at:u64
+    event:u64
+    end:bool = false
+}
+
+// A reference can precede or follow a known date or rank. Connect all
+// three kinds of evidence without creating an edge for every event pair.
+priv fn story_order(p:studio.Project,mut ordered:Vec<u64>) -> Vec<Vec<u64>> {
+    let issues = Vec.new<Issue>()
+    let references = order_references(p,mut ordered,mut issues,false)
+    let points = Vec.new<StoryPoint>()
+    for event in ordered {
+        let e = p.entities[event]
+        let rank = event_rank(e)
+        let stamp = event_time(e)
+        if rank != std.u64.MAX {
+            points.push(StoryPoint {family:3,at:rank,event})
+            points.push(StoryPoint {family:3,at:rank,event,end:true})
+        }
+        if stamp.family != 0 {
+            points.push(StoryPoint {family:stamp.family,at:stamp.value,event})
+            points.push(StoryPoint {family:stamp.family,at:last_possible(stamp),event,end:true})
+        }
+    }
+    if points.is_empty() { return move references }
+    points.sort_by(|a:StoryPoint,b:StoryPoint| -> std.Ordering {
+        if a.family != b.family { return a.family.cmp(b.family) }
+        if a.at != b.at { return a.at.cmp(b.at) }
+        // A start can depend only on strictly earlier ends, never a tie.
+        if a.end == b.end { .Equal } else if a.end { .Greater } else { .Less }
+    })
+    let arcs = references.clone()
+    let priority = Vec.new<u64>()
+    let previous = std.u64.MAX
+    let family = 0u64
+    let last = 0u64
+    for point in points {
+        if family != point.family { previous = std.u64.MAX; family = point.family }
+        if point.end {
+            // A shared boundary links all events ending here to later starts.
+            if previous == std.u64.MAX || last != point.at {
+                let boundary = arcs.len()
+                if previous != std.u64.MAX { arcs[previous].push(boundary) }
+                previous = boundary
+                last = point.at
+                priority.push(boundary)
+                arcs.push([])
+            }
+            arcs[point.event].push(previous)
+        } else if previous != std.u64.MAX { arcs[previous].push(point.event) }
+    }
+    for i in ordered { priority.push(i) }
+    let (sorted,_) = reference_sequence(priority,arcs)
+    // Contradictions are reported by the timeline. Keep its reference
+    // order instead of using a cyclic path as proof of succession.
+    if sorted.len() != priority.len() { return move references }
+    sorted.retain({ i => i < p.entities.len() })
+    ordered = move sorted
+    arcs
+}
+
+priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<Issue>,inspect:bool) -> Vec<Vec<u64>> {
+    let follows = Vec.filled<Vec<u64>>(p.entities.len(),[])
+    for index in ordered {
         let e = p.entities[index]
         for key in ["先行イベント","後続イベント"] {
             for name in studio.get(e.fields,key).split("、") {
@@ -500,7 +601,6 @@ priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<I
                 let to = if key == "先行イベント" { index } else { other }
                 if follows[from].contains(to) { continue }
                 follows[from].push(to)
-                indegree[to] += 1
                 if !inspect { continue }
                 let before = p.entities[from]
                 let after = p.entities[to]
@@ -519,22 +619,9 @@ priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<I
             }
         }
     }
-    // Among ready events keep the numeric, date and text tie-breakers.
-    let sorted = Vec.new<u64>()
-    let next = 0u64
-    while next < ordered.len() {
-        let index = ordered[next]
-        next += 1
-        if indegree[index] != 0 { continue }
-        indegree[index] = std.u64.MAX
-        sorted.push(index)
-        for to in follows[index] {
-            indegree[to] -= 1
-            if indegree[to] == 0 { next = std.num.min(next,priority[to]) }
-        }
-    }
+    let (sorted,indegree) = reference_sequence(ordered,follows)
     if inspect {
-        if sorted.len() == ordered.len() { return }
+        if sorted.len() == ordered.len() { return [] }
         // Blocked events can be downstream of a cycle. Follow incoming
         // edges back into it before citing a specific reference.
         let prior = Vec.filled<u64>(p.entities.len(),0u64)
@@ -552,7 +639,7 @@ priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<I
         let e = p.entities[if incoming { node } else { from }]
         results.push(timeline_issue(p,e,key,"Error",("先行・後続イベントの関係に循環があり整列できません。",
             "前後関係を確認してください。関連イベント: ${e.name}")))
-        return
+        return []
     }
     // Leave unresolved events in their original slots when a cycle exists.
     let at = 0u64
@@ -561,8 +648,10 @@ priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<I
         if indegree[index] == std.u64.MAX {
             ordered[i] = sorted[at]
             at += 1
-        }
+            follows[index].retain({ to => indegree[to] == std.u64.MAX })
+        } else { follows[index].clear() }
     }
+    follows
 }
 
 priv fn check_text_order(p:studio.Project,mut results:Vec<Issue>) {

@@ -50,7 +50,7 @@ test "chronology retains narrative order while checking story order, dates and c
 }
 
 test "chronology rejects invalid calendar dates and preserves same-chapter source order" {
-    let p = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"c",title:"港"}],entities:[
+    let p = studio.Project {id:"p",title:"港",chapters:[studio.Chapter {id:"c",title:"港",body:"港へ".repeat(11)}],entities:[
         timeline_example("evening","夕暮れ","c","","2027-02-31","通常"),
         timeline_example("morning","朝","c","","2027年2月28日 09:00","通常")
     ],facts:[
@@ -120,9 +120,9 @@ test "chronology age interpretation uses story dates and leaves the source facts
 
 test "chronology relationship graph preserves chapter boundaries, direction and pending proposals" {
     let p = studio.Project {id:"p",title:"港",chapters:[
-        studio.Chapter {id:"c1",title:"警戒"},
-        studio.Chapter {id:"c2",title:"旅"},
-        studio.Chapter {id:"c3",title:"信頼"}
+        studio.Chapter {id:"c1",title:"警戒",body:"港へ"},
+        studio.Chapter {id:"c2",title:"旅",body:"港へ"},
+        studio.Chapter {id:"c3",title:"信頼",body:"港へ"}
     ],entities:[
         studio.Entity {id:"a",kind:"Character",name:"澪",links:[studio.Link {target:"b",kind:"信頼"}]},
         studio.Entity {id:"b",kind:"Character",name:"葵",links:[studio.Link {target:"a",kind:"信頼"}]},

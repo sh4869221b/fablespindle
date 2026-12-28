@@ -34,6 +34,7 @@ priv fn chronology_event_detail(p:studio.Project,e:studio.Entity) -> str {
     let story = studio.get(e.fields,"順序")
     let (chapter,_) = studio.chronology.text_position(p,e)
     let described = if chapter < p.chapters.len() { "本文 第${chapter+1}章" } else { "本文位置未登録" }
+    if studio.chronology.event_position_uncertain(p,e,chapter) { described.push("（引用位置を要確認）") }
     let date = studio.chronology.event_date(e)
     let scene = studio.get(e.fields,"場面の種類")
     let group = studio.get(e.fields,"並行グループ")
