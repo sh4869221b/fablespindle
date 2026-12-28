@@ -6,11 +6,14 @@ priv fn series_job(s:AppState,full:bool) -> studio.Job needs { std.sys.Clock,std
     let preserved = Vec.new<str>()
     for i in first..s.project.chapters.len() {
         let c = s.project.chapters[i]
-        if c.status != "Completed" && c.body.is_empty() { j.chapters.push(c.id.clone()) }
+        if c.status != "Completed" && c.body.is_empty() {
+            let _ = outline_target(c)?
+            j.chapters.push(c.id.clone())
+        }
         else if full { preserved.push(c.id.clone()) }
     }
     if full { j.preserved_chapters = .Some(move preserved) }
-    let intended = if full { std.num.parse_u64(studio.get(s.project.meta,"目標章数")) ?? s.project.chapters.len() } else { 0u64 }
+    let intended = if full { writing_goal("目標章数",studio.get(s.project.meta,"目標章数"))? ?? s.project.chapters.len() } else { 0u64 }
     if intended > 1000 { fail store.Error {message:"一度に作成する章数を1000以下にしてください"} }
     let additional = if intended > s.project.chapters.len() { intended-s.project.chapters.len() } else { 0u64 }
     j.total = j.chapters.len()+additional

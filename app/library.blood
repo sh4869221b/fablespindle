@@ -304,6 +304,7 @@ priv fn library_action(mut b: Book,disk: app.disk.Bus,cmd: Action) -> bool
             b.work.project.title = value.clone()
             modified(mut b.work)
         } else if key == "library_meta_edit" && has_project(b.work) {
+            let _ = writing_goal(b.work.nav.title,value)?
             studio.set(mut b.work.project.meta,b.work.nav.title,value)
             modified(mut b.work)
         } else { return false }

@@ -1,0 +1,96 @@
+namespace app
+
+test "manual writing goals validate project, outline, search and generation edits before mutation" {
+    provide {std.sys.Host} {
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let l = app.layout.Layout {}
+        for route in ["project","total","search-project","search-total","outline","search-outline","single"] {
+            let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            b.work.settings.autosave = false
+            let chapters = route == "project" || route == "search-project"
+            let meta = chapters || route == "total" || route == "search-total"
+            let key = if chapters { "目標章数" } else { "目標文字数" }
+            b.work.project = studio.Project {id:"p",title:"旅",chapters:[studio.Chapter {id:"a",title:"朝"}]}
+            if meta { studio.set(mut b.work.project.meta,key,"50") }
+            else { studio.set(mut b.work.project.chapters[0].outline,key,"50") }
+            if route.starts_with("search-") {
+                let hits = studio.search_metadata(b.work.project,"50")
+                assert hits.len() == 1
+                b.work.search_jump = .Some(hits[0].clone())
+                search_after_open(mut b,mut l)
+            } else if meta {
+                let fields = library_meta_keys()
+                for i in 0..fields.len() {
+                    if fields[i] == key { action(mut b,mut l,models,disk,Action {id:"library_edit_meta",index:i})? }
+                }
+            } else if route == "outline" {
+                let fields = studio.ai.keys(.Outline)
+                for i in 0..fields.len() {
+                    if fields[i] == key { action(mut b,mut l,models,disk,Action {id:"outline_edit",index:i})? }
+                }
+            } else { action(mut b,mut l,models,disk,Action {id:"generation_option",index:4,name:key.clone()})? }
+            assert b.field.body == "50" && b.work.nav.dialog == "edit"
+            let overflow = if chapters { "1001" } else { "4294967296" }
+            for bad in ["千字","なし","0","-1","2.5","1,000","１２",overflow] {
+                b.field = app.editor.new(bad)
+                try {
+                    action(mut b,mut l,models,disk,Action {id:"apply"})?
+                    assert false
+                } catch { store.Error {message} => assert message.contains(key) }
+                assert b.field.body == bad && b.work.nav.dialog == "edit"
+                assert (if meta { studio.get(b.work.project.meta,key) } else { studio.get(b.work.project.chapters[0].outline,key) }) == "50"
+            }
+            let valid = if chapters { "1000" } else { "4294967295" }
+            b.field = app.editor.new(valid)
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            assert b.work.nav.dialog.is_empty()
+            assert (if meta { studio.get(b.work.project.meta,key) } else { studio.get(b.work.project.chapters[0].outline,key) }) == valid
+        }
+    }
+}
+
+test "manual writing goals preserve unset defaults and reject malformed saved values before generation and restructuring" {
+    provide {std.sys.Host} {
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let l = app.layout.Layout {}
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project = studio.Project {id:"p",title:"旅",chapters:[studio.Chapter {id:"a",title:"朝"}]}
+        b.work.settings.autosave = false
+        let job = new_job(b.work,"Chapter","単章生成")?
+        assert series_job(b.work,true)?.total == 1
+        studio.set(mut b.work.project.meta,"目標章数","十")
+        assert (try series_job(b.work,true)).is_err()
+        studio.set(mut b.work.project.meta,"目標章数","4")
+        assert series_job(b.work,true)?.total == 4
+        studio.set(mut b.work.project.chapters[0].outline,"目標文字数","千字")
+        assert (try series_job(b.work,true)).is_err()
+        assert (try chapter_instruction(b.work,job)).is_err()
+        action(mut b,mut l,models,disk,Action {id:"generation_option",index:4,name:"目標文字数"})?
+        b.field = app.editor.new("  ")
+        action(mut b,mut l,models,disk,Action {id:"apply"})?
+        assert outline_target(b.work.project.chapters[0])? == 0
+        assert chapter_instruction(b.work,job)?.contains("目標は 320 文字")
+        studio.set(mut b.work.project.chapters[0].outline,"目標文字数","800")
+        assert chapter_instruction(b.work,job)?.contains("目標は 800 文字")
+        b.work.project.chapters[0].body = "船を出す。"
+        b.work.project.chapters.push(studio.Chapter {id:"b",title:"夜",body:"港に着く。"})
+        studio.set(mut b.work.project.chapters[1].outline,"目標文字数","千字")
+        editor_for(mut b,mut l,0)
+        assert outline_action(mut b,mut l,Action {id:"outline_merge"})?
+        assert (try outline_action(mut b,mut l,Action {id:"confirm"})).is_err()
+        dismiss(mut b)
+        editor_for(mut b,mut l,1)
+        assert outline_action(mut b,mut l,Action {id:"outline_split"})?
+        b.field = app.editor.new("2")
+        assert (try outline_action(mut b,mut l,Action {id:"apply"})).is_err()
+        assert b.work.project.chapters.len() == 2 && b.work.project.chapters[0].body == "船を出す。"
+        assert b.work.project.chapters[1].body == "港に着く。"
+        assert studio.get(b.work.project.chapters[1].outline,"目標文字数") == "千字"
+    }
+}

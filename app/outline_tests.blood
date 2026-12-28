@@ -271,7 +271,7 @@ test "chapter merge sums targets and keeps only reviewed events and the later st
         assert outline_action(mut b,mut l,Action {id:"outline_split"})?
         b.field = app.editor.new("5")
         assert outline_action(mut b,mut l,Action {id:"apply"})?
-        assert outline_target(b.work.project.chapters[0])+outline_target(b.work.project.chapters[1]) == 3000
+        assert outline_target(b.work.project.chapters[0])?+outline_target(b.work.project.chapters[1])? == 3000
         assert studio.current_state(b.work.project.chapters[0]).is_empty()
         assert studio.current_summary(b.work.project.chapters[0]).is_empty()
         assert studio.current_summary(b.work.project.chapters[1]).is_empty()
