@@ -1,0 +1,98 @@
+namespace app
+
+test "verified chronology follows event dependencies in story order without inventing an order for unrelated or cyclic events" {
+    provide {std.sys.Host} {
+        let s = AppState {project:studio.Project {id:"p",title:"港",chapters:[
+            studio.Chapter {id:"now",title:"出発",body:"鍵を預けた。"},
+            studio.Chapter {id:"then",title:"回想",body:"鍵を隠した。"}
+        ],entities:[
+            studio.Entity {id:"m",name:"澪"},studio.Entity {id:"a",name:"葵"},
+            studio.Entity {id:"leave",name:"出発",kind:"Event",fields:[studio.Field {key:"関連章",value:"now"}]},
+            studio.Entity {id:"meet",name:"初対面",kind:"Event",fields:[studio.Field {key:"関連章",value:"then"}]}
+        ],facts:[
+            story_observation("Relationship","信頼","葵","now","未確認"),
+            story_observation("Relationship","警戒","葵","then","未確認")
+        ]}}
+        for i in 0..2 { apply_analysis_fact(mut s.project,i,75,"m",false,"a")? }
+        s.nav.chapter = 1
+        assert studio.chronology.relationship_changes(s.project,1) == [0u64,1u64]
+        assert relations_graph(s).edges[0].kind == "警戒"
+        s.chronology.relation_story = true
+        let unknown = relations_graph(s)
+        assert unknown.edges.len() == 2 && unknown.edges[0].uncertain && unknown.edges[1].uncertain
+        assert relation_origin(s,unknown.edges[0]).contains("時点未特定")
+        for preceding in [true,false] {
+            if preceding { set_entity_field(mut s.project,2,"先行イベント","初対面",1) }
+            else {
+                set_entity_field(mut s.project,2,"先行イベント","",2)
+                set_entity_field(mut s.project,3,"後続イベント","出発",2)
+            }
+            assert studio.chronology.events(s.project,"Story","","") == [3u64,2u64]
+            assert studio.chronology.relationship_story_changes(s.project,1) == [1u64,0u64]
+            let g = relations_graph(s)
+            assert g.edges.len() == 1 && g.edges[0].kind == "信頼" && !g.edges[0].uncertain
+            assert studio.chronology.relationship_graph(s.project,1).edges[0].kind == "警戒"
+        }
+        set_entity_field(mut s.project,2,"後続イベント","初対面",3)
+        let cycle = relations_graph(s)
+        assert cycle.edges.len() == 2 && cycle.edges[0].uncertain && cycle.edges[1].uncertain
+    }
+}
+
+test "verified chronology requires current event and relationship quotes after rearrangement or deletion" {
+    let p = studio.Project {id:"p",title:"港",chapters:[
+        studio.Chapter {id:"c",title:"船",body:"出発。警戒。到着。"}
+    ],entities:[
+        studio.Entity {id:"x",name:"出発",kind:"Event",fields:[studio.Field {key:"順序",value:"1"}]},
+        studio.Entity {id:"y",name:"到着",kind:"Event",fields:[studio.Field {key:"順序",value:"2"}]},
+        studio.Entity {id:"m",name:"澪"},studio.Entity {id:"a",name:"葵"}
+    ],facts:[
+        story_observation("Event","説明","出発","c","採用"),
+        story_observation("Relationship","警戒","葵","c","採用"),
+        story_observation("Event","説明","到着","c","採用")
+    ]}
+    p.facts[0].entity_id = "x"
+    p.facts[1].entity_id = "m"
+    p.facts[1].relation_target_id = "a"
+    p.facts[2].entity_id = "y"
+    for i in 0..3 {
+        p.facts[i].start = i*9
+        p.facts[i].end = i*9+9
+        p.facts[i].evidence = p.chapters[0].body[i*9..i*9+9].clone()
+    }
+    assert studio.chronology.text_position(p,p.entities[0]) == (0u64,0u64)
+    assert studio.chronology.relationship_event(p,p.facts[1]) == 0
+    p.chapters[0].body = "到着。警戒。出発。"
+    assert studio.chronology.text_position(p,p.entities[0]).1 == std.u64.MAX
+    assert studio.chronology.text_position(p,p.entities[1]).1 == std.u64.MAX
+    assert chronology_event_detail(p,p.entities[0]).contains("引用位置を要確認")
+    assert studio.chronology.relationship_event(p,p.facts[1]) == std.u64.MAX
+    assert studio.chronology.relationship_graph(p,0,true).edges[0].uncertain
+    assert p.facts[1].decision == "採用" && !p.facts[1].superseded
+    p.facts[0].start = 18
+    p.facts[0].end = 27
+    p.facts[2].start = 0
+    p.facts[2].end = 9
+    assert studio.chronology.events(p,"Text","","") == [1u64,0u64]
+    assert studio.chronology.relationship_event(p,p.facts[1]) == 1
+    assert !chronology_event_detail(p,p.entities[0]).contains("要確認")
+    p.facts[2].superseded = true
+    assert studio.chronology.relationship_event(p,p.facts[1]) == std.u64.MAX
+    p.facts[2].superseded = false
+    p.chapters[0].body = "到着。休憩。出発。"
+    assert studio.chronology.relationship_event(p,p.facts[1]) == std.u64.MAX
+    p.chapters[0].body = "到着。"
+    assert studio.chronology.text_position(p,p.entities[0]).1 == std.u64.MAX
+    assert studio.chronology.relationship_event(p,p.facts[1]) == std.u64.MAX
+    let s = AppState {project:move p}
+    s.chronology.relation_story = true
+    let f = app.ui.Frame {}
+    app.ui.begin(mut f,1280.0,900.0,.{light:false,modal:false})
+    let y = 0.0
+    let side = 0.0
+    relations_view(mut f,s,mut y,mut side)
+    assert (for item in f.items {
+        if item.action == "relations-source" && item.value.contains("引用位置を要確認") &&
+            item.value.contains("時点未特定") { break true }
+    } else { false })
+}

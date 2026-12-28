@@ -47,7 +47,9 @@ priv fn relation_origin(s:AppState,e:studio.chronology.Relation) -> str {
     let fact = s.project.facts[e.fact_index]
     let chapter = outline_find(s.project,fact.chapter_id)
     let source = if fact.superseded { "設定・旧根拠" } else if e.status == "未確認" { "候補 ${e.confidence}%" } else { "採用" }
-    "$source · 第${chapter+1}章"
+    let note = if e.uncertain { " · 物語内の時点未特定" }
+        else if studio.chronology.verified_offset(s.project,fact) == std.u64.MAX { " · 引用位置を要確認" } else { "" }
+    "$source · 第${chapter+1}章$note"
 }
 
 pub fn relation_lines(text:str,width:f64) -> Vec<app.layout.Row> {
@@ -140,9 +142,8 @@ pub fn relations_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     paragraph(mut f,.Center,mut y,"人物名から設定へ、採用・候補の関係から本文の根拠へ移動できます。原文を照合できない場合は解析履歴を開きます。")
     relation_diagram(mut f,s,graph,mut y)
     heading(mut f,.Center,mut y,"章までの関係の変遷")
-    let history = if s.chronology.relation_story { studio.chronology.relationship_story_changes(s.project,cutoff,true) }
-        else { studio.chronology.relationship_changes(s.project,cutoff,true) }
-    for i in history {
+    let history = studio.chronology.relationship_history(s.project,cutoff,s.chronology.relation_story)
+    for i in history.indices {
         let fact = s.project.facts[i]
         let chapter = outline_find(s.project,fact.chapter_id)
         let filter = std.text.lower(s.chronology.relation_filter)
@@ -154,12 +155,18 @@ pub fn relations_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
             !std.text.lower(first_name).contains(filter) && !std.text.lower(second_name).contains(filter) { continue }
         let state = if fact.superseded { "過去の解析（${fact.decision}）" } else { fact.decision.clone() }
         let detail = "第${chapter+1}章 · ${fact.key} · $state · ${fact.classification} ${fact.confidence}%"
+        if studio.chronology.verified_offset(s.project,fact) == std.u64.MAX { detail.push(" · 引用位置を要確認") }
         if s.chronology.relation_story {
-            let event = studio.chronology.relationship_event(s.project,fact)
+            let event = history.events.lookup(i) ?? std.u64.MAX
             if event < s.project.entities.len() {
                 let e = s.project.entities[event]
-                detail.push(" · ${e.name} / ${studio.get(e.fields,"順序")} ${studio.get(e.fields,"日時")}")
-            } else { detail.push(" · 物語内の時点未特定") }
+                detail.push(" · ${e.name}")
+                for key in ["順序","日時"] {
+                    let value = studio.get(e.fields,key)
+                    if !value.is_empty() { detail.push(" / $key $value") }
+                }
+            }
+            if history.uncertain.contains(i) { detail.push(" · 物語内の時点未特定") }
         }
         row(mut f,.Center,mut y,58.0,card_item(.Item,"$first_name ${relation_arrow(fact.key)} $second_name",detail,"relations-source",i))
     }

@@ -108,6 +108,25 @@ pub fn event_field_error(key:str,value:str) -> str {
     ""
 }
 
+pub fn verified_offset(p:studio.Project,f:studio.Fact) -> u64 {
+    let i = chapter_index(p,f.chapter_id)
+    if i >= p.chapters.len() || !f.detached_from.is_empty() || !p.chapters[i].deferred_revision.is_empty() ||
+        !studio.analysis.cited_text_matches(p.chapters[i].body,f) { return std.u64.MAX }
+    f.start
+}
+
+pub fn event_position_uncertain(p:studio.Project,e:studio.Entity,chapter:u64) -> bool {
+    if chapter >= p.chapters.len() { return false }
+    let missing = false
+    for f in p.facts {
+        if f.category != "Event" || f.entity_id != e.id || f.chapter_id != p.chapters[chapter].id ||
+            f.decision != "採用" || f.superseded || !f.detached_from.is_empty() { continue }
+        if verified_offset(p,f) != std.u64.MAX { return false }
+        missing = true
+    }
+    missing
+}
+
 // Story time and the place where it was narrated are independent. Chapter
 // references alone identify an occurrence when no verified quote is saved.
 pub fn text_position(p:studio.Project,e:studio.Entity) -> (u64,u64) {
@@ -120,7 +139,7 @@ pub fn text_position(p:studio.Project,e:studio.Entity) -> (u64,u64) {
     for f in p.facts {
         if f.category != "Event" || f.entity_id != e.id || f.decision != "採用" || f.superseded || !f.detached_from.is_empty() { continue }
         let at = chapter_index(p,f.chapter_id)
-        let position = if f.start < f.end { f.start } else { std.u64.MAX }
+        let position = verified_offset(p,f)
         if at < chapter { chapter = at; offset = position }
         else if at == chapter { offset = std.num.min(offset,position) }
     }
@@ -245,7 +264,7 @@ pub fn events(p:studio.Project,mode:str,query:str,scene:str) -> Vec<u64> {
     let indices = base_order(p,mode)
     if mode == "Story" {
         let issues = Vec.new<Issue>()
-        order_references(p,mut indices,mut issues,false)
+        let _ = order_references(p,mut indices,mut issues,false)
     }
     // Hidden events can connect two visible ones through a chain of references.
     if query.is_empty() && scene.is_empty() { return move indices }
@@ -299,7 +318,7 @@ pub fn move_event(mut p:studio.Project,index:u64,earlier:bool,now:i64) -> bool {
     }
     let ordered = proposed.clone()
     let issues = Vec.new<Issue>()
-    order_references(p,mut ordered,mut issues,false)
+    let _ = order_references(p,mut ordered,mut issues,false)
     if ordered != proposed { return false }
     let renumber = ranks[position] == std.u64.MAX || ranks[other] == std.u64.MAX
     for i in 1..ranks.len() {
@@ -473,12 +492,12 @@ pub fn timeline_issues(p:studio.Project) -> Vec<Issue> {
         }
         previous = index
     }
-    order_references(p,mut ordered,mut results,true)
+    let _ = order_references(p,mut ordered,mut results,true)
     check_text_order(p,mut results)
     results
 }
 
-priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<Issue>,inspect:bool) {
+priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<Issue>,inspect:bool) -> Vec<Vec<u64>> {
     let follows = Vec.filled<Vec<u64>>(p.entities.len(),[])
     let indegree = Vec.filled<u64>(p.entities.len(),0u64)
     let priority = Vec.filled<u64>(p.entities.len(),0u64)
@@ -534,7 +553,7 @@ priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<I
         }
     }
     if inspect {
-        if sorted.len() == ordered.len() { return }
+        if sorted.len() == ordered.len() { return [] }
         // Blocked events can be downstream of a cycle. Follow incoming
         // edges back into it before citing a specific reference.
         let prior = Vec.filled<u64>(p.entities.len(),0u64)
@@ -552,7 +571,7 @@ priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<I
         let e = p.entities[if incoming { node } else { from }]
         results.push(timeline_issue(p,e,key,"Error",("先行・後続イベントの関係に循環があり整列できません。",
             "前後関係を確認してください。関連イベント: ${e.name}")))
-        return
+        return []
     }
     // Leave unresolved events in their original slots when a cycle exists.
     let at = 0u64
@@ -561,8 +580,10 @@ priv fn order_references(p:studio.Project,mut ordered:Vec<u64>,mut results:Vec<I
         if indegree[index] == std.u64.MAX {
             ordered[i] = sorted[at]
             at += 1
-        }
+            follows[index].retain({ to => indegree[to] == std.u64.MAX })
+        } else { follows[index].clear() }
     }
+    follows
 }
 
 priv fn check_text_order(p:studio.Project,mut results:Vec<Issue>) {

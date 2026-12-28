@@ -13,6 +13,7 @@ pub struct Relation {
     pub classification:str = ""
     pub confidence:u32 = 0
     pub fact_index:u64 = std.u64.MAX
+    pub uncertain:bool = false
 }
 
 pub struct RelationGraph {
@@ -85,7 +86,9 @@ pub fn relationship_changes(p:studio.Project,cutoff:u64,include_history:bool=fal
         let ca = chapter_index(p,first.chapter_id)
         let cb = chapter_index(p,second.chapter_id)
         if ca != cb { return ca.cmp(cb) }
-        if first.start != second.start { return first.start.cmp(second.start) }
+        let left = verified_offset(p,first)
+        let right = verified_offset(p,second)
+        if left != right { return left.cmp(right) }
         a.cmp(b)
     })
     ordered
@@ -96,6 +99,8 @@ pub fn relationship_changes(p:studio.Project,cutoff:u64,include_history:bool=fal
 // is needed to locate the observation. Unplaced observations keep text order.
 pub fn relationship_event(p:studio.Project,f:studio.Fact) -> u64 {
     let chapter = chapter_index(p,f.chapter_id)
+    let start = verified_offset(p,f)
+    if chapter >= p.chapters.len() || start == std.u64.MAX { return std.u64.MAX }
     let count = 0u64
     let only = std.u64.MAX
     let best = std.u64.MAX
@@ -106,9 +111,10 @@ pub fn relationship_event(p:studio.Project,f:studio.Fact) -> u64 {
         if event.kind != "Event" { continue }
         let (at,position) = text_position(p,event)
         if at != chapter { continue }
+        if position == std.u64.MAX && event_position_uncertain(p,event,chapter) { return std.u64.MAX }
         count += 1
-        only = i
-        if position != std.u64.MAX && position <= f.start && (best == std.u64.MAX || position > offset) {
+        if position == std.u64.MAX || position <= start { only = i }
+        if position != std.u64.MAX && position <= start && (best == std.u64.MAX || position > offset) {
             offset = position
             best = i
             ambiguous = false
@@ -117,20 +123,62 @@ pub fn relationship_event(p:studio.Project,f:studio.Fact) -> u64 {
     if count == 1 { only } else if ambiguous { std.u64.MAX } else { best }
 }
 
-pub fn relationship_story_changes(p:studio.Project,cutoff:u64,include_history:bool=false) -> Vec<u64> {
+// A topological tie-break by text order is not evidence of story order.
+// Only compare two events by a known order, disjoint dates or a real path.
+priv fn events_comparable(p:studio.Project,arcs:[Vec<u64>],a:u64,b:u64) -> bool {
+    if a == b { return true }
+    let first = p.entities[a]
+    let second = p.entities[b]
+    let x = event_rank(first)
+    let y = event_rank(second)
+    if x != std.u64.MAX && y != std.u64.MAX && x != y { return true }
+    let at = event_time(first)
+    let bt = event_time(second)
+    if at.family != 0 && at.family == bt.family && (at.value > last_possible(bt) || bt.value > last_possible(at)) { return true }
+    let seen = Set.new<u64>()
+    let pending:Vec<u64> = [a]
+    while !pending.is_empty() {
+        let node = pending.pop() ?? a
+        for next in arcs[node] {
+            if next == b { return true }
+            if seen.insert(next) { pending.push(next) }
+        }
+    }
+    false
+}
+
+pub struct RelationOrder {
+    pub indices:Vec<u64>
+    pub uncertain:Set<u64>
+    pub events:Map<u64,u64>
+}
+
+priv fn relationship_order(p:studio.Project,cutoff:u64,story:bool,include_history:bool) -> RelationOrder {
     let by_text = relationship_changes(p,cutoff,include_history)
+    let uncertain = Set.new<u64>()
+    let matched = Map.new<u64,u64>()
+    if !story { return RelationOrder {indices:move by_text,uncertain,events:move matched} }
     let ranks = Map.new<u64,u64>()
-    let sorted_events = events(p,"Story","","")
+    let sorted_events = base_order(p,"Story")
+    let issues = Vec.new<Issue>()
+    let arcs = order_references(p,mut sorted_events,mut issues,false)
+    let linked = Set.new<u64>()
+    for node in sorted_events {
+        for next in arcs[node] { let _ = linked.insert(node); let _ = linked.insert(next) }
+    }
     for i in 0..sorted_events.len() {
         let e = p.entities[sorted_events[i]]
-        if (std.num.parse_u64(studio.get(e.fields,"順序")) ?? std.u64.MAX) != std.u64.MAX ||
+        if linked.contains(sorted_events[i]) || event_rank(e) != std.u64.MAX ||
             event_time(e).family != 0 { ranks.insert(sorted_events[i],i) }
     }
     let positions = Map.new<u64,u64>()
     let narrative = Map.new<u64,u64>()
     for i in 0..by_text.len() {
         let at = by_text[i]
-        let rank = ranks.lookup(relationship_event(p,p.facts[at])) ?? std.u64.MAX
+        let event = relationship_event(p,p.facts[at])
+        let rank = ranks.lookup(event) ?? std.u64.MAX
+        matched.insert(at,event)
+        if rank == std.u64.MAX { let _ = uncertain.insert(at) }
         positions.insert(at,rank)
         narrative.insert(at,i)
     }
@@ -140,7 +188,33 @@ pub fn relationship_story_changes(p:studio.Project,cutoff:u64,include_history:bo
         if pa != pb { return pa.cmp(pb) }
         (narrative.lookup(a) ?? 0u64).cmp(narrative.lookup(b) ?? 0u64)
     })
-    by_text
+    let prior = Map.new<str,u64>()
+    for i in by_text {
+        let fact = p.facts[i]
+        if !active(fact) || (positions.lookup(i) ?? std.u64.MAX) == std.u64.MAX { continue }
+        let a = relationship_participant(p,fact)
+        let b = relationship_participant(p,fact,true)
+        if a >= p.entities.len() || b >= p.entities.len() { continue }
+        let key = relation_series(a,b,fact.key)
+        if prior.lookup(key) is .Some(j) {
+            let first = matched.lookup(j) ?? std.u64.MAX
+            let second = matched.lookup(i) ?? std.u64.MAX
+            if !events_comparable(p,arcs,first,second) {
+                let _ = uncertain.insert(i)
+                let _ = uncertain.insert(j)
+            }
+        }
+        prior.insert(move key,i)
+    }
+    RelationOrder {indices:move by_text,uncertain,events:move matched}
+}
+
+pub fn relationship_story_changes(p:studio.Project,cutoff:u64,include_history:bool=false) -> Vec<u64> {
+    relationship_order(p,cutoff,true,include_history).indices
+}
+
+pub fn relationship_history(p:studio.Project,cutoff:u64,story:bool) -> RelationOrder {
+    relationship_order(p,cutoff,story,true)
 }
 
 pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> RelationGraph {
@@ -189,10 +263,10 @@ pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> Relat
     }
     let accepted = Map.new<str,u64>()
     let proposals = Map.new<str,u64>()
-    let history = if story { relationship_story_changes(p,cutoff,true) } else { relationship_changes(p,cutoff,true) }
+    let history = relationship_history(p,cutoff,story)
     let ordered = Map.new<u64,u64>()
-    for n in 0..history.len() {
-        let i = history[n]
+    for n in 0..history.indices.len() {
+        let i = history.indices[n]
         ordered.insert(i,n)
         let f = p.facts[i]
         let confirmed = f.decision == "採用"
@@ -209,6 +283,11 @@ pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> Relat
         let edge = Relation {left:a,right:b,kind:f.key.clone(),
             status:if f.superseded { "設定" } else if confirmed { "採用" } else { "未確認" },classification:f.classification.clone(),
             confidence:f.confidence,fact_index:i}
+        if history.uncertain.contains(i) {
+            edge.uncertain = true
+            graph.edges.push(move edge)
+            continue
+        }
         if confirmed {
             let previous = accepted.lookup(id) ?? graph.edges.len()
             if previous < graph.edges.len() {
@@ -227,7 +306,7 @@ pub fn relationship_graph(p:studio.Project,cutoff:u64,story:bool=false) -> Relat
     // the current accepted observation in the same series.
     let edges = std.mem.replace(mut graph.edges,[])
     for edge in edges {
-        let include = if edge.status != "未確認" { true }
+        let include = if edge.uncertain || edge.status != "未確認" { true }
         else {
             let found = accepted.lookup(relation_series(edge.left,edge.right,edge.kind)) ?? std.u64.MAX
             if found >= edges.len() || edges[found].status == "設定" { true }
