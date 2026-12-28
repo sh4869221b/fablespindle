@@ -11,6 +11,30 @@ priv fn send_clause(c:app.wire.Connection,mut ime:app.ime.Input,mut doc:app.edit
     app.ime.event(c,mut ime,mut doc,app.wire.Event {id:8,opcode:5,data:app.wire.words([1]).into_vec()},true)?
 }
 
+test "Shift and Control alone stop repeat without invalidating a pending IME clause change" {
+    provide {std.sys.Host,std.os.Libc,std.Unsafe,app.wire.Unix} {
+        let c = app.wire.open(-1)?
+        defer app.wire.close(c)
+        let ime = app.ime.Input {active:true,entered:true,serial:1}
+        let doc = app.editor.new("海")
+        let text = "今日は雨の日"
+        let repeat = app.keys.Repeat {}
+        app.keys.configure(mut repeat,25,400)
+        assert send_clause(c,mut ime,mut doc,text,9,18)?
+        for key in [65505u32,65506u32,65507u32,65508u32] {
+            app.keys.start(mut repeat,22,100)
+            assert !begin_keypress(mut repeat,key)
+            assert repeat.deadline == 0 && repeat.code == 0
+            assert send_clause(c,mut ime,mut doc,text,9,15)?
+            assert app.editor.conversion_range(doc) == .Some((9,15))
+            assert send_clause(c,mut ime,mut doc,text,9,18)?
+            assert app.editor.conversion_range(doc) == .Some((9,18))
+        }
+        assert begin_keypress(mut repeat,65361) && begin_keypress(mut repeat,97)
+        assert doc.body == "海" && doc.edits == 0
+    }
+}
+
 test "v3 conversion clauses distinguish an end update, reversed range, caret and hidden cursor in UTF8 bytes" {
     provide {std.sys.Host,std.os.Libc,std.Unsafe,app.wire.Unix} {
         let c = app.wire.open(-1)?

@@ -45,12 +45,16 @@ priv fn change(mut b: Book, mut l: app.layout.Layout, to: u64) needs { std.sys.F
     l.reveal = true
 }
 
+priv fn shift_or_control(key:u32) -> bool {
+    key == 65505 || key == 65506 || key == 65507 || key == 65508
+}
+
 pub fn keypress(mut b: Book, mut l: app.layout.Layout, state: u64, code: u32) -> bool needs { app.keys.Xkb, std.sys.Fs } {
     let key = app.keys.Xkb.lower(app.keys.Xkb.symbol(state, code))
     let ch = app.keys.Xkb.unicode(state, code)
     let ctrl = app.keys.Xkb.active(state, c"Control", 8) > 0
     let shift = app.keys.Xkb.active(state, c"Shift", 8) > 0
-    if key == 65505 || key == 65506 || key == 65507 || key == 65508 { return true }
+    if shift_or_control(key) { return true }
     if ctrl && key == 113 { return false }
     if b.work.enabled { return desktop_key(mut b,mut l,key,ch,ctrl,shift) }
     l.reveal = true
