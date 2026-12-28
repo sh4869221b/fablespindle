@@ -162,3 +162,57 @@ test "map context actions keep the clicked node separate from the ordered select
         }
     }
 }
+
+test "an autosave or draft during a map drag keeps the title but only committed positions" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-drag-save")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let db = store.open(root)?
+        let l = app.layout.Layout {}
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        scope {
+            let files = fork { provide {std.mem.Arena} {app.disk.run(disk,root)} }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            for autosave in [true,false] {
+                let b = map_book()
+                b.work.root = root.clone()
+                b.work.project.id = store.new_id()?
+                let id = b.work.project.id.clone()
+                store.save(db,b.work.project)?
+                b.work.directory = store.project_dir(db,id)?
+                b.work.settings.autosave = autosave
+                action(mut b,mut l,models,disk,Action {id:"map-title",index:0})?
+                b.field = app.editor.new("改題")
+                action(mut b,mut l,models,disk,Action {id:"apply"})?
+                let r = map_canvas(b.work.frame)
+                let a = app.layout.Point {x:r.x+30.0,y:r.y+30.0}
+                let moved = app.layout.Point {x:a.x+90.0,y:a.y+10.0}
+                assert map_pointer(mut b,a,3,272,true,0.0,false,false)
+                assert map_pointer(mut b,moved,2,0,false,0.0,false,false)
+                b.work.due = 1
+                assert tick(mut b,mut l,models,disk)
+                idle_disk(mut b,mut l,disk)?
+                assert b.work.project.map.nodes[0].x == 90
+                action(mut b,mut l,models,disk,Action {id:"commands"})?
+                assert b.work.project.map.nodes[0].x == 0
+                let saved = if autosave { store.load(db,id)? } else { store.recovery(db,id)? ?? studio.Project {id:"",title:""} }
+                assert saved.id == id && saved.map.nodes[0].title == "改題" && saved.map.nodes[0].x == 0
+                dismiss(mut b)
+                assert map_pointer(mut b,a,3,272,true,0.0,false,false)
+                assert map_pointer(mut b,moved,2,0,false,0.0,false,false)
+                assert map_pointer(mut b,moved,3,272,false,0.0,false,false)
+                assert tick(mut b,mut l,models,disk)
+                save(mut b.work,disk)
+                idle_disk(mut b,mut l,disk)?
+                assert store.load(db,id)?.map.nodes[0].x == 90
+                action(mut b,mut l,models,disk,Action {id:"map-undo"})?
+                assert b.work.project.map.nodes[0].x == 0 && b.work.project.map.nodes[0].title == "改題"
+            }
+        }
+    }
+}
