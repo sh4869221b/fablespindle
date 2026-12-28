@@ -17,12 +17,19 @@ pub struct Pending {
     pub commit: Option<str> = .None
     pub preedit: str = ""
     pub cursor: u32 = 0
+    pub cursor_end:Option<u32> = .None
     pub before: u64 = 0
     pub after: u64 = 0
 }
 
 priv fn position(p: Pending) -> u64 {
-    std.num.min(p.preedit.len(), p.cursor.to_u64())
+    p.preedit.floor_char_boundary(std.num.min(p.preedit.len(), p.cursor.to_u64()))
+}
+
+priv fn target_end(p:Pending) -> u64 {
+    let end = p.cursor_end ?? p.cursor
+    if p.cursor == std.u32.MAX || end == std.u32.MAX { return position(p) }
+    p.preedit.floor_char_boundary(std.num.min(p.preedit.len(),end.to_u64()))
 }
 
 priv fn apply(mut doc: app.editor.Editor, p: Pending) {
@@ -36,7 +43,7 @@ priv fn apply(mut doc: app.editor.Editor, p: Pending) {
         let separate = p.commit.is_none() && p.preedit.is_empty() && doc.preedit.is_empty()
         if !app.editor.reconvert(mut doc,p.before,p.after,separate) || p.preedit.is_empty() { return }
     }
-    app.editor.compose(mut doc, p.preedit, position(p))
+    app.editor.compose(mut doc, p.preedit, position(p),.Some(target_end(p)))
 }
 
 // Fcitx can echo the same preedit after a cursor rectangle update. Only send
@@ -45,10 +52,10 @@ priv fn done(mut input: Input, mut doc: app.editor.Editor, serial: u32) -> bool 
     let p = std.mem.replace(mut input.pending, Pending {})
     // A delayed done is valid within this enable, never across focus changes.
     if !input.active || serial < input.first_serial { return false }
-    let hidden = !p.preedit.is_empty() && p.cursor == std.u32.MAX
+    let hidden = !p.preedit.is_empty() && (p.cursor == std.u32.MAX || p.cursor_end == .Some(std.u32.MAX))
     let changed = (p.commit is .Some(text) && (!text.is_empty() || app.editor.reconverting(doc))) ||
         p.before > 0 || p.after > 0 || p.preedit != doc.preedit ||
-        position(p) != doc.preedit_cursor || hidden != input.hidden
+        position(p) != doc.preedit_cursor || target_end(p) != doc.preedit_end || hidden != input.hidden
     if changed {
         apply(mut doc,p)
         input.hidden = hidden
@@ -100,6 +107,7 @@ pub fn event(c: app.wire.Connection, mut input: Input, mut doc: app.editor.Edito
         2 => {
             input.pending.preedit = app.wire.text(e,0)?
             input.pending.cursor = app.wire.arg(e,e.data.len()/4-2)
+            input.pending.cursor_end = .Some(app.wire.arg(e,e.data.len()/4-1))
         },
         3 => { input.pending.commit = .Some(app.wire.text(e,0)?) },
         4 => {

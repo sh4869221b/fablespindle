@@ -143,6 +143,10 @@ priv fn entry(cr: u64, r: app.ui.Rect, item: app.ui.Item, book: app.Book, p: Pal
         let sw = width(cr,text[lo..hi])?
         rounded(cr,app.ui.rect(sx,field.y+6.0,sw,field.h-12.0),3.0,p.selection)
         if !book.field.preedit.is_empty() { box(cr,sx,baseline+4.0,sw,1.5,p.gold) }
+        if app.editor.conversion_range(book.field) is .Some((start,end)) {
+            let x = origin+width(cr,text[..start])?
+            box(cr,x,baseline+2.0,width(cr,text[start..end])?,3.5,p.focus)
+        }
     }
     label(cr,origin,baseline,text,p.ink)?
     if ctl.focus && editing && !ctl.ime.hidden { box(cr,result.x,result.y,1.5,field.h-14.0,p.accent) }

@@ -267,7 +267,7 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
         l.reveal = true
         if key == 65472 {
             queue(mut b.work,"repeat_search",0)
-        } else if !ctrl && (key == 65362 || key == 65364) && !l.rows.is_empty() {
+        } else if !ctrl && (key == 65362 || key == 65364) {
             let pos = app.layout.vertical(l,b.doc,key == 65362)
             app.editor.place(mut b.doc,pos,shift)
         } else if !ctrl && (key == 65365 || key == 65366) {

@@ -34,6 +34,7 @@ pub fn prompt(w: f64) -> Prompt {
 pub struct Layout {
     pub field:FieldLine = FieldLine {}
     pub text: str = ""
+    pub edits:u64 = 0
     // The visible frame can outlive cancellation until the next redraw.
     pub preedit_start: u64 = 0
     pub preedit_end: u64 = 0
@@ -165,6 +166,22 @@ pub fn hit(l: Layout, x: f64, y: f64) -> u64 {
 }
 
 pub fn vertical(l: Layout, doc: app.editor.Editor, up: bool) -> u64 {
+    // Key events can run ahead of the compositor's next frame. Keep the
+    // last painted rows for pointer hit testing, but navigate the new text.
+    if l.rows.is_empty() || l.edits != doc.edits ||
+        (l.preedit_start == l.preedit_end && l.text != doc.body) {
+        let cols = if l.wrap_columns == 0 { std.u64.MAX } else { l.wrap_columns }
+        let text = display(doc)
+        let start = app.editor.start(doc)
+        let rows = wrap(text,cols)
+        let current = Layout {text,rows,left:l.left,col:l.col,caret:caret(doc),preedit_start:start,
+            preedit_end:start+doc.preedit.len(),replaced_end:if doc.preedit.is_empty() { start } else { app.editor.end(doc) }}
+        return vertical_target(current,doc,up)
+    }
+    vertical_target(l,doc,up)
+}
+
+priv fn vertical_target(l: Layout, doc: app.editor.Editor, up: bool) -> u64 {
     let cursor = if doc.preedit.is_empty() {
         remap(doc.cursor,l.preedit_start,l.replaced_end,l.preedit_end)
     } else { l.caret }
@@ -206,6 +223,7 @@ pub fn page(mut l: Layout, doc: app.editor.Editor, r: app.ui.Rect, prefs: studio
 }
 
 priv fn compose_rows(mut l: Layout, doc: app.editor.Editor, wrapping: bool) {
+    l.edits = doc.edits
     l.caret = caret(doc)
     let text = display(doc)
     l.preedit_start = app.editor.start(doc)
