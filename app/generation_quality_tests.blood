@@ -21,7 +21,7 @@ test "whole chapter rewrites reject cycles and collapse without blocking local e
                 assert run.record.output == output && b.doc.body == original
             }
             j.options.clear()
-            j.source = "潮".clone()
+            j.source = "潮"
             j.start = original.find("潮")?
             j.end = j.start+j.source.len()
             let (patch,_) = prepare_run(b.work,.None,j.operation,j)?
@@ -70,9 +70,10 @@ test "duplicate chapter variants retry only the second seed through pause, resta
             studio.set(mut b.work.settings.options,"Retry Count","1")
             action(mut b,mut l,models,disk,Action {id:"generate-mode",name:"本文の複数案"})?
             let first = "船が島に着いた。"
+            let spaced = " $first\n"
             for i in 0..3 {
                 pump(mut b,mut l,models,disk)?
-                app.model.answer(models,mut engine,if i == 2 { " $first\n" } else { first.clone() })?
+                app.model.answer(models,mut engine,if i == 2 { spaced } else { first })?
                 let _ = tick(mut b,mut l,models,disk)
                 assert b.work.generation.review.is_none() && b.work.jobs[0].cursor == 1
                 assert b.doc.body == original && b.work.history[0].status == "生成完了"
