@@ -124,8 +124,17 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                     notice(mut b.work,"文体分析が終わりました。候補を確認してください",false)
                 }
             },
-            .Found { query,hits } => {
-                if query == b.work.search { b.work.hits = move hits }
+            .Found { query,project_id,result } => {
+                if query != b.work.search { continue }
+                if project_id.is_empty() {
+                    b.work.hits = move result.hits
+                    b.work.unread_chapters = move result.unread
+                } else {
+                    b.work.hits.retain({ hit => hit.project_id != project_id })
+                    b.work.unread_chapters.retain({ chapter => chapter.project_id != project_id })
+                    for hit in result.hits { b.work.hits.push(hit.clone()) }
+                    for chapter in result.unread { b.work.unread_chapters.push(chapter.clone()) }
+                }
             },
             .JobReady { project,job } => {
                 b.work.working.push(Work {project:move project,job:move job})

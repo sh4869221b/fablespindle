@@ -35,6 +35,9 @@ priv fn receive_checkpoint(mut s:AppState,disk:app.disk.Bus,j:studio.Job) -> u64
 priv fn saved_step(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,j:studio.Job,move p:studio.Project,runs:[studio.Generation]) {
     let i = receive_checkpoint(mut b.work,disk,j)
     if i >= b.work.jobs.len() { return }
+    // Refresh only the committed work, including a checkpoint acknowledged
+    // after a pause or cancellation. Streaming model text is never indexed.
+    refresh_search(mut b.work,disk,j.project_id)
     for item in mut b.work.library {
         if item.id == p.id {
             item = p.clone()
@@ -66,7 +69,6 @@ priv fn saved_step(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,j:studio
         notice(mut b.work,j.error,false)
     } else if j.status == "Completed" {
         notice(mut b.work,"${j.operation} が完了しました",false)
-        refresh_search(mut b.work,disk)
     }
 }
 

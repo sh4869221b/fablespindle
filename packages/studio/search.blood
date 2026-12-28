@@ -57,6 +57,14 @@ priv fn excerpt(source:str,start:u64,end:u64) -> str {
     "$prefix$value$suffix"
 }
 
+pub fn matches_manuscript(hit:Hit,body:str) -> bool {
+    let start = hit.start
+    let end = hit.end
+    if end <= start || end > body.len() || body.floor_char_boundary(start) != start || body.floor_char_boundary(end) != end { return false }
+    let .Some((a,b)) = search_range(body[start..end],hit.query) else { return false }
+    a == 0 && b == end-start && excerpt(body,start,end) == hit.detail
+}
+
 pub fn match_text(mut hits:Vec<Hit>,project:str,target:SearchTarget,source:str,query:str) {
     let .Some((start,end)) = search_range(source,query) else { return }
     hits.push(Hit {

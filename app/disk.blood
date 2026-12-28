@@ -4,7 +4,7 @@ pub enum Request {
     Start,
     OpenRecovered,
     Create(studio.Project),
-    Search(str),
+    Search { query:str,project_id:str },
     Import(str),
     AnalyzeStyle {project_id:str,chapter_id:str},
     AnalyzeResult {project:studio.Project,job:studio.Job,run:app.Run,prefs:studio.Settings},
@@ -34,7 +34,7 @@ pub enum Request {
 
 pub enum Reply {
     StyleAnalyzed {project_id:str,draft:studio.style.Profile},
-    Found { query:str,hits:Vec<studio.Hit> },
+    Found { query:str,project_id:str,result:store.SearchReport },
     JobReady { project:studio.Project, job:studio.Job },
     JobSaved { job:studio.Job, project:studio.Project, runs:Vec<studio.Generation>, comparison:app.AnalysisComparison },
     InvalidAnalysis {job:studio.Job,record:studio.Generation,message:str},
@@ -133,7 +133,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             store.checkpoint(s,updated,next,[record.clone()])?
             .JobSaved {job:move next,project:move updated,runs:[record],comparison}
         },
-        .Search(query) => .Found { query:query.clone(),hits:store.search(s,query)? },
+        .Search {query,project_id} => .Found { query:query.clone(),project_id:project_id.clone(),result:store.search_report(s,query,project_id)? },
         .AnalyzeStyle {project_id,chapter_id} => {
             let p = store.load(s,project_id)?
             .StyleAnalyzed {project_id:project_id.clone(),draft:studio.style.analyze(p,chapter_id)}
