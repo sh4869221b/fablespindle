@@ -39,6 +39,37 @@ test "verified chronology follows event dependencies in story order without inve
     }
 }
 
+test "verified chronology combines numeric or dated order and references through an event with no relationship" {
+    for key in ["順序","日時"] {
+        for explicit_first in [false,true] {
+            let p = studio.Project {id:"p",title:"港",chapters:[
+                studio.Chapter {id:"c",title:"夜",body:"鍵を託す。"},
+                studio.Chapter {id:"a",title:"回想",body:"鍵を隠す。"}
+            ],entities:[
+                studio.Entity {id:"m",name:"澪"},studio.Entity {id:"n",name:"葵"},
+                studio.Entity {id:"x",name:"発端",kind:"Event",fields:[studio.Field {key:"関連章",value:"a"}]},
+                studio.Entity {id:"y",name:"途中",kind:"Event"},
+                studio.Entity {id:"z",name:"結末",kind:"Event",fields:[studio.Field {key:"関連章",value:"c"}]}
+            ],facts:[
+                story_observation("Relationship","信頼","葵","c","採用"),
+                story_observation("Relationship","警戒","葵","a","採用")
+            ]}
+            let earlier = if explicit_first { 3u64 } else { 2u64 }
+            let reference = if explicit_first { "先行イベント" } else { "後続イベント" }
+            studio.set(mut p.entities[3].fields,reference,if explicit_first { "発端" } else { "結末" })
+            studio.set(mut p.entities[earlier].fields,key,if key == "順序" { "1" } else { "第1日" })
+            studio.set(mut p.entities[earlier+1].fields,key,if key == "順序" { "2" } else { "第2日 10:00" })
+            assert studio.chronology.events(p,"Story","","") == [2u64,3u64,4u64]
+            assert studio.chronology.relationship_story_changes(p,1) == [1u64,0u64]
+            let g = studio.chronology.relationship_graph(p,1,true)
+            assert g.edges.len() == 1 && g.edges[0].kind == "信頼" && !g.edges[0].uncertain
+            studio.set(mut p.entities[earlier].fields,key,if key == "順序" { "2" } else { "第2日" })
+            let tied = studio.chronology.relationship_graph(p,1,true)
+            assert tied.edges.len() == 2 && tied.edges[0].uncertain && tied.edges[1].uncertain
+        }
+    }
+}
+
 test "verified chronology keeps an unverified quote separate from the latest verified feeling" {
     let s = AppState {project:studio.Project {id:"p",title:"港",chapters:[
         studio.Chapter {id:"c",title:"出発",body:"鍵を託す。後で鍵を隠す。"}

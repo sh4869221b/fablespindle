@@ -169,8 +169,7 @@ priv fn relationship_order(p:studio.Project,cutoff:u64,story:bool,include_histor
     }
     let ranks = Map.new<u64,u64>()
     let sorted_events = base_order(p,"Story")
-    let issues = Vec.new<Issue>()
-    let arcs = order_references(p,mut sorted_events,mut issues,false)
+    let arcs = story_order(p,mut sorted_events)
     let linked = Set.new<u64>()
     for node in sorted_events {
         for next in arcs[node] { let _ = linked.insert(node); let _ = linked.insert(next) }
