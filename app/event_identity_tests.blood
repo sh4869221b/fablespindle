@@ -62,3 +62,30 @@ test "event identity leaves originally ambiguous names unresolved until the read
         assert studio.chronology.timeline_issues(saved).is_empty()
     }
 }
+
+test "event identity keeps an ambiguous token pending when editing the rest of its field" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-event-list")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        for key in ["先行イベント","後続イベント"] {
+            let p = studio.Project {id:store.new_id()?,title:"船",entities:[
+                studio.Entity {id:"end",kind:"Event",name:"到着"},
+                studio.Entity {id:"a",kind:"Event",name:"出発"},studio.Entity {id:"b",kind:"Event",name:"出発"},
+                studio.Entity {id:"dock",kind:"Event",name:"寄港"}
+            ]}
+            set_entity_field(mut p,0,key,"出発",1)
+            rename_entity(mut p,1,"旅立ち",2)
+            set_entity_field(mut p,0,key," 出発 、寄港",3)
+            store.save(db,p)?
+            let saved = store.load(db,p.id)?
+            assert studio.get(saved.entities[0].fields,key) == "出発、dock"
+            assert studio.chronology.event_link_label(saved,saved.entities[0],key) == "要確認（出発）、寄港（ID dock）"
+            set_entity_field(mut saved,0,key,"dock、出発",4)
+            assert studio.chronology.event_link_label(saved,saved.entities[0],key) == "寄港（ID dock）、要確認（出発）"
+            set_entity_field(mut saved,0,key,"dock、a",5)
+            assert saved.entities[0].ambiguous_events.is_empty()
+            assert studio.chronology.event_link_label(saved,saved.entities[0],key) == "寄港（ID dock）、旅立ち（ID a）"
+        }
+    }
+}

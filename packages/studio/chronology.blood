@@ -355,14 +355,16 @@ priv fn event_reference(p:studio.Project,e:studio.Entity,key:str,name:str) -> u6
 
 // Persist the same ID syntax already accepted by legacy projects. Unresolved
 // names are left readable and can be replaced by an explicit ID in the editor.
-pub fn set_event_links(mut p:studio.Project,index:u64,key:str,value:str,editing:bool=true) {
+pub fn set_event_links(mut p:studio.Project,index:u64,key:str,value:str) {
     let parts = Vec.new<str>()
     let unclear = Vec.new<studio.Field>()
     for raw in value.split("、") {
         let token = raw.trim()
         if token.is_empty() { continue }
         let (target,ambiguous) = event_match(p,token)
-        let pending = ambiguous || (!editing && ambiguous_event(p.entities[index],key,token))
+        // Editing another entry, spacing or order does not select this event.
+        // An explicit ID replaces the token and drops its pending marker.
+        let pending = ambiguous || ambiguous_event(p.entities[index],key,token)
         if pending { unclear.push(studio.Field {key:key.clone(),value:token.clone()}) }
         let item = if !pending && target < p.entities.len() { p.entities[target].id.clone() } else { token.clone() }
         if !parts.contains(item) { parts.push(move item) }
@@ -381,7 +383,7 @@ pub fn preserve_event_links(mut p:studio.Project,name:str) {
             let value = studio.get(p.entities[i].fields,key)
             if !value.contains(name) { continue }
             let found = for word in value.split("、") { if word.trim() == name { break true } } else { false }
-            if found { set_event_links(mut p,i,key,value,false) }
+            if found { set_event_links(mut p,i,key,value) }
         }
     }
 }
