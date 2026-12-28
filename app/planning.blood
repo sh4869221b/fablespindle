@@ -546,6 +546,8 @@ priv fn apply_planning(mut s:AppState,kind:studio.ai.Kind,operation:str,entity_i
         }
     }
     if !rename_only && !background_only {
+        try { studio.ai.check_first_appearance(s.project,fields,candidate.refs)? }
+            catch { studio.ai.Invalid {message,..} => fail store.Error {message} }
         for id in candidate.refs {
             if entity_index(s.project,id) >= s.project.entities.len() && outline_find(s.project,id) >= s.project.chapters.len() {
                 fail store.Error {message:"参照先が削除されました。候補を再生成してください（ID $id）"}

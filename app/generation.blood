@@ -122,6 +122,9 @@ priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, m
     let form = proposal_form(s,kind,operation,id)
     if kind is .Character | .Setting {
         prompt.push("対象の設定種別は「${entity_label(form)}」です。章は提示された章IDで、関連する設定は名前で指定し、複数の場合は読点で区切ってください。")
+        if form == "Character" || form == "Item" {
+            prompt.push("初登場章は登場章と参照先の章のいずれよりも後にならないようにしてください。")
+        }
         if form == "Event" {
             prompt.push("順序は0以上の整数、場面の種類は${std.text.join(studio.chronology.scene_types(),"・")}から選びます。")
         }

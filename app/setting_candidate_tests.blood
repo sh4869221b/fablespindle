@@ -1,5 +1,32 @@
 namespace app
 
+test "explicit first appearances cannot be silently overwritten by earlier references or chapters after review" {
+    provide {std.sys.Host} {
+        for form in ["Character","Item"] {
+            let b = selection_book("港に着く。")
+            b.work.project.chapters.push(studio.Chapter {id:"late",title:"出港"})
+            let kind = if form == "Character" { studio.ai.Kind.Character } else { studio.ai.Kind.Setting }
+            let op = "${entity_label(form)}を生成"
+            let output = setting_response(kind,form,"水先案内","初登場章","出港")
+            if form == "Character" {
+                assert (try studio.ai.validate(kind,false,output,b.work.project,.Required,"",form)).is_err()
+            }
+            let conflict = output.replace("\"港\"","\"出港\"").replace("[]","[\"c\"]")
+            assert (try studio.ai.validate(kind,false,conflict,b.work.project,.Required,"",form)).is_err()
+            let valid = setting_response(kind,form,"水先案内","初登場章","港").replace("[]","[\"late\"]")
+            let choices = studio.ai.validate(kind,false,valid,b.work.project,.Required,"",form)?
+            let l = app.layout.Layout {}
+            assert outline_action(mut b,mut l,Action {id:"outline_down",index:0})?
+            b.work.dirty = false
+            assert (try apply_planning(mut b.work,kind,op,"",choices[0])).is_err()
+            assert b.work.project.entities.is_empty() && !b.work.dirty
+            assert outline_action(mut b,mut l,Action {id:"outline_up",index:1})?
+            apply_planning(mut b.work,kind,op,"",choices[0])?
+            assert studio.get(b.work.project.entities[0].fields,"初登場章") == "c"
+        }
+    }
+}
+
 priv fn setting_response(kind:studio.ai.Kind,form:str,name:str,key:str,value:str) -> str {
     let fields = Vec.new<str>()
     for item in studio.ai.generation_keys(kind,form) {
