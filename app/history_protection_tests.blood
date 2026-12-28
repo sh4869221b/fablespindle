@@ -152,3 +152,113 @@ test "automatic snapshots preserve chapter status and substantial adopted rewrit
         }
     }
 }
+
+test "large appends and map registration wait for a restorable snapshot and abort on failure" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-protect-append")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let db = store.open(root)?
+        let p = studio.Project {id:store.new_id()?,title:"港",chapters:[studio.Chapter {id:"c",title:"朝",body:"海と船。",
+            marks:[studio.Mark {id:"m",kind:"Highlight",text:"海",start:0,end:3}],
+            summary:[studio.Field {key:"要約",value:"出港した"}],state:[studio.Field {key:"現在地",value:"海上"}]}]}
+        p.map.nodes.push(studio.MapNode {id:"port",title:"港",kind:"Location"})
+        p.entities.push(studio.Entity {id:"original",name:"港",kind:"Location",
+            fields:[studio.Field {key:"マインドマップID",value:"port"}]})
+        for i in 0..30 {
+            p.map.nodes.push(studio.MapNode {id:"s$i",title:"船$i",kind:"Item"})
+            p.map.edges.push(studio.MapEdge {from_id:"s$i",to_id:"port",relation:"現在位置",evidence:"停泊中"})
+        }
+        store.save(db,p)?
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l = app.layout.Layout {}
+        let models = app.model.bus()
+        defer app.model.release(move models)
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        opened(mut b,mut l,p.clone())
+        b.work.directory = store.project_dir(db,p.id)?
+        let large = "波が打ち寄せた。".repeat(100)
+        let run = Run {record:studio.Generation {id:store.new_id()?,project_id:p.id.clone(),chapter_id:"c",
+            operation:"続きを執筆",status:"確認中",output:large.clone()},extension:true}
+        scope {
+            let files = fork { provide {std.mem.Arena} {app.disk.run(disk,root)} }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Manuscript)
+            b.work.generation.review = .Some(run.clone())
+            action(mut b,mut l,models,disk,Action {id:"reject"})?
+            idle_disk(mut b,mut l,disk)?
+            let small = run.clone()
+            small.record.id = store.new_id()?
+            small.record.output = "夕暮れ。"
+            b.work.generation.review = .Some(move small)
+            action(mut b,mut l,models,disk,Action {id:"append"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.doc.body == "海と船。夕暮れ。" && store.snapshots(db,p.id)?.is_empty()
+            for op in ["続きを執筆","単章生成","本文の複数案"] {
+                opened(mut b,mut l,p.clone())
+                go(mut b,.Manuscript)
+                run.record.id = store.new_id()?
+                run.record.operation = op.clone()
+                run.whole = op != "続きを執筆"
+                run.source = "変更前"
+                b.work.generation.review = .Some(run.clone())
+                if op == "本文の複数案" {
+                    let other = run.clone()
+                    other.record.id = store.new_id()?
+                    other.record.output = "別案"
+                    b.work.generation.alternatives = [run.clone(),other]
+                }
+                action(mut b,mut l,models,disk,Action {id:"append"})?
+                assert b.work.opening && b.doc.body == "海と船。"
+                pump(mut b,mut l,models,disk)?
+                assert b.doc.body == "海と船。$large"
+            }
+            let snapshots = store.snapshots(db,p.id)?
+            assert snapshots.len() == 3
+            for path in snapshots {
+                let restored = store.restore(db,path)?
+                let c = restored.chapters[0]
+                assert c.body == "海と船。" && c.marks[0].text == "海"
+                assert studio.get(studio.current_summary(c),"要約") == "出港した"
+                assert studio.get(studio.current_state(c),"現在地") == "海上"
+            }
+            go(mut b,.Map)
+            action(mut b,mut l,models,disk,Action {id:"map-bible"})?
+            b.work.map.selected = ["port","missing"]
+            action(mut b,mut l,models,disk,Action {id:"map-bible"})?
+            assert !b.work.opening && store.snapshots(db,p.id)?.len() == 3
+            action(mut b,mut l,models,disk,Action {id:"map-select-all"})?
+            studio.set(mut b.work.project.meta,"EPUB 表紙","missing.png")
+            action(mut b,mut l,models,disk,Action {id:"map-bible"})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert !b.work.opening && b.work.project.entities.len() == 1 && b.work.action.id.is_empty()
+            b.work.generation.review = .Some(run.clone())
+            action(mut b,mut l,models,disk,Action {id:"append"})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.doc.body == "海と船。$large" && b.work.generation.review.is_some() && b.work.action.id.is_empty()
+            studio.set(mut b.work.project.meta,"EPUB 表紙","")
+            b.work.generation.review = .None
+            b.work.project.entities[0].name = "手直しした港"
+            action(mut b,mut l,models,disk,Action {id:"map-bible"})?
+            assert b.work.opening && b.work.project.entities.len() == 1
+            pump(mut b,mut l,models,disk)?
+            assert b.work.project.entities.len() == 31 && b.work.project.entities[0].links.len() == 30
+            action(mut b,mut l,models,disk,Action {id:"map-bible"})?
+            assert !b.work.opening && store.snapshots(db,p.id)?.len() == 4
+            let found = false
+            for path in store.snapshots(db,p.id)? {
+                if snapshots.contains(path) { continue }
+                let restored = store.restore(db,path)?
+                assert restored.entities.len() == 1 && restored.entities[0].name == "手直しした港"
+                assert restored.entities[0].links.is_empty() && restored.chapters[0].body == "海と船。$large"
+                assert std.json.encode(restored.map) == std.json.encode(p.map)
+                found = true
+            }
+            assert found
+        }
+    }
+}

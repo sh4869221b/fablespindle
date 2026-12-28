@@ -38,11 +38,21 @@ priv fn save(mut s: AppState, disk: app.disk.Bus) {
     write_work(mut s,disk,false)
 }
 
+// A drag updates the displayed map before the user commits the movement.
+// Keep earlier edits, even when their save deadline expires mid-gesture.
+priv fn persistent_project(s:AppState) -> studio.Project {
+    let project = s.project.clone()
+    if s.map.gesture == .Moving && s.map.changed {
+        if s.map.before_drag is .Some(before) { project.map = before.clone() }
+    }
+    project
+}
+
 priv fn write_work(mut s: AppState, disk: app.disk.Bus, backup: bool) {
     if !has_project(s) { return }
     s.due = 0
     s.dirty = false
-    let copy = s.project.clone()
+    let copy = persistent_project(s)
     let existing = !s.directory.is_empty()
     send_disk(mut s,disk,.Save { project:move copy, existing, backup })
     notice(mut s,"保存中…",false)
@@ -306,7 +316,7 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
     if !cmd.snapshotted && !b.work.directory.is_empty() && snapshot_required(b.work,cmd) {
         let next = cmd.clone()
         next.snapshotted = true
-        let project = b.work.project.clone()
+        let project = persistent_project(b.work)
         send_disk(mut b.work,disk,.Protect {project:move project,action:move next})
         b.work.opening = true
         notice(mut b.work,"変更前のスナップショットを作成中…",false)
@@ -457,7 +467,7 @@ priv fn tick(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk:
         if b.work.settings.autosave || b.work.directory.is_empty() { save(mut b.work,disk) }
         else {
             b.work.due = 0
-            let project = b.work.project.clone()
+            let project = persistent_project(b.work)
             send_disk(mut b.work,disk,.Draft(move project))
             if b.work.quitting { b.work.dirty = false }
         }

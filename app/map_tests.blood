@@ -362,3 +362,25 @@ test "map registration tracks plot sources by node ID after rename and deletion 
         assert reopened.map.nodes.len() == 1 && reopened.map.nodes[0].id == "second"
     }
 }
+
+test "map registration confirms an existing analysis link in both directions before becoming a no-op" {
+    provide {std.sys.Host} {
+        let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project = studio.Project {id:store.new_id()?,title:"船旅",map:studio.MindMap {nodes:[
+            studio.MapNode {id:"a",title:"葵",kind:"Character"},studio.MapNode {id:"b",title:"凛",kind:"Character"}],
+            edges:[studio.MapEdge {from_id:"a",to_id:"b",relation:"友人"}]},entities:[
+                studio.Entity {id:"x",name:"葵",fields:[studio.Field {key:"マインドマップID",value:"a"}]},
+                studio.Entity {id:"y",name:"凛",fields:[studio.Field {key:"マインドマップID",value:"b"}]}]}
+        go(mut b,.Map)
+        b.work.map.selected = ["a","b"]
+        add_link(mut b.work.project.entities,0,1,"友人",1,true)
+        let cmd = Action {id:"map-bible"}
+        for i in 0..2 {
+            b.work.project.entities[i].links[0].configured = false
+            assert snapshot_required(b.work,cmd)
+            assert map_action(mut b,cmd)?
+            assert b.work.project.entities[0].links[0].configured && b.work.project.entities[1].links[0].configured
+            assert !snapshot_required(b.work,cmd)
+        }
+    }
+}
