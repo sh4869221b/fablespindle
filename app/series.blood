@@ -3,10 +3,13 @@ namespace app
 priv fn series_job(s:AppState,full:bool) -> studio.Job needs { std.sys.Clock,std.sys.Random } fails {store.Error} {
     let j = new_job(s,"Series",if full { "全編生成" } else { "連続章生成" })?
     let first = if full { 0u64 } else { s.nav.chapter }
+    let preserved = Vec.new<str>()
     for i in first..s.project.chapters.len() {
         let c = s.project.chapters[i]
         if c.status != "Completed" && c.body.is_empty() { j.chapters.push(c.id.clone()) }
+        else if full { preserved.push(c.id.clone()) }
     }
+    if full { j.preserved_chapters = .Some(move preserved) }
     let intended = if full { std.num.parse_u64(studio.get(s.project.meta,"目標章数")) ?? s.project.chapters.len() } else { 0u64 }
     if intended > 1000 { fail store.Error {message:"一度に作成する章数を1000以下にしてください"} }
     let additional = if intended > s.project.chapters.len() { intended-s.project.chapters.len() } else { 0u64 }
@@ -42,6 +45,7 @@ priv fn final_stage(j:studio.Job) -> str {
 
 priv fn finish_writing(mut j:studio.Job) {
     j.source = ""
+    if j.kind == "Batch" { j.manuscript_chapters = j.chapters.clone() }
     if j.kind == "Batch" && studio.batch.analysis_needed(j.options) {
         j.stage = "本文解析"
         j.target = if studio.batch.enabled(j.options,"最終設定再構築") { "Reconstruct Project" } else { "Review Novel" }
@@ -170,7 +174,8 @@ priv fn write_result(mut p:studio.Project,mut j:studio.Job,run:Run,decision:str)
             j.source = run.source.clone()
             if !collect_section(mut j,run,mut choice) { return }
             draft_facts(mut p,j,run,choice,if k == .Summary { "Summary" } else { "State" })
-            if k == .Summary { j.stage = "物語状態" } else { next_chapter(mut j) }
+            if k == .Summary && studio.current_state(p.chapters[n]).is_empty() { j.stage = "物語状態" }
+            else { next_chapter(mut j) }
         } else if k is .Plot | .Outline {
             let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
             b.work.project = p.clone()
