@@ -157,7 +157,7 @@ priv fn search_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd:A
     let hit = b.work.hits[cmd.index].clone()
     if b.work.project.id == hit.project_id {
         b.work.search_jump = .Some(move hit)
-        search_after_open(mut b,mut l)
+        search_with_chapter(mut b,mut l,disk)
         return true
     }
     if !safe_switch(mut b.work) { return true }

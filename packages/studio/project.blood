@@ -51,6 +51,9 @@ pub struct Chapter {
     pub title: str
     pub status: str = "Not Started"
     pub body: str = ""
+    // A draft may refer to a saved immutable revision. Only an empty
+    // reference makes body authoritative, including a deliberately empty one.
+    pub deferred_revision: str = ""
     pub marks: Vec<Mark> = []
     pub analyzed: bool = false
     pub outline: Vec<Field> = []

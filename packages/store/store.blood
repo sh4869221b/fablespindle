@@ -184,7 +184,7 @@ priv fn chapter_rows(id:str) -> Vec<ChapterRow> needs { sql.Db } fails { sql.Err
     sql.query_as<ChapterRow>("SELECT id,file,data FROM chapters WHERE project_id=? ORDER BY position", [sql.text(id)])?
 }
 
-priv fn decode_project(row:ProjectRow, chapters:[ChapterRow], with_body:bool) -> studio.Project needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.Malformed, Error } {
+priv fn decode_project(row:ProjectRow, chapters:[ChapterRow], with_body:bool,current_only:bool=false) -> studio.Project needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.Malformed, Error } {
     let project = std.json.decode<studio.Project>(row.data)?
     if project.id != row.id { fail Error { message: "作品のIDが一致しません: ${row.id}" } }
     normalize_batch_model(mut project)
@@ -193,21 +193,28 @@ priv fn decode_project(row:ProjectRow, chapters:[ChapterRow], with_body:bool) ->
         project.facts.clear()
         project.map = studio.MindMap {}
     }
+    let current = if project.current < chapters.len() { project.current } else { 0u64 }
     for entry in chapters {
         let chapter = std.json.decode<studio.Chapter>(entry.data)?
         if chapter.id != entry.id { fail Error { message: "章のIDが一致しません: ${entry.id}" } }
-        if with_body { chapter.body = std.sys.Fs.read_text(chapter_path(row.directory, entry.file))? }
+        if entry.file.is_empty() { fail Error { message:"章の保存先がありません: ${chapter.title}" } }
+        chapter.body.clear()
+        chapter.deferred_revision = entry.file.clone()
+        if with_body && (!current_only || project.chapters.len() == current) {
+            chapter.body = read_manuscript(row.directory,entry,project.chapters.len())?
+            chapter.deferred_revision.clear()
+        }
         studio.normalize_chapter_title(mut chapter)
         project.chapters.push(chapter)
     }
     project
 }
 
-pub fn load(s: ProjectStore, id: str) -> studio.Project needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+pub fn load(s: ProjectStore, id: str, current_only:bool=false) -> studio.Project needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             let row = sql.query_one<ProjectRow>("SELECT id,directory,data FROM projects WHERE id=?", [sql.text(id)])?
-            load_project(row, true)?
+            decode_project(row,chapter_rows(row.id)?,true,current_only)?
         }
     } catch {
         Error { message } => fail Error { message: message },
@@ -285,11 +292,16 @@ priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generatio
         let file = ""
         for old in saved_chapters {
             if old.id == chapter.id {
-                if std.sys.Fs.read_text(chapter_path(directory, old.file))? == chapter.body { file = old.file.clone() }
+                if !chapter.deferred_revision.is_empty() {
+                    if chapter.deferred_revision == old.file && chapter.body.is_empty() { file = old.file.clone() }
+                } else if std.sys.Fs.read_text(chapter_path(directory, old.file))? == chapter.body { file = old.file.clone() }
                 break
             }
         }
         if file == "" {
+            if !chapter.deferred_revision.is_empty() {
+                fail Error {message:"未取得の原稿と保存済みの版が一致しません。作品を開き直してください: ${chapter.title}"}
+            }
             // A new immutable revision is written before publishing any database reference.
             file = "${new_id()?}.md"
             let path = chapter_path(directory, file)
@@ -317,6 +329,7 @@ priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generatio
             let chapter = p.chapters[i].clone()
             studio.normalize_chapter_title(mut chapter)
             chapter.body = ""
+            chapter.deferred_revision.clear()
             let chapter_data = std.json.encode(chapter)
             let file = filenames[i].clone()
             let chapter_id = chapter.id.clone()

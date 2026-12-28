@@ -15,6 +15,7 @@ pub enum Request {
     CreateBatch(studio.batch.Plan),
     Checkpoint { project:studio.Project, job:studio.Job, runs:Vec<studio.Generation> },
     Open(str),
+    ReadChapters {project_id:str,requests:Vec<store.ChapterText>,action:app.Action},
     RescueCopy(studio.Project),
     Save { project: studio.Project, existing: bool, backup: bool, archive:bool, decisions:Vec<studio.Generation> },
     Draft {project:studio.Project,decisions:Vec<studio.Generation>},
@@ -45,7 +46,8 @@ pub enum Reply {
     Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project>, warning:str, open_id:str },
     Opened { project: studio.Project, directory: str, history: Vec<studio.Generation>, recovery: Option<studio.Project>, works: Vec<studio.Project> },
     Rescue { project:studio.Project, message:str },
-    Saved { id: str, directory: str, works: Vec<studio.Project>, archive:str, decisions:Vec<str> },
+    ChapterBodies {project_id:str,texts:Vec<store.ChapterText>,action:app.Action},
+    Saved { id: str, directory: str, works: Vec<studio.Project>, archive:str, decisions:Vec<str>, warning:str },
     Removed { id:str, works:Vec<studio.Project>, warning:str },
     Preferences {prefs:studio.Settings,warning:str},
     Recorded,
@@ -190,7 +192,9 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             store.record(s,record)?
             open_work(s,move p)?
         },
-        .Open(id) => match try store.load(s,id) {
+        .ReadChapters {project_id,requests,action} => .ChapterBodies {project_id:project_id.clone(),
+            texts:store.chapter_texts(s,project_id,requests)?,action:action.clone()},
+        .Open(id) => match try store.load(s,id,true) {
             .Ok(project) => open_work(s,move project)?,
             .Err(error) => match try store.recovery(s,id) {
                 .Ok(.Some(draft)) => .Rescue {project:move draft,message:"保存稿を読み込めません。下書きを復旧できます。\n${error.message}"},
@@ -202,12 +206,20 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         .Save { project, existing, backup, archive, decisions } => {
             if existing { store.draft(s,project,decisions)? }
             store.save(s,project)?
-            let path = if backup { store.backup(s,project.id)? }
+            let warning = ""
+            let path = try {
+                if backup { store.backup(s,project.id)? }
                 else if archive { store.snapshot(s,project.id)? } else { "" }
+            } catch {
+                store.Error {message} => {
+                    warning = "原稿を保存しましたが、バックアップを作成できませんでした。$message"
+                    ""
+                }
+            }
             let ids = Vec.new<str>()
             for g in decisions { ids.push(g.id.clone()) }
             .Saved { id:project.id.clone(), directory:store.project_dir(s,project.id)?, works:store.list(s)?,
-                archive:if archive { move path } else { "" }, decisions:move ids }
+                archive:if archive { move path } else { "" }, decisions:move ids,warning }
         },
         .Draft {project,decisions} => { store.draft(s,project,decisions)?; .Drafted },
         .Discard(id) => { store.discard_draft(s,id)?; .Discarded(store.history(s,id)?) },
