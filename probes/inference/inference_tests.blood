@@ -56,7 +56,7 @@ test "fake inference is deterministic across cancellation and reuse" {
         request.context = 8
         request.max_tokens = 4
         assert generate_structured(mut engine,"章",request)? == "{}"
-        unload_model(mut engine)
+        unload_model(mut engine)?
         assert capabilities(engine).is_none()
     }
 }
@@ -84,5 +84,42 @@ test "GGUF inspection distinguishes unsupported format and corrupt header" {
         let result = try inspect("truncated.gguf")
         let .Err(error) = result else { assert false; return }
         assert error.kind == .Corrupt
+    }
+}
+
+test "normal model unload preserves live single and nonzero slots while close tears down active sessions" {
+    provide {Llama,std.Unsafe,std.mem.Arena,std.sys.MemFs,std.sys.Stdio.Capture} {
+        let engine = new()
+        defer close(mut engine)
+        let opts = Options {fake_text:["船","が","着いた。"]}
+        load_model(mut engine,"fake","")?
+        begin(mut engine,"朝",opts)?
+        assert next(mut engine)?.text == "船"
+        let initial = stats(engine)
+        let .Err(busy) = try unload_model(mut engine) else { assert false; return }
+        assert busy.kind == .Busy && capabilities(engine) is .Some(info) && info.backend == "fake"
+        assert stats(engine).generated_tokens == 1 && stats(engine).elapsed_us == initial.elapsed_us && !stats(engine).cancelled
+        assert next(mut engine)?.text == "が" && next(mut engine)?.text == "着いた。" && next(mut engine)?.done
+        assert stats(engine).generated_tokens == 3 && !stats(engine).cancelled
+        unload_model(mut engine)?
+        assert capabilities(engine).is_none()
+        load_model(mut engine,"fake","")?
+        begin_slot(mut engine,0,"一章",opts)?
+        begin_slot(mut engine,2,"別の章",opts)?
+        assert next_slot(mut engine,0)?.text == "船" && next_slot(mut engine,2)?.text == "船"
+        cancel_slot(mut engine,0)
+        let .Err(other) = try unload_model(mut engine) else { assert false; return }
+        assert other.kind == .Busy && capabilities(engine).is_some()
+        assert slot_stats(engine,0).cancelled && slot_stats(engine,0).generated_tokens == 1
+        assert !slot_stats(engine,2).cancelled && slot_stats(engine,2).generated_tokens == 1
+        assert next_slot(mut engine,2)?.text == "が" && slot_stats(engine,2).generated_tokens == 2
+        cancel_slot(mut engine,2)
+        unload_model(mut engine)?
+        assert engine.sessions.is_empty() && capabilities(engine).is_none()
+        load_model(mut engine,"fake","")?
+        begin_slot(mut engine,1,"終章",opts)?
+        assert next_slot(mut engine,1)?.text == "船"
+        close(mut engine)
+        assert engine.sessions.is_empty() && capabilities(engine).is_none() && !engine.initialized
     }
 }
