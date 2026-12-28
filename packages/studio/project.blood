@@ -22,6 +22,7 @@ pub struct Link {
     // A separately configured relationship can predate a matching analysis.
     pub configured: bool = false
     pub evidence: str = ""
+    pub generated_description:str = ""
 }
 
 @derive(std.Json)

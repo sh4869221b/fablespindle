@@ -1,0 +1,85 @@
+namespace app
+
+test "generated relationship descriptions stay with each person through renaming and reopening, apart from quotes" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-link-text")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        let s = AppState {project:studio.Project {id:store.new_id()?,title:"港",entities:[
+            studio.Entity {id:"a",name:"甲"},studio.Entity {id:"b",name:"乙"},studio.Entity {id:"c",name:"丙"}
+        ]}}
+        add_link(mut s.project.entities,0,1,"友人",1,true)
+        s.project.entities[0].links[0].evidence = "甲と乙は友人だった。"
+        for raw in [r#"{"関係":"友人","説明":"同じ船で働いた仲間","参照":["b"]}"#,
+                    r#"{"関係":"友人","説明":"島で育った幼なじみ","参照":["c"]}"#] {
+            let choices = studio.ai.validate(.Relationship,false,raw,s.project)?
+            apply_planning(mut s,.Relationship,"関係を生成","a",choices[0])?
+        }
+        rename_entity(mut s.project,1,"船長",2)
+        store.save(db,s.project)?
+        let id = s.project.id.clone()
+        s.project = store.load(store.open(temp.path())?,id)?
+        let links = s.project.entities[0].links
+        assert links.len() == 2 && links[0].configured && links[1].configured
+        assert links[0].target == "b" && links[0].generated_description == "同じ船で働いた仲間"
+        assert links[0].evidence == "甲と乙は友人だった。"
+        assert links[1].target == "c" && links[1].generated_description == "島で育った幼なじみ" && links[1].evidence.is_empty()
+        for i in 1..3 {
+            let back = s.project.entities[i].links[0]
+            assert back.target == "a" && back.generated_description == links[i-1].generated_description
+        }
+        s.nav.page = .Characters
+        s.nav.entity = 0
+        let f = app.ui.Frame {}
+        app.ui.begin(mut f,1280.0,800.0,.{light:false,modal:false})
+        let y = 0.0
+        let side = 0.0
+        planning_view(mut f,s,mut y,mut side)
+        assert (for item in f.items { if item.action == "planning-follow" && item.name == "船長" { break true } } else { false })
+        for link in links {
+            assert (for item in f.items {
+                if item.name.contains("採用したAIの説明（相手ID ${link.target}）") &&
+                    item.name.contains(link.generated_description) && !item.name.contains("関係の根拠") { break true }
+            } else { false })
+        }
+        assert (for item in f.items { if item.name.contains("関係の根拠: 甲と乙は友人だった。") { break true } } else { false })
+    }
+}
+
+test "duplicating an owner preserves sole ownership and unrelated links until explicit reassignment" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-linked-owner")?
+        defer std.test.TempDir.close(move temp)?
+        let db = store.open(temp.path())?
+        for kind in ["Character","Organization"] {
+            let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
+            b.work.nav.page = .Bible
+            b.work.project = studio.Project {id:store.new_id()?,title:"航海",entities:[
+                studio.Entity {id:"a",kind:kind.clone(),name:"甲"},studio.Entity {id:"k",kind:"Item",name:"鍵"},
+                studio.Entity {id:"l",kind:"Location",name:"港"}
+            ]}
+            set_entity_field(mut b.work.project,1,"所有者","甲",1)
+            add_link(mut b.work.project.entities,0,2,"関連場所",2)
+            assert planning_action(mut b,Action {id:"planning-duplicate"})?
+            assert b.work.nav.entity == 3
+            let id = b.work.project.id.clone()
+            let copy = b.work.project.entities[3].name.clone()
+            for owner in [0u64,3u64] {
+                if owner == 3 { set_entity_field(mut b.work.project,1,"所有者",copy,4) }
+                store.save(db,b.work.project)?
+                b.work.project = store.load(store.open(temp.path())?,id)?
+                let all = b.work.project.entities
+                assert all[1].links.len() == 1 && all[1].links[0].target == all[owner].id && all[1].links[0].kind == "所有者"
+                assert studio.get(all[1].fields,"所有者") == all[owner].name
+                assert studio.get(all[owner].fields,"所持品") == "鍵" && studio.get(all[3-owner].fields,"所持品").is_empty()
+                assert all[owner].links.len() == 2 && all[3-owner].links.len() == 1
+                assert (for link in all[owner].links { if link.target == "k" && link.kind == "所持品" { break true } } else { false })
+                assert all[2].links.len() == 2
+                for i in [0u64,3u64] {
+                    assert (for link in all[i].links { if link.target == "l" && link.kind == "関連場所" { break true } } else { false })
+                    assert (for link in all[2].links { if link.target == all[i].id { break true } } else { false })
+                }
+            }
+        }
+    }
+}
