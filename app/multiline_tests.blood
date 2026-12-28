@@ -101,3 +101,34 @@ test "long notes reveal offscreen lines and Shift Up selects across a blank line
         assert b.field.body == note && b.doc.body == "港"
     }
 }
+
+test "multiline fields keep a common column across horizontally scrolled lines" {
+    provide {std.sys.Host,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,app.paint.Cairo,app.wire.Unix} {
+        let w = map_window(680)
+        let pixels = app.wire.buffer(w)?
+        defer app.wire.release(pixels)
+        let b = Book {doc:app.editor.new("港"),field:app.editor.new("")}
+        b.work.enabled = true
+        b.work.project = studio.Project {id:"p",title:"日記",chapters:[studio.Chapter {id:"c",title:"朝",body:"港"}]}
+        let ctl = Controls {focus:true}
+        let l = app.layout.Layout {}
+        go(mut b,.Manuscript)
+        assert mark_action(mut b,mut l,Action {id:"mark-add",index:2})?
+        let row = "波".repeat(100)
+        let at = "波".repeat(80).len()
+        let next = row.len()+1+at
+        b.field = app.editor.new("$row\n$row")
+        app.editor.place(mut b.field,at,false)
+        arrange(mut b,w)
+        let first = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+        assert l.field.scroll > 0.0
+        assert desktop_key(mut b,mut l,65364,0,false,false)
+        assert b.field.cursor == next
+        let second = app.paint.workspace(pixels,w,b.work.frame,b,mut l,ctl)?
+        assert first.x == second.x && second.y == first.y+app.layout.FIELD_STEP
+        assert app.layout.field_hit(l.field,first.x,first.y+8.0) == .Some(at)
+        assert desktop_key(mut b,mut l,65362,0,false,true)
+        assert b.field.cursor == at && b.field.anchor == next
+        assert app.editor.selected(b.field) == "${row[at..]}\n${row[..at]}"
+    }
+}
