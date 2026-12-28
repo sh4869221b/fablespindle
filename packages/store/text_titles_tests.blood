@@ -1,0 +1,68 @@
+namespace store
+
+test "multiline titles with blank lines and literal markers round trip through normal and batch TXT and Markdown" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-title-lines")?
+        defer std.test.TempDir.close(move temp)?
+        let db = open(temp.path())?
+        for markdown in [false,true] {
+            let marker = text_chapter_marker(markdown,true)
+            let old = text_chapter_marker(markdown)
+            let p = studio.Project {id:new_id()?,title:"海\\nの旅\n副題\r\n二部",chapters:[
+                studio.Chapter {id:"a",title:"朝\n\n港",body:"波。"},
+                studio.Chapter {id:"b",title:"夕\n$old\n$marker\n夜\\",body:"\n$marker\n\\$marker\n$old\n空。\r\n"},
+                studio.Chapter {id:"c",title:"\\r\\n",body:""}
+            ]}
+            save(db,p)?
+            for prefix in ["","001"] {
+                let path = publish_named(db,p.id,if markdown { "markdown" } else { "txt" },prefix)?
+                let before = std.sys.Fs.read_text(path)?
+                let restored = import_text(db,path)?
+                let saved = load(db,restored.id)?
+                assert saved.title == p.title && saved.chapters.len() == 3
+                for i in 0..3 {
+                    assert saved.chapters[i].title == p.chapters[i].title
+                    assert saved.chapters[i].body == p.chapters[i].body
+                }
+                assert std.sys.Fs.read_text(path)? == before
+            }
+            let legacy = if markdown { "# 空\\n海\n\n$old\n## 朝\\n港\n\n波。\n" }
+                else { "空\\n海\n\n$old\n朝\\n港\n\n波。\n" }
+            let (title,older) = import_file_layout(legacy,markdown,"旧形式")
+            assert title == "空\\n海" && older[0].title == "朝\\n港" && older[0].body == "波。"
+        }
+    }
+}
+
+test "Markdown chapters accept indented ATX and setext titles without promoting code examples or horizontal rules" {
+    provide {std.sys.Host} {
+        let temp = std.test.TempDir.with_prefix("spindle-markdown-headings")?
+        defer std.test.TempDir.close(move temp)?
+        let db = open(temp.path())?
+        let path = std.path.join(temp.path(),"船.md")
+        let examples = "出発した。\n\n---\n\n    # コード\n    第一章 例\n    字下げ\n    ===\n\t## 例\n   ~~~md\n  # 例\n例\n===\n   ~~~\n"
+        for indent in [" ","  ","   "] {
+            std.sys.write_text(path,"${indent}# 朝 ##\n$examples${indent}# 夜\n帰宅した。")?
+            let p = import_text(db,path)?
+            assert p.chapters.len() == 2 && p.chapters[0].title == "朝" && p.chapters[1].title == "夜"
+            assert p.chapters[0].body == examples && p.chapters[1].body == "帰宅した。"
+        }
+        std.sys.write_text(path," 海の旅\n  ===\n\n 朝\n---\n$examples   夜\n   ---   \n帰宅した。\n")?
+        let p = import_text(db,path)?
+        assert p.title == "海の旅" && p.chapters.len() == 2
+        assert p.chapters[0].title == "朝" && p.chapters[0].body == examples
+        assert p.chapters[1].title == "夜" && p.chapters[1].body == "帰宅した。\n"
+        std.sys.write_text(path,"朝\n===\n船を出す。\n夜\n===\n島に着く。")?
+        let two = import_text(db,path)?
+        assert two.chapters.len() == 2 && two.chapters[0].body == "船を出す。\n" && two.chapters[1].title == "夜"
+        std.sys.write_text(path,"# 船\n\n## 朝\n\n出発。\n\n  ## 夜\n到着。")?
+        let mixed = import_text(db,path)?
+        assert mixed.chapters.len() == 2 && mixed.chapters[1].title == "夜"
+        let book = studio.Project {id:new_id()?,title:"船",chapters:[
+            studio.Chapter {id:"a",title:"旅",body:"朝\n===\n出航した。\n  ## 次は島\n"}
+        ]}
+        save(db,book)?
+        let roundtrip = import_text(db,publish_text(db,book.id,true)?)?
+        assert roundtrip.chapters.len() == 1 && roundtrip.chapters[0].body == book.chapters[0].body
+    }
+}

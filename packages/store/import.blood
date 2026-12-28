@@ -30,16 +30,50 @@ priv fn chapter_name(line: str) -> bool {
     false
 }
 
-priv fn markdown_heading(line: str) -> (u64,str) {
+priv fn markdown_indent(line:str) -> u64 {
     let n = 0u64
-    while n < line.len() && n < 6 && line.byte(n) == 35 { n += 1 }
-    if n == 0 || n == line.len() || (line.byte(n) != 32 && line.byte(n) != 9) { return (0,"") }
+    while n < line.len() && n < 4 && line.byte(n) == 32 { n += 1 }
+    if n < line.len() && line.byte(n) == 9 { return 4 }
+    n
+}
+
+priv fn markdown_heading(line: str) -> (u64,str) {
+    let start = markdown_indent(line)
+    if start > 3 { return (0,"") }
+    let n = start
+    while n < line.len() && n-start < 6 && line.byte(n) == 35 { n += 1 }
+    if n == start || n == line.len() || (line.byte(n) != 32 && line.byte(n) != 9) { return (0,"") }
     let title = line[n..].trim()
     // Closing ATX hashes are optional. Retain literal hashes in the title.
     let end = title.len()
     while end > 0 && title.byte(end-1) == 35 { end -= 1 }
     let name = if end < title.len() && end > 0 && title.byte(end-1) == 32 { title[..end].trim() } else { title }
-    if name.is_empty() { (0,"") } else { (n,move name) }
+    if name.is_empty() { (0,"") } else { (n-start,move name) }
+}
+
+priv fn markdown_underline(line:str) -> u64 {
+    let start = markdown_indent(line)
+    if start > 3 || start >= line.len() { return 0 }
+    let first = line.byte(start)
+    if first != 61 && first != 45 { return 0 }
+    let at = start
+    while at < line.len() && line.byte(at) == first { at += 1 }
+    while at < line.len() && (line.byte(at) == 32 || line.byte(at) == 9) { at += 1 }
+    if at < line.len() { 0 } else if first == 61 { 1 } else { 2 }
+}
+
+// Look ahead only from a text line outside code. A bare rule, list item or
+// quoted line is not the title of an underlined heading.
+priv fn markdown_section(lines:[str],i:u64) -> (u64,str,bool) {
+    let line = lines[i]
+    let (level,name) = markdown_heading(line)
+    if level != 0 || i+1 >= lines.len() { return (level,move name,false) }
+    let underline = markdown_underline(lines[i+1])
+    if underline == 0 || markdown_indent(line) > 3 || markdown_underline(line) != 0 { return (0,"",false) }
+    let label = line.trim()
+    if label.is_empty() || label.starts_with(">") || label.starts_with("- ") || label.starts_with("* ") ||
+        label.starts_with("+ ") || label == "***" || label == "___" { return (0,"",false) }
+    (underline,move label,true)
 }
 
 // Return the opening delimiter (including its length) while inside a code block.
@@ -64,8 +98,34 @@ priv fn markdown_fence(line:str, active:str) -> str {
     active.clone()
 }
 
-priv fn text_chapter_marker(markdown:bool) -> str {
+priv fn text_chapter_marker(markdown:bool,escaped:bool=false) -> str {
+    if escaped { return if markdown { "<!-- FableSpindle: chapter/v2 -->" } else { "\u{c} FableSpindle: chapter/v2" } }
     if markdown { "<!-- FableSpindle: chapter -->" } else { "\u{c}" }
+}
+
+// A title may itself contain blank lines, page breaks, or the Markdown
+// boundary. Only versioned exports interpret backslashes in title lines.
+priv fn text_title_line(title:str,escaped:bool) -> str {
+    if !escaped { return title.clone() }
+    title.replace("\\","\\\\").replace("\r","\\r").replace("\n","\\n")
+}
+
+priv fn text_read_title(value:str,escaped:bool) -> str {
+    if !escaped || !value.contains("\\") { return value.clone() }
+    let slash = false
+    let title = ""
+    for ch in value.chars() {
+        if slash {
+            if ch == 'n' { title.push("\n") }
+            else if ch == 'r' { title.push("\r") }
+            else if ch == '\\' { title.push("\\") }
+            else { title.push("\\"); title.push(std.text.from_scalar(ch)) }
+            slash = false
+        } else if ch == '\\' { slash = true }
+        else { title.push(std.text.from_scalar(ch)) }
+    }
+    if slash { title.push("\\") }
+    title
 }
 
 priv fn text_marker_literal(line:str,marker:str) -> bool {
@@ -92,15 +152,18 @@ priv fn text_escape_body(body:str,marker:str,encode:bool) -> str {
 // Page breaks in TXT and comments in Markdown distinguish manuscript headings
 // from chapter titles when blank lines alone are ambiguous.
 priv fn import_exported_text(text:str,markdown:bool) -> Option<(str,Vec<studio.Chapter>)> {
-    let marker = text_chapter_marker(markdown)
+    let first = text.find("\n") ?? return .None
+    let escaped = text[first..].starts_with("\n\n${text_chapter_marker(markdown,true)}\n")
+    let marker = text_chapter_marker(markdown,escaped)
     let book_prefix = if markdown { "# " } else { "" }
     if !text.starts_with(book_prefix) { return .None }
     let delimiter = "\n$marker\n"
     let sections = std.text.split(text,delimiter)
     if sections.len() < 2 || !sections[0].ends_with("\n") { return .None }
     if sections[0].len() <= book_prefix.len() { return .None }
-    let title = sections[0][book_prefix.len()..sections[0].len()-1].clone()
-    if title.contains("\n") { return .None }
+    let line = sections[0][book_prefix.len()..sections[0].len()-1]
+    if line.contains("\n") { return .None }
+    let title = text_read_title(line.clone(),escaped)
     let chapters = Vec.new<studio.Chapter>()
     for i in 1..sections.len() {
         let section = sections[i]
@@ -108,7 +171,7 @@ priv fn import_exported_text(text:str,markdown:bool) -> Option<(str,Vec<studio.C
         if !section.starts_with(prefix) || !section.ends_with("\n") { return .None }
         let boundary = section.find("\n\n") ?? section.len()
         if boundary < prefix.len() || boundary+2 >= section.len() { return .None }
-        let name = section[prefix.len()..boundary].clone()
+        let name = text_read_title(section[prefix.len()..boundary].clone(),escaped)
         let body = text_escape_body(section[boundary+2..section.len()-1],marker,false)
         chapters.push(studio.Chapter {id:"",title:move name,body:move body,status:"Draft"})
     }
@@ -141,6 +204,13 @@ priv fn import_plain_export(text:str,markdown:bool,base:str) -> Option<(str,Vec<
     if markdown && !book.starts_with("# ") { return .None }
     let title = if markdown { book[2..].clone() } else { book.clone() }
     if title.is_empty() || title.contains("\n") || !text_filename_matches(title,base) { return .None }
+    if markdown {
+        let lines = std.text.split(text,"\n")
+        for row in 0..lines.len() {
+            let (level,_,underlined) = markdown_section(lines,row)
+            if underlined || ((level == 1 || level == 2) && markdown_indent(lines[row]) > 0) { return .None }
+        }
+    }
     if !markdown && (chapter_name(title) || parts.len()%2 == 0) { return .None }
     let chapters = Vec.new<studio.Chapter>()
     let i = 1u64
@@ -182,7 +252,7 @@ priv fn import_layout(source: str, markdown: bool, base: str) -> (str,Vec<studio
             let code = !fence.is_empty() || !next.is_empty()
             fence = next
             if code { continue }
-            let (level,_) = markdown_heading(lines[i])
+            let (level,_,_) = markdown_section(lines,i)
             if level == 1 { h1 += 1; if first_h1 == std.u64.MAX { first_h1 = i } }
             if level == 2 { h2 += 1 }
         }
@@ -195,7 +265,9 @@ priv fn import_layout(source: str, markdown: bool, base: str) -> (str,Vec<studio
     let body = ""
     let chapters = Vec.new<studio.Chapter>()
     fence = ""
+    let skip = std.u64.MAX
     for i in 0..lines.len() {
+        if i == skip { continue }
         let line = lines[i]
         let heading = ""
         if markdown {
@@ -203,13 +275,16 @@ priv fn import_layout(source: str, markdown: bool, base: str) -> (str,Vec<studio
             let code = !fence.is_empty() || !next.is_empty()
             fence = next
             if !code {
-                let (at,label) = markdown_heading(line)
+                let (at,label,underlined) = markdown_section(lines,i)
                 if book_header && i == first_h1 {
                     title = label
+                    if underlined { skip = i+1 }
                     continue
                 }
-                if at == level { heading = label }
-                else if at == 0 && chapter_name(line) { heading = line.trim() }
+                if at == level {
+                    heading = label
+                    if underlined { skip = i+1 }
+                } else if at == 0 && markdown_indent(line) < 4 && chapter_name(line) { heading = line.trim() }
             }
         } else if chapter_name(line) { heading = line.trim() }
         if !heading.is_empty() {
