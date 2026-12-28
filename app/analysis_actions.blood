@@ -161,6 +161,7 @@ priv fn apply_analysis_fact(mut p:studio.Project,index:u64,_threshold:u32,existi
         let message = studio.chronology.event_field_error(f.key,f.value)
         if !message.is_empty() { fail store.Error {message} }
     }
+    if f.observation.is_some() { fail store.Error {message:"選択範囲で観測した状態です。章末までを含めて解析してください"} }
     if f.superseded || !f.detached_from.is_empty() {
         fail store.Error { message:"以前の原稿の候補です。現在の本文から作り直してください" }
     }
@@ -293,7 +294,8 @@ priv fn analysis_bulk_indices(s:AppState,selected:bool) -> Vec<u64> {
     for d in s.analysis.comparison.items {
         let i = d.fact_index
         let f = s.project.facts[i]
-        if !analysis_visible(s,i) || f.superseded || f.decision != "未確認" || (selected && !s.analysis.checked.contains(i)) { continue }
+        if !analysis_visible(s,i) || f.superseded || f.observation.is_some() || f.decision != "未確認" ||
+            (selected && !s.analysis.checked.contains(i)) { continue }
         if selected { results.push(i) }
         else if d.status == "New" || d.status == "Match" || d.status == "Updated" {
             if evidence_current(s.project,f) { results.push(i) }
@@ -461,6 +463,7 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         if !analysis_visible(b.work,cmd.index) { return true }
         b.work.analysis.selected = cmd.index
         if cmd.id == "analysis-check" {
+            if b.work.project.facts[cmd.index].observation.is_some() { return true }
             if b.work.project.facts[cmd.index].superseded || b.work.project.facts[cmd.index].decision != "未確認" { return true }
             if b.work.analysis.checked.contains(cmd.index) { b.work.analysis.checked.retain({ i => i != cmd.index }) }
             else { b.work.analysis.checked.push(cmd.index) }
@@ -501,6 +504,7 @@ priv fn analysis_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         if i >= b.work.project.facts.len() { return true }
         let f = b.work.project.facts[i]
         if f.decision == "採用" || f.decision == "修正済み" { return true }
+        if f.observation.is_some() { fail store.Error {message:"選択範囲で観測した状態です。章末までを含めて解析してください"} }
         let .Some(difference) = comparison_for(b.work,i) else { fail store.Error {message:"設定との差分を照合中です"} }
         let destination = "作品設定"
         if f.category == "Metadata" && !studio.analysis.idea_destination(f.key).is_empty() {

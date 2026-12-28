@@ -1,5 +1,13 @@
 namespace studio
 
+// Original selection for an observation which did not cover the chapter end.
+// The citation itself keeps its own (possibly narrower) range.
+@derive(Copy, std.Json)
+pub struct Observation {
+    pub start:u64
+    pub end:u64
+}
+
 @derive(std.Json)
 pub struct Fact {
     pub category:str
@@ -23,6 +31,7 @@ pub struct Fact {
     pub entity_id:str = ""
     pub relation_target_id:str = ""
     pub segment_start:u64 = std.u64.MAX
+    pub observation:Option<Observation> = .None
     pub parts:Vec<u64> = []
 }
 

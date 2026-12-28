@@ -1,0 +1,125 @@
+namespace app
+
+priv fn selection_book(body:str) -> Book {
+    let b = Book {doc:app.editor.new(body),field:app.editor.new("")}
+    b.work.project = studio.Project {id:"p",title:"船旅",chapters:[studio.Chapter {id:"c",title:"港",body:body.clone()}]}
+    b.work.model.loaded = .Some(inference.Capabilities {model_name:"fake",device:"fake",backend:"fake",
+        architecture:"fake",quantization:"",context:12288})
+    b
+}
+
+test "partial selection state is a sourced observation, never a replacement for the reviewed chapter ending" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-state-observation")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        let first = "港に着いた。"
+        let b = selection_book("朝、$first その後、島へ渡った。\n")
+        b.work.project.id = store.new_id()?
+        let l = app.layout.Layout {}
+        let start = "朝、".len()
+        let end = start+first.len()
+        studio.set(mut b.work.project.chapters[0].state,"現在地","島")
+        b.work.project.facts = [studio.Fact {category:"State",name:"章",key:"現在地",value:"島",chapter_id:"c",
+            run_id:"earlier",model:"fake",created:0,start,end,evidence:first.clone(),decision:"採用"}]
+        app.editor.place(mut b.doc,start,false)
+        app.editor.place(mut b.doc,end,true)
+        let j = analysis_job(b,"Selection Analysis",2)?
+        let (run,_) = analysis_request(b.work,b.work.project,j)?
+        assert run.record.context == first && run.record.prompt.contains("章の途中")
+        run.record.output = r#"[{"category":"State","name":"章","key":"現在地","value":"港","classification":"Explicit","confidence":99,"evidence":"港に着いた。"}]"#
+        let _ = analysis_result(mut b.work.project,mut j,run,b.work.settings)?
+        store.save(db,b.work.project)?
+        b.work.project = store.load(db,b.work.project.id)?
+        assert b.work.project.facts.len() == 2 && !b.work.project.facts[0].superseded
+        let .Some(range) = b.work.project.facts[1].observation else { assert false; return }
+        assert range.start == start && range.end == end && b.work.project.facts[1].evidence == first
+        b.work.analysis.comparison = compare_analysis(b.work.project,b.work.settings)
+        b.work.analysis.selected = 1
+        b.work.analysis.run = j.id.clone()
+        let frame = app.ui.Frame {}
+        app.ui.begin(mut frame,1280.0,800.0,.{light:false,modal:false})
+        let side = 20.0
+        analysis_evidence(mut frame,b.work,mut side)
+        assert (for item in frame.items { if item.name.contains("選択範囲の観測") { break true } } else { false })
+        for item in frame.items { assert item.action != "analysis-accept" }
+        assert analysis_action(mut b,mut l,Action {id:"analysis-check",index:1})?
+        assert b.work.analysis.checked.is_empty() && analysis_bulk_indices(b.work,false).is_empty()
+        b.work.analysis.checked = [1]
+        assert analysis_bulk_indices(b.work,true).is_empty()
+        assert (try analysis_action(mut b,mut l,Action {id:"analysis-accept"})).is_err()
+        assert (try apply_analysis_fact(mut b.work.project,1,75,"",false)).is_err()
+        assert studio.get(studio.closing_state(b.work.project),"現在地") == "島"
+        app.editor.place(mut b.doc,end,false)
+        app.editor.place(mut b.doc,b.doc.body.len()-1,true)
+        let terminal = analysis_job(b,"Selection Analysis",2)?
+        let (ending,_) = analysis_request(b.work,b.work.project,terminal)?
+        ending.record.output = r#"[{"category":"State","name":"章","key":"現在地","value":"島の浜","classification":"Explicit","confidence":99,"evidence":"島へ渡った。"}]"#
+        let _ = analysis_result(mut b.work.project,mut terminal,ending,b.work.settings)?
+        assert b.work.project.facts[2].observation.is_none()
+        apply_analysis_fact(mut b.work.project,2,75,"",false)?
+        assert studio.get(studio.analysis.state_at(b.work.project,"c",""),"現在地") == "島の浜"
+        assert studio.get(studio.closing_state(b.work.project),"現在地") == "島の浜"
+    }
+}
+
+test "analysis sentence boundaries preserve original Japanese citations and survive a selected range checkpoint" {
+    provide {std.sys.Host} {
+        let tmp = std.test.TempDir.with_prefix("spindle-analysis-boundary")?
+        defer std.test.TempDir.close(move tmp)?
+        let db = store.open(tmp.path())?
+        let quote = "美奈の職業は医師である。"
+        let relation = "美奈は葵の友人だ。"
+        let prefix = "ここから。"
+        let padding = "海。".repeat(998)
+        let b = selection_book("$prefix$padding$quote$relation 選択外。")
+        b.work.project.id = store.new_id()?
+        let end = prefix.len()+padding.len()+quote.len()+relation.len()
+        app.editor.place(mut b.doc,prefix.len(),false)
+        app.editor.place(mut b.doc,end,true)
+        let j = analysis_job(b,"Selection Analysis",2)?
+        studio.set(mut j.options,"Max Tokens","1024")
+        let (first,_) = analysis_request(b.work,b.work.project,j)?
+        assert first.start == prefix.len() && first.record.context == padding
+        first.record.output = "[]"
+        let _ = analysis_result(mut b.work.project,mut j,first,b.work.settings)?
+        j.status = "Paused"
+        store.checkpoint(db,b.work.project,j,[first.record.clone()])?
+        let again = store.open(tmp.path())?
+        j = store.jobs(again)?[0].clone()
+        assert studio.job_change(mut j,"resume")
+        b.work.project = store.load(again,j.project_id)?
+        let (last,_) = analysis_request(b.work,b.work.project,j)?
+        assert last.start == first.end && last.end == end && last.record.context == "$quote$relation"
+        last.record.output = r#"[{"category":"Character","name":"美奈","key":"職業","value":"医師","classification":"Explicit","confidence":95,"evidence":"美奈の職業は医師である。"},{"category":"Relationship","name":"美奈","key":"友人","value":"葵","classification":"Explicit","confidence":95,"evidence":"美奈は葵の友人だ。"}]"#
+        let _ = analysis_result(mut b.work.project,mut j,last,b.work.settings)?
+        assert j.status == "Completed" && b.work.project.facts.len() == 2
+        let l = app.layout.Layout {}
+        let disk = app.disk.bus()
+        defer app.disk.release(move disk)
+        for i in 0..2 {
+            assert search_action(mut b,mut l,disk,Action {id:"planning-evidence",index:i})?
+            assert app.editor.selected(b.doc) == (if i == 0 { quote } else { relation })
+        }
+    }
+}
+
+test "analysis sentence fallback bounds overlap and counts the same quoted fact only once" {
+    provide {std.sys.Host} {
+        let b = selection_book("${"あ".repeat(1970)}葵の別名はアオ${"い".repeat(20)}美奈の職業は医師である。")
+        let j = analysis_job(b,"Character Only",0)?
+        let (first,_) = analysis_request(b.work,b.work.project,j)?
+        assert first.end == 6000 && first.record.context.ends_with("美奈の")
+        let alias = r#"{"category":"Character","name":"葵","key":"別名","value":"アオ","classification":"Explicit","confidence":95,"evidence":"葵の別名はアオ"}"#
+        let work = r#"{"category":"Character","name":"美奈","key":"職業","value":"医師","classification":"Explicit","confidence":95,"evidence":"美奈の職業は医師である。"}"#
+        first.record.output = "[$alias]"
+        let _ = analysis_result(mut b.work.project,mut j,first,b.work.settings)?
+        let (second,_) = analysis_request(b.work,b.work.project,j)?
+        assert second.start < first.end && second.end > first.end && second.record.context.len() <= 6000
+        assert second.record.context.contains("美奈の職業は医師である。")
+        second.record.output = "[$alias,$work]"
+        let _ = analysis_result(mut b.work.project,mut j,second,b.work.settings)?
+        assert j.status == "Completed" && b.work.project.facts.len() == 2
+        for f in b.work.project.facts { assert studio.analysis.cited_text_matches(b.doc.body,f) }
+    }
+}
