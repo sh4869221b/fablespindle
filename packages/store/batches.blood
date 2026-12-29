@@ -191,7 +191,7 @@ test "each batch member is an independent editable work with the configured seed
 // completed paths on the checkpoint so resuming cannot create a second copy.
 pub fn publish_batch(s:ProjectStore,j:studio.Job,one_format:bool=false) -> studio.Job needs {std.sys.Clock,std.sys.Fs} fails { Error } {
     let updated = j.clone()
-    let p = load(s,j.project_id)?
+    let (p,directory)=load_with_directory(s,j.project_id)?
     let ids = if j.manuscript_chapters.is_empty() { j.chapters.clone() } else { j.manuscript_chapters.clone() }
     let intended = if ids.is_empty() { j.total } else { ids.len() }
     let changed = p.chapters.len() != intended
@@ -220,7 +220,7 @@ pub fn publish_batch(s:ProjectStore,j:studio.Job,one_format:bool=false) -> studi
             update_jobs(s,[updated.clone()],[])?
             return updated
         }
-        let path = try { publish_saved(s,p,formats[i],label)? } catch {
+        let path = try { publish_saved(directory,p,formats[i],label)? } catch {
             Error {message} => {
                 updated.status = "Failed"
                 updated.error = message

@@ -231,17 +231,24 @@ priv fn decode_project(row:ProjectRow, chapters:[ChapterRow], mode:ChapterLoad) 
     project
 }
 
-pub fn load(s: ProjectStore, id: str, current_only:bool=false) -> studio.Project needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+priv fn catalogued_project(id:str,mode:ChapterLoad) -> (studio.Project,str) needs {sql.Db,std.sys.Fs} fails {sql.Error,std.json.Bad,Error} {
+    let row=sql.query_one<ProjectRow>("SELECT id,directory,data FROM projects WHERE id=?",[sql.text(id)])?
+    (load_project(row,mode)?,row.directory.clone())
+}
+
+priv fn load_with_directory(s:ProjectStore,id:str,current_only:bool=false) -> (studio.Project,str) needs {std.sys.Fs,std.sys.Clock} fails {Error} {
     try {
-        provide { sql.sqlite.Open(db_path(s), .{}) } {
-            let row = sql.query_one<ProjectRow>("SELECT id,directory,data FROM projects WHERE id=?", [sql.text(id)])?
-            load_project(row,if current_only { .Current } else { .All })?
-        }
+        provide {sql.sqlite.Open(db_path(s),.{})} {catalogued_project(id,if current_only {.Current} else {.All})?}
     } catch {
-        Error { message } => fail Error { message: message },
-        std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
-        e => fail Error { message: "作品を読み込めませんでした: ${id}: ${e}" }
+        Error {message}=>fail Error {message},
+        std.json.Bad {at,..}=>fail Error {message:"構造化データが不正です: ${at}"},
+        e=>fail Error {message:"作品を読み込めませんでした: ${id}: ${e}"}
     }
+}
+
+pub fn load(s: ProjectStore, id: str, current_only:bool=false) -> studio.Project needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let (project,_)=load_with_directory(s,id,current_only)?
+    project
 }
 
 // Opening a project must not publish its recovery draft or rewrite chapters.
@@ -415,16 +422,42 @@ pub fn remove(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.Clock
     semantic_remove(s,id)
 }
 
+priv fn record_generation(g:studio.Generation) needs {sql.Db} fails {sql.Error} {
+    let data=std.json.encode(g)
+    let _=sql.exec("INSERT INTO generations VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,created=excluded.created,data=excluded.data",
+        [sql.text(g.id),sql.text(g.project_id),sql.int(g.created),sql.text(data)])?
+}
+
 pub fn record(s: ProjectStore, g: studio.Generation) needs { std.sys.Fs, std.sys.Clock } fails { Error } {
-    let data = std.json.encode(g)
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
-            let _ = sql.exec("INSERT INTO generations VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,created=excluded.created,data=excluded.data",
-                [sql.text(g.id), sql.text(g.project_id), sql.int(g.created), sql.text(data)])?
+            record_generation(g)?
         }
     } catch {
         e => fail Error { message: "生成履歴を保存できませんでした: ${e}" }
+    }
+}
+
+// Each result is still an independent FULL-synchronous commit. Concurrent
+// attempts share a validated connection, without losing the good records
+// if one row cannot be saved.
+pub fn record_group(s:ProjectStore,runs:[studio.Generation]) needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    if runs.is_empty() {return}
+    try {
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            let errors=Vec.new<str>()
+            for g in runs {
+                try {record_generation(g)?} catch {e=>errors.push("${g.id}: $e")}
+            }
+            if !errors.is_empty() {
+                fail Error {message:"生成履歴を保存できませんでした: ${std.text.join(errors,"\n")}"}
+            }
+        }
+    } catch {
+        Error {message}=>fail Error {message},
+        e=>fail Error {message:"生成履歴を保存できませんでした: $e"}
     }
 }
 

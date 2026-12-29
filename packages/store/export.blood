@@ -1,8 +1,8 @@
 namespace store
 
-priv fn export_destination(s: ProjectStore, p: studio.Project, ext: str, prefix: str) -> str
-    needs { std.sys.Fs,std.sys.Clock } fails { Error } {
-    let dir = std.path.join(project_dir(s,p.id)?,"exports")
+priv fn export_destination(directory:str,p:studio.Project,ext:str,prefix:str) -> str
+    needs {std.sys.Fs} fails {Error} {
+    let dir=std.path.join(directory,"exports")
     let title = p.title.replace("/","／").replace("\n"," ").replace("\r"," ").trim()
     let label = if title.is_empty() { "原稿" } else { title.clone() }
     let order = prefix.replace("/","／").replace("\n"," ").replace("\r"," ").trim()
@@ -259,10 +259,11 @@ priv fn export_text_data(p:studio.Project,markdown:bool,named:bool,directory:str
 
 pub fn publish_named(s:ProjectStore,id:str,format:str,prefix:str) -> str
     needs { std.sys.Fs, std.sys.Clock } fails { Error } {
-    publish_saved(s,load(s,id)?,format,prefix)?
+    let (p,directory)=load_with_directory(s,id)?
+    publish_saved(directory,p,format,prefix)?
 }
 
-priv fn publish_saved(s:ProjectStore,p:studio.Project,format:str,prefix:str) -> str
+priv fn publish_saved(directory:str,p:studio.Project,format:str,prefix:str) -> str
     needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     if p.chapters.is_empty() { fail Error { message:"書き出す章がありません" } }
     let ext = match format {
@@ -273,12 +274,11 @@ priv fn publish_saved(s:ProjectStore,p:studio.Project,format:str,prefix:str) -> 
         "epub" => "epub",
         _ => fail Error { message:"対応していない出力形式です" }
     }
-    let directory = project_dir(s,p.id)?
     let bytes = if ext == "epub" { epub_data(p,directory,std.sys.Clock.wall())? }
         else if format=="txt-reading" { export_reading_text(p) }
         else if format=="markdown-portable" { portable_markdown(p,directory)? }
         else { export_text_data(p,ext == "md",!prefix.trim().is_empty(),directory)? }
-    let path = export_destination(s,p,ext,prefix)?
+    let path = export_destination(directory,p,ext,prefix)?
     try {
         std.sys.Fs.write(path,bytes)?
         path

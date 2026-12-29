@@ -158,7 +158,7 @@ pub fn export_package(s:ProjectStore,id:str,expected:Option<ShareContents>=.None
         }
         package_add(mut zip,"project.json",std.bytes.of_str(plan.metadata))?
         let bytes=finish_epub(move zip)?
-        let destination=export_destination(s,plan.project,"fspkg","")?
+        let destination=export_destination(project_dir(s,plan.project.id)?,plan.project,"fspkg","")?
         std.sys.Fs.write_durable(destination,bytes,.Stable)?
         destination
     } catch {
