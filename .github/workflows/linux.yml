@@ -78,7 +78,7 @@ jobs:
       - name: Install native dependencies and headless Wayland
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang libcairo2-dev libxkbcommon-dev libsystemd-dev libegl-dev libgles-dev libarchive-dev libxml2-dev sway wtype grim fcitx5 fcitx5-mozc at-spi2-core dbus-daemon fonts-noto-cjk jq
+          sudo apt-get install -y clang libcairo2-dev libxkbcommon-dev libsystemd-dev libegl-dev libgles-dev libarchive-dev libxml2-dev sway wtype grim fcitx5 fcitx5-mozc at-spi2-core dbus-daemon fonts-noto-cjk
       - name: Build native application
         run: |
           packaging/fetch.sh "$RUNNER_TEMP"
@@ -87,7 +87,8 @@ jobs:
           sudo ldconfig "$RUNNER_TEMP/llama"
           blood pkg fetch
           blood --frozen build app.main -o "$RUNNER_TEMP/fablespindle"
+          blood --frozen build wayland_check.main -o "$RUNNER_TEMP/wayland-check"
       - name: Test the virtual Wayland desktop twice
         run: |
-          packaging/check-wayland.sh "$RUNNER_TEMP/fablespindle"
-          packaging/check-wayland.sh "$RUNNER_TEMP/fablespindle"
+          packaging/check-wayland.sh "$RUNNER_TEMP/fablespindle" "$RUNNER_TEMP/wayland-check"
+          packaging/check-wayland.sh "$RUNNER_TEMP/fablespindle" "$RUNNER_TEMP/wayland-check"
