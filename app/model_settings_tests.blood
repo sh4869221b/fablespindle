@@ -1,0 +1,61 @@
+namespace app.disk
+
+pub fn finish_model_setting(b:Bus,success:bool,warning:str) {
+    let .Ok(command)=b.commands.try_recv() else {assert false;return}
+    let .Settings(prefs)=move command else {assert false;return}
+    if success { assert b.replies.send(.Preferences {prefs:move prefs,warning:warning.clone()}).is_ok() }
+    else { assert b.replies.send(.SettingsFailed("空き容量不足")).is_ok() }
+}
+
+namespace app
+
+test "model settings keep newer choices and roll back to the last disk acknowledgement" {
+    provide {std.sys.Host} {
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l=app.layout.Layout {}
+        b.work.settings.registered=[studio.Model {path:"a.gguf",name:"試験",backend:"cpu",architecture:"gemma4",context:8192}]
+        assert models_action(mut b,models,disk,Action {id:"model-hip"})?
+        assert models_action(mut b,models,disk,Action {id:"model-vulkan"})?
+        assert b.work.settings_pending==2 && b.work.message.contains("保存中")
+        app.disk.finish_model_setting(disk,true,"")
+        let _=replies(mut b,mut l,disk)
+        assert b.work.settings.registered[0].backend=="vulkan" && b.work.settings_pending==1
+        app.disk.finish_model_setting(disk,false,"")
+        let _=replies(mut b,mut l,disk)
+        assert b.work.error && b.work.settings.registered[0].backend=="hip" && b.work.settings_pending==0
+        assert models_action(mut b,models,disk,Action {id:"model-vulkan"})?
+        app.disk.finish_model_setting(disk,true,"保存先を確認")
+        let _=replies(mut b,mut l,disk)
+        assert b.work.settings.registered[0].backend=="vulkan" && b.work.storage_warning=="保存先を確認"
+        app.disk.shutdown(disk)
+        assert models_action(mut b,models,disk,Action {id:"model-remove"})?
+        assert b.work.settings.registered.len()==1 && b.work.error && b.work.settings_pending==0
+    }
+}
+
+test "organizing prompts preserves the same name in another purpose and restores failed deletion" {
+    provide {std.sys.Host} {
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l=app.layout.Layout {}
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        b.work.settings.prompts=[studio.Prompt {name:"夜",purpose:"執筆",text:"海"},studio.Prompt {name:"夜",purpose:"画像",text:"月"}]
+        studio.set(mut b.work.settings.options,"Prompt / 執筆","夜")
+        assert manage_template(mut b,disk,Action {id:"rename-prompt"})?
+        b.field.body="夕方"
+        assert manage_template(mut b,disk,Action {id:"apply"})?
+        app.disk.finish_model_setting(disk,true,"")
+        let _=replies(mut b,mut l,disk)
+        assert studio.get(b.work.settings.options,"Prompt / 執筆")=="夕方"
+        assert b.work.settings.prompts[1].name=="夜"
+        assert manage_template(mut b,disk,Action {id:"delete-prompt"})?
+        assert manage_template(mut b,disk,Action {id:"confirm"})?
+        app.disk.finish_model_setting(disk,false,"")
+        let _=replies(mut b,mut l,disk)
+        assert b.work.settings.prompts[0].name=="夕方" && studio.get(b.work.settings.options,"Prompt / 執筆")=="夕方"
+    }
+}

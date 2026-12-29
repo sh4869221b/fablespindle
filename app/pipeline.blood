@@ -33,6 +33,7 @@ priv fn receive_checkpoint(mut s:AppState,disk:app.disk.Bus,j:studio.Job) -> u64
 }
 
 priv fn saved_step(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,j:studio.Job,move p:studio.Project,runs:[studio.Generation]) {
+    resolve_errors(mut b.work,.Job,j.id)
     let i = receive_checkpoint(mut b.work,disk,j)
     if i >= b.work.jobs.len() { return }
     // Refresh only the committed work, including a checkpoint acknowledged
@@ -80,7 +81,7 @@ priv fn fail_job(mut s:AppState,disk:app.disk.Bus,j:studio.Job,message:str) {
     job.error = message.clone()
     unlock(mut s,job)
     remember_job(mut s,disk,job)
-    notice(mut s,message,true)
+    report_job_error(mut s,j,message)
 }
 
 priv fn load_for_job(mut s:AppState,models:app.model.Bus,j:studio.Job) -> bool fails {store.Error} {
@@ -160,7 +161,7 @@ priv fn failed_attempt(mut s:AppState,disk:app.disk.Bus,job:studio.Job,record:st
         previous.status = if previous.attempts <= previous.retries { "Pending" } else { "Failed" }
         previous.error = message.clone()
         result.status = message.clone()
-        notice(mut s,message,true)
+        report_job_error(mut s,job,message)
     }
     unlock(mut s,previous)
     record_run(mut s,disk,result)

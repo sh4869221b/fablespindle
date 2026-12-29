@@ -57,6 +57,7 @@ priv fn navigation(mut f: app.ui.Frame, s: AppState) {
     let y = 17.0
     let current = s.nav.page
     nav_link(mut f,mut y,.Library,current)
+    if !(s.library_startup is .Ready) || !s.recovery_root.is_empty() { return }
     if has_project(s) {
         y += 10.0
         caption(mut f,.Left,mut y,s.project.title)
@@ -71,6 +72,10 @@ priv fn navigation(mut f: app.ui.Frame, s: AppState) {
 
 priv fn bar(mut f: app.ui.Frame, s: AppState) {
     let w = f.width
+    if !(s.library_startup is .Ready) || !s.recovery_root.is_empty() {
+        app.ui.put(mut f,.Window,app.ui.rect(15.0,10.0,192.0,44.0),card_item(.Brand,"FableSpindle","","",0))
+        return
+    }
     if w >= 720.0 {
         app.ui.put(mut f,.Window,app.ui.rect(15.0,10.0,192.0,44.0),card_item(.Brand,"FableSpindle","","library",0))
     } else {
@@ -94,7 +99,8 @@ priv fn bar(mut f: app.ui.Frame, s: AppState) {
     }
     if s.nav.page == .Library || has_project(s) {
         let id = if s.nav.page == .Library { "new" } else { "save" }
-        app.ui.put(mut f,.Window,app.ui.rect(edge-104.0,14.0,104.0,36.0),card_item(.Primary,primary,"",id,0))
+        let primary_width=if w<320.0 {80.0} else {104.0}
+        app.ui.put(mut f,.Window,app.ui.rect(edge-primary_width,14.0,primary_width,36.0),card_item(.Primary,primary,"",id,0))
     }
 }
 
@@ -156,8 +162,18 @@ priv fn status_bar(mut f: app.ui.Frame, s: AppState) {
                 card_item(.Caption,model_device(info),"","models",0))
         } else { summary.push("  ·  ${model_device(info)}") }
     }
-    app.ui.put(mut f,.Window,app.ui.rect(6.0,y+20.0,width+12.0,20.0),
+    let error_width = if s.errors.is_empty() { 0.0 } else { 116.0 }
+    let window_width=if s.client_window_controls { 108.0 } else { 0.0 }
+    app.ui.put(mut f,.Window,app.ui.rect(6.0,y+20.0,width+12.0-error_width-window_width,20.0),
         card_item(.Caption,summary,"","models",0))
+    if window_width>0.0 {
+        app.ui.put(mut f,.Window,app.ui.rect(f.width-error_width-window_width-6.0,y+20.0,window_width,20.0),
+            card_item(.Button,"ウィンドウ","","window-controls",0))
+    }
+    if error_width > 0.0 {
+        app.ui.put(mut f,.Window,app.ui.rect(f.width-error_width-6.0,y+20.0,error_width,20.0),
+            card_item(.Button,"エラー ${s.errors.len()} 件","","error-notices",0))
+    }
 }
 
 priv fn overlay(mut f: app.ui.Frame, b: Book) {
@@ -179,8 +195,38 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
         let lines = if multiline(b) { std.num.clamp((f.height-220.0)/app.layout.FIELD_STEP,2.0,6.0).to_u64() } else { 1u64 }
         row(mut f,.Overlay,mut y,38.0+app.layout.FIELD_STEP*lines.to_f64(),move input)
         if lines > 1 { caption(mut f,.Overlay,mut y,"Shift + Enter で改行　↑ ↓ で行を移動") }
+        if nav.key=="export-folder" {
+            let name=(try std.path.file_name(b.work.publication_copy_source)).ok() ?? b.work.publication_copy_source.clone()
+            paragraph(mut f,.Overlay,mut y,"コピーするファイル：$name。同名のファイルがある場合には連番を付けて保存します。元の書き出しファイルはそのまま残ります。")
+            if name.ends_with(".md") || name.ends_with(".txt") {
+                paragraph(mut f,.Overlay,mut y,"作品内 Markdown や再取り込み用 TXT の素材参照はコピー先では解決できない場合があります。挿絵も渡す場合は挿絵付き ZIP を選んでください。")
+            }
+        }
         if !file_picker_kind(nav).is_empty() { button(mut f,.Overlay,mut y,"参照…","file-browse",false) }
         button(mut f,.Overlay,mut y,"決定    Enter","apply",true)
+        if b.work.client_window_controls { button(mut f,.Overlay,mut y,"ウィンドウを閉じる…","window-close",false) }
+    } else if nav.dialog=="window-controls" {
+        button(mut f,.Overlay,mut y,"閉じる    Ctrl Q","window-close",true)
+        if b.work.fullscreen_window {
+            button(mut f,.Overlay,mut y,"通常表示に戻る    F11","window-normal",false)
+        } else if b.work.maximized_window {
+            button(mut f,.Overlay,mut y,"最大化を解除する","window-unmaximize",false)
+        } else if b.work.fixed_window {
+            paragraph(mut f,.Overlay,mut y,"デスクトップで最大化や固定配置を解除してから、移動やサイズ変更を行ってください。")
+        } else {
+            button(mut f,.Overlay,mut y,"移動（押したままドラッグ）","window-move",false)
+            button(mut f,.Overlay,mut y,"サイズ変更（押したままドラッグ）","window-resize",false)
+            paragraph(mut f,.Overlay,mut y,"デスクトップで許可される場合に移動・サイズ変更できます。全画面の切替は F11 です。")
+        }
+    } else if nav.dialog == "error-notices" {
+        if b.work.errors.is_empty() { paragraph(mut f,.Overlay,mut y,"確認が必要なエラーはありません。") }
+        for error in b.work.errors {
+            caption(mut f,.Overlay,mut y,error.operation)
+            if error.count>1 { caption(mut f,.Overlay,mut y,"同じエラー ${error.count} 回") }
+            paragraph(mut f,.Overlay,mut y,error.detail)
+            paragraph(mut f,.Overlay,mut y,error.guidance)
+            row(mut f,.Overlay,mut y,36.0,card_item(.Button,"確認済みにする","","error-ack",error.id))
+        }
     } else if nav.dialog == "file-picker" {
         file_picker_view(mut f,b,mut y)
     } else if nav.dialog == "batch-templates" {
@@ -211,6 +257,9 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
             let label = if mode == "Add to Story Bible" { "世界設定への追加候補を作成" } else { studio.analysis.mode_label(mode) }
             row(mut f,.Overlay,mut y,36.0,card_item(.Menu,label,mode,"selection-analyze",i))
         }
+    } else if nav.dialog == "publication-path" {
+        paragraph(mut f,.Overlay,mut y,b.work.confirm_text)
+        caption(mut f,.Overlay,mut y,"Ctrl+C でこのパスをクリップボードへコピーできます。Esc で閉じます。")
     } else if nav.dialog == "about" {
         about_view(mut f,mut y)
     } else if nav.dialog == "commands" {
@@ -270,9 +319,14 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
 }
 
 priv fn arrange(mut b: Book, w: app.wire.Window) {
+    b.work.client_window_controls = !w.server_decorated
+    b.work.fixed_window = w.fixed_placement
+    b.work.fullscreen_window = w.fullscreen
+    b.work.maximized_window = w.maximized
     let previous = text_target(b)
     let f = std.mem.replace(mut b.work.frame,app.ui.Frame {})
-    app.ui.begin(mut f,w.width.to_f64(),w.height.to_f64(),.{ light:light(b.work),modal:!b.work.nav.dialog.is_empty() })
+    let zoom=interface_scale(b.work.settings)
+    app.ui.begin(mut f,w.width.to_f64()/zoom,w.height.to_f64()/zoom,.{ light:light(b.work),modal:!b.work.nav.dialog.is_empty() })
     bar(mut f,b.work)
     navigation(mut f,b.work)
     let y = 20.0
@@ -303,7 +357,12 @@ priv fn arrange(mut b: Book, w: app.wire.Window) {
     }
     if side == 20.0 {
         caption(mut f,.Right,mut side,"保存先")
-        paragraph(mut f,.Right,mut side,b.work.root)
+        let location = match b.work.library_startup {
+            .Ready => b.work.root.clone(),
+            .Loading => "読み込み中",
+            .Blocked {root,..} => root.clone()
+        }
+        paragraph(mut f,.Right,mut side,location)
     }
     status_bar(mut f,b.work)
     if f.modal { overlay(mut f,b) }
@@ -347,6 +406,8 @@ priv fn analysis_selection(b:Book) -> bool {
 priv fn commands(b:Book) -> Vec<Action> {
     let s = b.work
     let entries = Vec.new<Action>()
+    if s.a11y_status!=.Connected {entries.push(Action {name:"読み上げ連携を再試行",id:"a11y-retry"})}
+    if !s.errors.is_empty() { entries.push(Action {name:"エラーと対処を確認",id:"error-notices"}) }
     if s.model.status == .Generating { entries.push(Action { name:"生成を停止    Esc", id:"stop" }) }
     if s.generation.review.is_some() { entries.push(Action { name:"生成候補を確認", id:"review" }) }
     entries.push(Action { name:"新規作品", id:"new" })
@@ -362,6 +423,7 @@ priv fn commands(b:Book) -> Vec<Action> {
     entries.push(Action { name:"TXT・Markdown・EPUB・Project Package を取り込む",id:"import_text" })
     if has_project(s) {
         entries.push(Action { name:"EPUB を書き出す",id:"epub" })
+        if !s.save_failure.is_empty() { entries.push(Action {name:"保存失敗からの復旧・別フォルダーへの救出",id:"save-recovery"}) }
         if !s.project.chapters.is_empty() {
             let selected = analysis_selection(b)
             entries.push(Action { name:if selected { "全章の本文を解析" } else { "全章の本文を解析    Ctrl Shift A" },id:"analyze-full" })

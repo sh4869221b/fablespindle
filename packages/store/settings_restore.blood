@@ -1,0 +1,74 @@
+namespace store
+
+pub fn restore_settings(s:ProjectStore,prefs:studio.Settings) -> str needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let current=settings(s)?
+    let next=configured_dirs(s,prefs)
+    let warning=create_dirs(next,current)?
+    try {
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            let _=sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            sql.tx_write(|mut tx:sql.Tx| -> () {
+                let previous=std.json.encode(current)
+                let data=std.json.encode(next)
+                let _=tx.exec(sql"INSERT INTO settings VALUES(2,$previous) ON CONFLICT(id) DO UPDATE SET data=excluded.data")?
+                let _=tx.exec(sql"INSERT INTO settings VALUES(1,$data) ON CONFLICT(id) DO UPDATE SET data=excluded.data")?
+            })?
+        }
+    } catch {e=>fail Error {message:"環境設定を復元できません: $e"}}
+    warning
+}
+
+pub fn previous_settings(s:ProjectStore) -> Option<studio.Settings> needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    try {
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            if sql.scalar_opt<str>("SELECT data FROM settings WHERE id=2",[])? is .Some(data) {
+                .Some(std.json.decode<studio.Settings>(data)?)
+            } else { .None }
+        }
+    } catch {
+        _=>fail Error {message:"直前の環境設定を読み取れません"}
+    }
+}
+
+pub fn settings_restore_warning(prefs:studio.Settings) -> str needs {std.sys.Fs} {
+    let warning=""
+    for (label,path) in [("作品の保存先",prefs.projects.clone()),("モデルの保存先",prefs.models.clone()),("索引の保存先",prefs.cache.clone())] {
+        if !path.is_empty() && !((try std.sys.Fs.stat(path)).ok() is .Some(info) && info.kind==.Dir) {
+            warning.push("$label が現在の環境にありません: $path\n")
+        }
+    }
+    for model in prefs.registered {
+        if !((try std.sys.Fs.stat(model.path)).ok() is .Some(info) && info.kind==.File) {
+            warning.push("登録モデルが見つかりません: ${model.name}（${model.path}）\n")
+        }
+    }
+    warning
+}
+
+test "settings restoration stores the previous settings atomically and supports undo after restart" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("spindle-settings-undo")?
+        defer std.test.TempDir.close(move tmp)?
+        let db=open(tmp.path())?
+        let old=settings(db)?
+        old.prompts=[studio.Prompt {purpose:"本文",name:"旧指示",text:"以前の指示"}]
+        let _=set_settings(db,old)?
+        let new=old.clone()
+        new.autosave=false
+        new.prompts=[studio.Prompt {purpose:"本文",name:"新指示",text:"新しい指示"}]
+        new.registered=[studio.Model {path:"/missing-test-model.gguf",name:"モデル"}]
+        assert settings_restore_warning(new).contains("モデル")
+        assert previous_settings(db)?.is_none()
+        let _=restore_settings(db,new)?
+        let again=open(tmp.path())?
+        assert !settings(again)?.autosave
+        let .Some(previous)=previous_settings(again)? else {assert false;return}
+        assert previous.autosave && previous.prompts[0].name=="旧指示"
+        let failed=previous.clone()
+        failed.projects=std.path.join(tmp.path(),"app.db")
+        assert (try restore_settings(again,failed)).is_err()
+        assert !settings(again)?.autosave && previous_settings(again)?.is_some()
+        let _=restore_settings(again,previous)?
+        assert settings(again)?.autosave && settings(again)?.prompts[0].name=="旧指示"
+    }
+}

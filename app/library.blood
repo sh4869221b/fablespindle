@@ -109,6 +109,23 @@ priv fn library_preview(mut f: app.ui.Frame, s: AppState, mut side: f64, index: 
 
 priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
     if s.nav.page == .Library {
+        match s.library_startup {
+            .Loading => {
+                heading(mut f,.Center,mut y,"本棚を読み込んでいます…")
+                paragraph(mut f,.Center,mut y,"読み込みが完了するまでお待ちください。")
+                return
+            },
+            .Blocked {root,locked,message} => {
+                heading(mut f,.Center,mut y,if locked {"本棚は使用中です"} else {"本棚を開けません"})
+                paragraph(mut f,.Center,mut y,message)
+                if locked { paragraph(mut f,.Center,mut y,"デスクトップのウィンドウ切替（Alt+Tab など）で先に起動した画面へ戻れます。") }
+                caption(mut f,.Center,mut y,"本棚の場所")
+                paragraph(mut f,.Center,mut y,root)
+                button(mut f,.Center,mut y,"本棚を読み直す","library-retry",true)
+                return
+            },
+            .Ready => {}
+        }
         if !s.recovery_root.is_empty() {
             heading(mut f,.Center,mut y,"本棚の復旧")
             paragraph(mut f,.Center,mut y,s.storage_warning)
@@ -212,6 +229,7 @@ priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64
     caption(mut f,.Right,mut side,"履歴と保存")
     button(mut f,.Right,mut side,"スナップショット","snapshot",false)
     pair(mut f,.Right,mut side,("バックアップ","backup"),("復元…","restore_menu"))
+    button(mut f,.Right,mut side,"別フォルダーにバックアップ…","backup_external",false)
     caption(mut f,.Center,mut y,"プロジェクト ID")
     paragraph(mut f,.Center,mut y,p.id)
     caption(mut f,.Center,mut y,"作成日時  ${library_full_date(p.created)}")

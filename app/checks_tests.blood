@@ -140,6 +140,7 @@ test "normal consistency and detailed review retain manuscripts on failure and p
             idle_disk(mut b,mut l,disk)?
             assert studio.job_index(b.work.jobs,failed.job_id)==b.work.jobs.len()
             for expected in [failed,retried] {
+                if request_history(mut b.work,disk,expected.id) { idle_disk(mut b,mut l,disk)? }
                 assert (for g in b.work.history {
                     if g.id==expected.id {
                         break g.parameters==expected.parameters && g.model==expected.model && g.seed==expected.seed

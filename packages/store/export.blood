@@ -24,6 +24,45 @@ priv fn export_destination(s: ProjectStore, p: studio.Project, ext: str, prefix:
     }
 }
 
+
+// Copy a completed publication without republishing or touching its source.
+// The exclusive filesystem copy preserves a target created concurrently.
+pub fn copy_publication(s:ProjectStore,id:str,source:str,destination:str) -> str
+    needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let exports=std.path.join(project_dir(s,id)?,"exports")
+    let name=(try std.path.file_name(source)).ok() ?? fail Error {message:"出力ファイル名が不正です"}
+    let parent=std.path.parent_in(std.path.host_flavor(),source) ?? ""
+    if std.path.normalize(parent)!=std.path.normalize(exports) || name.is_empty() || !std.path.is_abs(destination) {
+        fail Error {message:"この作品の出力ファイルとコピー先の絶対パスを確認してください"}
+    }
+    try {
+        if std.sys.Fs.lstat(exports)?.kind!=.Dir || std.sys.Fs.lstat(source)?.kind!=.File ||
+            (std.path.parent_in(std.path.host_flavor(),std.sys.Fs.resolve(source)?) ?? "")!=std.sys.Fs.resolve(exports)? {
+            fail Error {message:"出力済みの元ファイルを確認してください: $source"}
+        }
+        let target=std.sys.Fs.resolve(destination)?
+        if std.sys.Fs.lstat(target)?.kind!=.Dir { fail Error {message:"コピー先のフォルダーを確認してください: $destination"} }
+        let ext=if name.ends_with(".md.zip") { "md.zip" } else { (try std.path.extension(name)).ok() ?? "" }
+        let stem=if ext.is_empty() { name.clone() } else { name[..name.len()-ext.len()-1].clone() }
+        let suffix=if ext.is_empty() { "" } else { ".$ext" }
+        let number=1u64
+        loop {
+            let path=if number==1 { std.path.join(target,name) } else { std.path.join(target,"$stem ($number)$suffix") }
+            if std.sys.Fs.exists(path)? { number+=1; continue }
+            try {
+                let _=std.sys.Fs.copy_file_with(source,path,.{overwrite:.FailIfExists,mode:.Default})?
+                return path
+            } catch {
+                std.sys.IoError {kind:.Exists,..} => { number+=1 },
+                other => fail other
+            }
+        }
+    } catch {
+        Error {message} => fail Error {message},
+        std.sys.IoError {path,kind} => fail Error {message:"出力ファイルをコピーできませんでした: $path $kind"}
+    }
+}
+
 priv fn text_boundaries(p:studio.Project,markdown:bool) -> bool {
     if p.title.is_empty() || (!markdown && chapter_name(p.title)) { return true }
     let marker = text_chapter_marker(markdown)
@@ -48,36 +87,32 @@ priv fn text_boundaries(p:studio.Project,markdown:bool) -> bool {
     false
 }
 
-// Ordinary and numbered Markdown files live in the project's exports
-// directory. Replace only the destinations, retaining original line ends.
-priv fn markdown_destinations(directory:str,body:str,first:u64,limit:u64,mut output:str,mut cursor:u64)
-    needs {std.sys.Fs} fails {Error} {
-    if first >= limit { return }
-    for image in inline_images(body[first..limit],true) {
-        let _ = publication_material_path(directory,image.path)?
-        let finish = first+image.end-2
-        output.push(body[cursor..finish-image.path.len()])
-        output.push("../")
-        output.push(image.path.replace("%","%25").replace("#","%23").replace("?","%3F")
-            .replace(" ","%20").replace("&","%26").replace("<","%3C").replace(">","%3E"))
-        cursor = finish
+// Keep block, comment and code handling shared between all manuscript
+// outputs. Each reference carries byte positions in the original body.
+priv fn markdown_collect_refs(body:str,first:u64,limit:u64,extended:bool,mut refs:Vec<InlineImage>) {
+    if first>=limit { return }
+    for image in move inline_images(body[first..limit],true,extended) {
+        image.start+=first
+        image.end+=first
+        image.path_start+=first
+        image.path_end+=first
+        refs.push(move image)
     }
 }
 
-priv fn markdown_image_links(directory:str,body:str) -> str needs {std.sys.Fs} fails {Error} {
-    let output = ""
+priv fn manuscript_image_refs(body:str,extended:bool=false) -> Vec<InlineImage> {
+    let refs=Vec.new<InlineImage>()
     let blocks = MarkdownBlocks {}
     let paragraph = false
     let first = 0u64
     let start = 0u64
-    let cursor = 0u64
     while start < body.len() {
         let end = start
         while end < body.len() && body.byte(end) != 10 && body.byte(end) != 13 { end += 1 }
         let source = body[start..end]
         let (offset,changed,literal) = markdown_block(source,mut blocks,paragraph)
         if changed {
-            if paragraph { markdown_destinations(directory,body,first,start,mut output,mut cursor)? }
+            if paragraph { markdown_collect_refs(body,first,start,extended,mut refs) }
             paragraph = false
             first = start
         }
@@ -91,16 +126,110 @@ priv fn markdown_image_links(directory:str,body:str) -> str needs {std.sys.Fs} f
         let heading = text && top && label.starts_with("#") && markdown_heading(line[indent..]).0 != 0
         paragraph = text && !heading && !(top && (markdown_rule(label) || markdown_underline(line) != 0))
         if !paragraph {
-            markdown_destinations(directory,body,first,start,mut output,mut cursor)?
-            if heading { markdown_destinations(directory,body,start,end,mut output,mut cursor)? }
+            markdown_collect_refs(body,first,start,extended,mut refs)
+            if heading { markdown_collect_refs(body,start,end,extended,mut refs) }
         }
         start = end+1
         if start < body.len() && body.byte(end) == 13 && body.byte(start) == 10 { start += 1 }
         if !paragraph { first = start }
     }
-    if paragraph { markdown_destinations(directory,body,first,body.len(),mut output,mut cursor)? }
+    if paragraph { markdown_collect_refs(body,first,body.len(),extended,mut refs) }
+    refs
+}
+
+// Ordinary Markdown remains relative to the project's export directory.
+priv fn markdown_image_links(directory:str,body:str) -> str needs {std.sys.Fs} fails {Error} {
+    let output=""
+    let cursor=0u64
+    for image in manuscript_image_refs(body) {
+        let _=publication_material_path(directory,image.path)?
+        output.push(body[cursor..image.path_start])
+        output.push("../")
+        output.push(image.path.replace("%","%25").replace("#","%23").replace("?","%3F")
+            .replace(" ","%20").replace("&","%26").replace("<","%3C").replace(">","%3E"))
+        cursor=image.path_end
+    }
     output.push(body[cursor..])
     output
+}
+
+priv fn reading_body(body:str) -> str {
+    let output=""
+    let cursor=0u64
+    for image in manuscript_image_refs(body,true) {
+        output.push(body[cursor..image.start])
+        if !image.alt.is_empty() { output.push("（挿絵：${image.alt}）") }
+        cursor=image.end
+    }
+    output.push(body[cursor..])
+    output
+}
+
+priv fn export_reading_text(p:studio.Project) -> Vec<u8> {
+    let output=p.title.clone()
+    output.push("\n")
+    for c in p.chapters {
+        output.push("\n${c.title}\n\n")
+        output.push(reading_body(c.body))
+        if !c.body.ends_with("\n") { output.push("\n") }
+    }
+    std.bytes.of_str(output)
+}
+
+priv fn portable_material(mut zip:EpubZip,mut names:Map<str,str>,directory:str,source:str) -> str
+    needs {std.sys.Fs} fails {Error} {
+    let relative=if source.starts_with("./") { source[2..].clone() } else { source.clone() }
+    let path=try { publication_material_path(directory,relative,true)? } catch {
+        Error {message} => {
+            // Normal Markdown destinations can be URI-escaped. Imported
+            // EPUB names are literal and take precedence if they exist.
+            if !relative.contains("%") { fail Error {message} }
+            let decoded=""
+            try { std.url.decode_component(relative,mut decoded)? } catch { std.Malformed {..} => fail Error {message} }
+            relative=move decoded
+            publication_material_path(directory,relative,true)?
+        }
+    }
+    if names.get_cloned(relative) is .Some(name) { return name }
+    let bytes=try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError {..} => fail Error {message:"Markdownの挿絵を読み込めません: $source"}
+    }
+    let ext=package_image_extension(bytes)
+    if ext.is_empty() && bytes.len()>=6 && (std.bytes.eq(bytes[..6],b"GIF87a") || std.bytes.eq(bytes[..6],b"GIF89a")) { ext="gif" }
+    if ext.is_empty() { fail Error {message:"Markdownの挿絵には PNG、JPEG、GIF を指定してください: $source"} }
+    let name="images/image-${names.len()+1}.$ext"
+    add_epub_entry(mut zip,name,bytes)?
+    let _=names.insert(move relative,name.clone())
+    name
+}
+
+priv fn portable_markdown_body(mut zip:EpubZip,mut names:Map<str,str>,directory:str,body:str) -> str
+    needs {std.sys.Fs} fails {Error} {
+    let output=""
+    let cursor=0u64
+    for image in manuscript_image_refs(body,true) {
+        let destination=portable_material(mut zip,mut names,directory,image.path)?
+        output.push(body[cursor..image.path_start])
+        output.push(destination)
+        cursor=image.path_end
+    }
+    output.push(body[cursor..])
+    output
+}
+
+priv fn portable_markdown(p:studio.Project,directory:str) -> Vec<u8> needs {std.sys.Fs} fails {Error} {
+    let zip=EpubZip {}
+    let names=Map.new<str,str>()
+    let title=p.title.replace("\r\n"," ").replace("\r"," ").replace("\n"," ")
+    let text="# $title\n"
+    for c in p.chapters {
+        let title=c.title.replace("\r\n"," ").replace("\r"," ").replace("\n"," ")
+        text.push("\n## $title\n\n")
+        text.push(portable_markdown_body(mut zip,mut names,directory,c.body)?)
+        if !c.body.ends_with("\n") { text.push("\n") }
+    }
+    add_epub_text(mut zip,"manuscript.md",text)?
+    finish_epub(move zip)?
 }
 
 priv fn export_text_data(p:studio.Project,markdown:bool,named:bool,directory:str) -> Vec<u8>
@@ -138,12 +267,16 @@ priv fn publish_saved(s:ProjectStore,p:studio.Project,format:str,prefix:str) -> 
     if p.chapters.is_empty() { fail Error { message:"書き出す章がありません" } }
     let ext = match format {
         "txt" => "txt",
+        "txt-reading" => "閲覧.txt",
         "markdown" | "md" => "md",
+        "markdown-portable" => "md.zip",
         "epub" => "epub",
         _ => fail Error { message:"対応していない出力形式です" }
     }
     let directory = project_dir(s,p.id)?
     let bytes = if ext == "epub" { epub_data(p,directory,std.sys.Clock.wall())? }
+        else if format=="txt-reading" { export_reading_text(p) }
+        else if format=="markdown-portable" { portable_markdown(p,directory)? }
         else { export_text_data(p,ext == "md",!prefix.trim().is_empty(),directory)? }
     let path = export_destination(s,p,ext,prefix)?
     try {

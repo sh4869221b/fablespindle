@@ -157,7 +157,9 @@ test "EPUB2 NCX fragments and OPF spine order restore several chapters in one XH
         assert studio.get(p.meta,"EPUB 著者") == "著者二"
         assert p.chapters.len() == 3
         assert p.chapters[0].title == "第一章"
-        assert p.chapters[0].body == "水面に星（ほし）が映る。"
+        assert p.chapters[0].body == "水面に星が映る。"
+        assert p.chapters[0].marks.len()==1 && p.chapters[0].marks[0].text=="ほし"
+        assert studio.ruby_valid(p.chapters[0].marks[0],p.chapters[0].body)
         assert p.chapters[1].title == "第二章"
         assert p.chapters[1].body.contains("海に & 空に。")
         assert p.chapters[1].body.contains("assets/epub/OPS/img/map.png")

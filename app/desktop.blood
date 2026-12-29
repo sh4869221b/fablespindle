@@ -25,17 +25,44 @@ pub struct Action {
     pub index: u64 = 0
 }
 
+pub enum LibraryStartup {
+    Ready,
+    Loading,
+    Blocked {root:str,locked:bool,message:str}
+}
+
+@derive(Copy,Eq)
+pub enum NoticeKind { General, Save, Job, Startup }
+
+pub struct ErrorNotice {
+    pub id:u64 = 0
+    pub kind:NoticeKind = .General
+    pub target:str = ""
+    pub operation:str
+    pub detail:str
+    pub guidance:str
+    pub count:u64 = 1
+}
+
 pub struct AppState {
     pub enabled: bool = false
+    pub a11y_status:app.a11y.Status = .Unavailable
+    pub library_startup: LibraryStartup = .Ready
     pub nav: NavigationState = NavigationState {}
     pub frame: app.ui.Frame = app.ui.Frame {}
     pub action: Action = Action {}
     pub settings: studio.Settings = studio.Settings {}
+    pub settings_pending:u64 = 0
+    pub saved_settings:Option<studio.Settings> = .None
     pub model: app.model.Manager = app.model.Manager {}
     pub project: studio.Project = studio.Project { id: "", title: "" }
     pub chapter_counts: (u64,u64) = chapter_counts("")
     pub library: Vec<studio.Project> = []
     pub history: Vec<studio.Generation> = []
+    pub history_deferred:Set<str> = Set.new<str>()
+    pub history_pending:Set<str> = Set.new<str>()
+    pub history_loaded:str = ""
+    pub history_failed:Map<str,str> = Map.new<str,str>()
     pub jobs: Vec<studio.Job> = []
     pub selected_job: str = ""
     pub opening_plan: str = ""
@@ -68,6 +95,9 @@ pub struct AppState {
     pub pending: u64 = 0
     pub opening: bool = false
     pub dirty: bool = false
+    pub save_failure: str = ""
+    pub save_exit: bool = false
+    pub emergency_report: str = ""
     pub due: u64 = 0
     pub quitting: bool = false
     pub loading_path: str = ""
@@ -75,10 +105,17 @@ pub struct AppState {
     pub snapshots: Vec<str> = []
     pub backup_path: str = ""
     pub published: str = ""
+    pub publication_copy_source:str = ""
+    pub publication_copy_result:str = ""
     pub backup_prefs: Option<studio.Settings> = .None
+    pub backup_info:Option<store.BackupInfo> = .None
+    pub backup_target:Option<store.BackupTarget> = .None
+    pub backup_warning:str = ""
     pub confirm_text: str = ""
     pub message: str = ""
     pub error: bool = false
+    pub errors:Vec<ErrorNotice> = []
+    pub next_error:u64 = 0
     pub grid: bool = true
     pub search: str = ""
     pub find: str = ""
@@ -86,6 +123,10 @@ pub struct AppState {
     pub filter: str = ""
     pub loaded_path: str = ""
     pub system_light: bool = false
+    pub client_window_controls:bool = false
+    pub fixed_window:bool = false
+    pub fullscreen_window:bool = false
+    pub maximized_window:bool = false
 }
 
 pub fn page_name(page: Page) -> str {
@@ -136,8 +177,40 @@ pub fn light(s: AppState) -> bool {
 }
 
 pub fn notice(mut s: AppState, message: str, error: bool) {
+    if error {
+        let title = if has_project(s) { "「${s.project.title}」・" } else { "" }
+        report_error(mut s,ErrorNotice {target:s.project.id.clone(),operation:"$title${page_name(s.nav.page)}の操作",
+            detail:message.clone(),guidance:"対象の入力・保存先・処理状況を確認し、同じ作品で操作をやり直してください。"})
+        return
+    }
     s.message = message.clone()
     s.error = error
+}
+
+priv fn report_error(mut s:AppState,move entry:ErrorNotice) {
+    s.message = entry.detail.clone()
+    s.error = true
+    for prior in mut s.errors {
+        if prior.kind==entry.kind && prior.target==entry.target && prior.operation==entry.operation && prior.detail==entry.detail {
+            prior.count += 1
+            return
+        }
+    }
+    entry.id = s.next_error
+    s.next_error += 1
+    s.errors.push(move entry)
+}
+
+priv fn resolve_errors(mut s:AppState,kind:NoticeKind,target:str) {
+    s.errors.retain({e => e.kind!=kind || e.target!=target})
+}
+
+priv fn report_job_error(mut s:AppState,j:studio.Job,message:str) {
+    let title = j.project_id.clone()
+    for p in s.library { if p.id==j.project_id { title=p.title.clone(); break } }
+    if s.project.id==j.project_id { title=s.project.title.clone() }
+    report_error(mut s,ErrorNotice {kind:.Job,target:j.id.clone(),operation:"「$title」${j.operation}",
+        detail:message.clone(),guidance:"処理状況でこのジョブを選び、状態と保存済みの進捗を確認してから再試行してください。ジョブID ${j.id}"})
 }
 
 pub fn queue(mut s: AppState, id: str, index: u64) {
@@ -159,6 +232,17 @@ pub fn go(mut b: Book, page: Page) {
 }
 
 pub fn dismiss(mut b: Book) {
+    if b.work.nav.dialog=="file-picker" {
+        b.work.nav.dialog="edit"
+        b.mode=.Form
+        b.focus_changed=true
+        b.browse_loading=false
+        b.browse_dirs.clear()
+        b.browse_files.clear()
+        app.ui.clear_focus(mut b.work.frame,true)
+        return
+    }
+    if b.work.nav.dialog == "save-recovery" { b.work.save_exit = false }
     if b.work.nav.dialog == "rescue" { b.work.recovery = .None }
     b.work.nav.dialog = ""
     b.work.nav.key = ""

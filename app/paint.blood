@@ -208,13 +208,18 @@ priv fn lines(cr: u64, l: app.layout.Layout, doc: app.editor.Editor, focus: bool
 priv fn paper(cr: u64, r: app.ui.Rect, book: app.Book, mut l: app.layout.Layout, ctl: app.Controls, light: bool) -> app.layout.Point needs { Cairo, std.mem.Arena } fails { std.Malformed } {
     let p = palette(light)
     rounded(cr,r,8.0,p.card)
-    app.layout.page(mut l,book.doc,r,book.work.settings)
-    lines(cr,l,book.doc,ctl.focus && !ctl.ime.hidden && book.mode == .Body && app.text_target(book),r.y+r.h,book.work.settings.font,light,book.work.project.chapters[book.work.nav.chapter].marks)?
+    let zoom = app.interface_scale(book.work.settings)
+    let paper_rect = app.ui.rect(r.x*zoom,r.y*zoom,r.w*zoom,r.h*zoom)
+    Cairo.save(cr)
+    Cairo.scale(cr,1.0/zoom,1.0/zoom)
+    app.layout.page(mut l,book.doc,paper_rect,book.work.settings)
+    lines(cr,l,book.doc,ctl.focus && !ctl.ime.hidden && book.mode == .Body && app.text_target(book),paper_rect.y+paper_rect.h,book.work.settings.font,light,book.work.project.chapters[book.work.nav.chapter].marks)?
     if l.rows.len() > l.visible {
-        let unit = (r.h-12.0)/l.rows.len().to_f64()
-        box(cr,r.x+r.w-6.0,r.y+6.0+unit*l.first.to_f64(),3.0,unit*l.visible.to_f64(),p.muted)
+        let unit = (paper_rect.h-12.0)/l.rows.len().to_f64()
+        box(cr,paper_rect.x+paper_rect.w-6.0,paper_rect.y+6.0+unit*l.first.to_f64(),3.0,unit*l.visible.to_f64(),p.muted)
     }
-    l.cursor
+    Cairo.restore(cr)
+    app.layout.Point {x:l.cursor.x/zoom,y:l.cursor.y/zoom}
 }
 
 priv fn prompt(cr: u64, book: app.Book, w: f64, mut point: app.layout.Point) needs { Cairo, std.mem.Arena } fails { std.Malformed } {

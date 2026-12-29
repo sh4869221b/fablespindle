@@ -1,0 +1,578 @@
+namespace store
+
+@derive(std.Json)
+pub struct LibraryAsset { pub source:str, pub relative:str }
+
+@derive(std.Json)
+pub struct LibraryWork {
+    pub id:str
+    pub title:str
+    pub directory:str
+    pub assets:Vec<LibraryAsset> = []
+}
+
+@derive(std.Json)
+pub struct LibraryImage {
+    pub version:u32 = 1
+    pub schema:i64
+    pub created:i64
+    pub source:str
+    pub works:Vec<LibraryWork>
+    pub bytes:u64
+}
+
+// Linux x86-64 statvfs layout. The boundary only returns available bytes.
+@repr(C)
+struct BackupStat {
+    bsize:u64=0, frsize:u64=0, blocks:u64=0, bfree:u64=0, bavail:u64=0,
+    files:u64=0, ffree:u64=0, favail:u64=0, fsid:u64=0, flag:u64=0, namemax:u64=0,
+    spare:[i32;6]=[0;6]
+}
+
+pub extern service BackupDisk {
+    fn space(path:std.ffi.CStr,mut info:BackupStat) -> i32 = "statvfs"
+    fn rename_new(old_dir:i32,old:std.ffi.CStr,new_dir:i32,destination:std.ffi.CStr,flags:u32) -> i32 = "renameat2"
+}
+
+pub fn library_free_bytes(path:str) -> u64 needs {BackupDisk,std.mem.Arena} fails {Error} {
+    try {
+        let info=BackupStat {}
+        if BackupDisk.space(std.ffi.CStr.from_str(path)?,mut info)!=0 || info.frsize==0 {
+            fail Error {message:"復旧先の空き容量を取得できません: $path"}
+        }
+        info.bavail*info.frsize
+    } catch {
+        Error {message}=>fail Error {message},
+        _=>fail Error {message:"保存先のパスが不正です"}
+    }
+}
+
+priv fn library_size(path:str) -> u64 needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+    let info=std.sys.Fs.lstat(path)?
+    if info.kind==.File {return info.len}
+    if info.kind!=.Dir {fail Error {message:"通常ファイル・フォルダーではありません: $path"}}
+    let list=std.sys.Fs.list_lossless(path)?
+    if !list.invalid.is_empty() {fail Error {message:"UTF-8でないファイル名があります: $path"}}
+    let bytes=0u64
+    for entry in list.entries {bytes+=library_size(std.path.join(path,entry.name))?}
+    bytes
+}
+
+priv fn library_copy_file(from:str,to:str) needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+    let info=std.sys.Fs.lstat(from)?
+    if info.kind!=.File {fail Error {message:"通常ファイルではありません: $from"}}
+    let copied=std.sys.Fs.copy_file_with(from,to,.{overwrite:.FailIfExists,mode:.Default})?
+    if copied!=info.len || std.sys.Fs.lstat(to)?.len!=info.len {
+        fail Error {message:"退避したファイルの長さが一致しません: $from"}
+    }
+    let fd=std.sys.Fs.open(to,.ReadWriteNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.sync(fd,.Stable)?
+}
+
+priv fn library_copy_tree(from:str,to:str) needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+    if std.sys.Fs.lstat(from)?.kind!=.Dir {fail Error {message:"通常フォルダーではありません: $from"}}
+    std.sys.Fs.create_dir_mode(to,448)?
+    let listing=std.sys.Fs.list_lossless(from)?
+    if !listing.invalid.is_empty() {fail Error {message:"UTF-8でないファイル名があります: $from"}}
+    for entry in listing.entries {
+        let source=std.path.join(from,entry.name)
+        let target=std.path.join(to,entry.name)
+        match std.sys.Fs.lstat(source)?.kind {
+            .File=>library_copy_file(source,target)?,
+            .Dir=>library_copy_tree(source,target)?,
+            _=>fail Error {message:"通常ファイル・フォルダーではありません: $source"}
+        }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(to))?
+}
+
+// Archive explicitly selected external cover and frontispiece files too.
+priv fn library_external_assets(mut work:LibraryWork,p:studio.Project) needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+    for key in ["EPUB 表紙","EPUB 口絵"] {
+        let path=studio.get(p.meta,key)
+        if path.is_empty() {continue}
+        let relative=material_relative(work.directory,path)
+        if !relative.is_empty() {
+            expect_kind(std.path.join(work.directory,relative),.File)?
+            continue
+        }
+        if work.assets.any({x=>x.source==path}) {continue}
+        if !std.path.is_abs(path) {fail Error {message:"表紙・口絵の画像パスが不正です: $path"}}
+        expect_kind(path,.File)?
+        let ext=package_image_extension(std.sys.Fs.read(path)?)
+        if ext.is_empty() {fail Error {message:"表紙・口絵の画像形式が不正です: $path"}}
+        let name=0u64
+        let relative_path="images/backup-external-$name.$ext"
+        while std.sys.Fs.exists(std.path.join(work.directory,relative_path))? ||
+            work.assets.any({x=>x.relative==relative_path}) {
+            name+=1
+            relative_path="images/backup-external-$name.$ext"
+        }
+        work.assets.push(LibraryAsset {source:path.clone(),relative:relative_path})
+    }
+}
+
+priv fn image_manifest(root:str) -> LibraryImage needs {std.sys.Fs,std.sys.Clock} fails {Error,std.sys.IoError,sql.Error,std.json.Bad,std.Malformed} {
+    let s=ProjectStore {root:root.clone()}
+    let works=Vec.new<LibraryWork>()
+    let schema=provide {sql.sqlite.Open(db_path(s),.{})} {
+        let version=sql.scalar<i64>("PRAGMA user_version",[])?
+        if version<1 || version>6 {fail Error {message:"対応していないDBスキーマです: $version"}}
+        for row in sql.query_as<ProjectRow>("SELECT id,directory,data FROM projects ORDER BY id",[])? {
+            let _=std.Uuid.parse(row.id)?
+            let p=std.json.decode<studio.Project>(row.data)?
+            if p.id!=row.id {fail Error {message:"作品の識別情報が一致しません: ${row.id}"}}
+            if !std.path.is_abs(row.directory) {fail Error {message:"作品の保存場所が不正です: ${row.id}"}}
+            let work=LibraryWork {id:row.id.clone(),title:p.title.clone(),directory:row.directory.clone()}
+            library_external_assets(mut work,p)?
+            if version>=2 {
+                if sql.scalar_opt<str>("SELECT data FROM drafts WHERE project_id=?",[sql.text(row.id)])? is .Some(data) {
+                    let draft=std.json.decode<studio.Project>(data)?
+                    library_external_assets(mut work,draft)?
+                }
+            }
+            works.push(move work)
+        }
+        version
+    }
+    let bytes=library_size(db_path(s))?
+    for filename in ["app.db-wal","batches"] {
+        let path=std.path.join(root,filename)
+        if std.sys.Fs.exists(path)? {bytes+=library_size(path)?}
+    }
+    for work in works {
+        bytes+=library_size(std.sys.Fs.resolve(work.directory)?)?
+        for item in work.assets {bytes+=library_size(item.source)?}
+    }
+    LibraryImage {schema,created:std.sys.Clock.wall().ns,source:root.clone(),works,bytes}
+}
+
+priv fn verify_image_db(root:str,image:LibraryImage,restored:bool=false) needs {std.sys.Fs,std.sys.Clock}
+    fails {Error,sql.Error,std.json.Bad} {
+    let s=ProjectStore {root:root.clone()}
+    provide {sql.sqlite.Open(db_path(s),.{})} {
+        if sql.scalar<i64>("PRAGMA user_version",[])?!=image.schema ||
+            sql.scalar<str>("PRAGMA integrity_check",[])?!="ok" ||
+            !sql.query_as<ForeignKeyRow>("PRAGMA foreign_key_check",[])?.is_empty() {
+            fail Error {message:"本棚の退避データの整合性を確認できません"}
+        }
+        let rows=sql.query_as<ProjectRow>("SELECT id,directory,data FROM projects ORDER BY id",[])?
+        if rows.len()!=image.works.len() {fail Error {message:"退避の作品数が一致しません"}}
+        for row in rows {
+            let .Some(work_index)=image.works.find_index({w=>w.id==row.id}) else {fail Error {message:"退避の作品IDが一致しません"}}
+            let mapped=row.clone()
+            mapped.directory=std.path.join(std.path.join(root,"projects"),row.id)
+            if !restored && row.directory!=image.works[work_index].directory {fail Error {message:"退避の作品位置が一致しません: ${row.id}"}}
+            let _=load_project(mapped,.All)?
+        }
+        for row in sql.query_as<DataRow>("SELECT data FROM generations",[])?
+            {let _=std.json.decode<studio.Generation>(row.data)?}
+        if image.schema>=2 {
+            for row in sql.query_as<DataRow>("SELECT data FROM drafts",[])?
+                {let _=std.json.decode<studio.Project>(row.data)?}
+        }
+        if image.schema>=3 {
+            for row in sql.query_as<DataRow>("SELECT data FROM jobs",[])?
+                {let _=std.json.decode<studio.Job>(row.data)?}
+        }
+        let _=read_settings()?
+    }
+}
+
+priv fn copy_image_db(source:str,target:str) needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+    for file in ["app.db","app.db-wal"] {
+        let src=std.path.join(source,file)
+        if file=="app.db" || std.sys.Fs.exists(src)? {
+            library_copy_file(src,std.path.join(target,file))?
+        }
+    }
+}
+
+priv fn archive_library_locked(root:str,base:str) -> str needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    try {
+        let image=image_manifest(root)?
+        let destination=std.sys.Fs.resolve(base)?
+        expect_kind(destination,.Dir)?
+        for work in image.works {
+            let source=std.sys.Fs.resolve(work.directory)?
+            if destination==source || std.path.is_under_in(std.path.host_flavor(),destination,source) {
+                fail Error {message:"作品の内側へ本棚全体を退避できません: $destination"}
+            }
+        }
+        if destination==std.path.join(root,"batches") || std.path.is_under_in(std.path.host_flavor(),destination,std.path.join(root,"batches")) {
+            fail Error {message:"一括制作の出力先の内側へ退避できません"}
+        }
+        let name="library-${image.created}"
+        let suffix=0u64
+        while std.sys.Fs.exists(std.path.join(destination,name))? || std.sys.Fs.exists(std.path.join(destination,".$name.tmp"))? {
+            suffix+=1
+            name="library-${image.created}-$suffix"
+        }
+        let path=std.path.join(destination,name)
+        let stage=std.path.join(destination,".$name.tmp")
+        std.sys.Fs.create_dir_mode(stage,448)?
+        let staging=std.path.join(stage,"projects")
+        std.sys.Fs.create_dir_mode(staging,448)?
+        copy_image_db(root,stage)?
+        for work in image.works {
+            let source=std.sys.Fs.resolve(work.directory)?
+            let folder=std.path.join(staging,work.id)
+            library_copy_tree(source,folder)?
+            for item in work.assets {library_copy_file(item.source,std.path.join(folder,item.relative))?}
+        }
+        let batches=std.path.join(root,"batches")
+        if std.sys.Fs.exists(batches)? {library_copy_tree(batches,std.path.join(stage,"batches"))?}
+        else {std.sys.Fs.create_dir_mode(std.path.join(stage,"batches"),448)?}
+        inspect_image_files(stage,image)?
+        verify_image_db(stage,image)?
+        image.bytes=library_size(stage)?
+        std.sys.Fs.write_durable(std.path.join(stage,"library.json"),std.bytes.of_str(std.json.encode(image)),.Stable)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(staging))?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(stage))?
+        std.sys.Fs.rename(stage,path)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(destination))?
+        path
+    } catch {
+        Error {message}=>fail Error {message},
+        std.sys.IoError {path,kind}=>fail Error {message:"本棚を退避できませんでした: $path（$kind）"},
+        _=>fail Error {message:"本棚の退避データを検査できませんでした"}
+    }
+}
+
+priv fn backup_db_text(value:bsqlite.OwnedVal) -> str fails {Error,std.Malformed} {
+    if value is .Text(bytes) {return std.text.from_utf8_slice(bytes)?}
+    fail Error {message:"退避したDBの識別情報が不正です"}
+}
+
+// Open the database read-only: preview can report absent manuscript files
+// without creating a destination or checkpointing the backup's WAL.
+priv fn inspect_image_files(path:str,image:LibraryImage) needs {std.sys.Fs}
+    fails {Error,std.sys.IoError,std.Malformed,bsqlite.Error} {
+    let db=bsqlite.Database.open(std.path.join(path,"app.db"))?
+    defer bsqlite.Database.close(move db)
+    let versions=db.query("PRAGMA user_version")?
+    if versions.rows.len()!=1 || versions.rows[0].vals.len()!=1 ||
+        !(versions.rows[0].vals[0] is .Int(v) && v==image.schema) {
+        fail Error {message:"退避データのスキーマが一致しません"}
+    }
+    let rows=db.query("SELECT project_id,file FROM chapters")?
+    for row in rows.rows {
+        if row.vals.len()!=2 {fail Error {message:"退避データの章情報が不正です"}}
+        let id=backup_db_text(row.vals[0])?
+        let file=backup_db_text(row.vals[1])?
+        if !image.works.any({work=>work.id==id}) || file.is_empty() || file.contains("/") || file.contains("\\") || file=="." || file==".." {
+            fail Error {message:"退避データの原稿ファイル名が不正です"}
+        }
+        let directory=std.path.join(std.path.join(path,"projects"),id)
+        expect_kind(chapter_path(directory,file),.File)?
+    }
+}
+
+// Inspection uses a read-only connection and never checkpoints the backup.
+pub fn inspect_library(path:str) -> LibraryImage needs {std.sys.Fs} fails {Error} {
+    try {
+        expect_kind(path,.Dir)?
+        let image=std.json.decode<LibraryImage>(std.sys.Fs.read_text(std.path.join(path,"library.json"))?)?
+        if image.version!=1 || image.schema<1 || image.schema>6 {
+            fail Error {message:"対応していない本棚退避形式です"}
+        }
+        expect_kind(std.path.join(path,"app.db"),.File)?
+        let ids=Set.new<str>()
+        let bytes=library_size(std.path.join(path,"app.db"))?
+        for file in ["app.db-wal","batches"] {
+            let asset=std.path.join(path,file)
+            if std.sys.Fs.exists(asset)? {bytes+=library_size(asset)?}
+        }
+        for work in image.works {
+            let _=std.Uuid.parse(work.id)?
+            if !ids.insert(work.id.clone()) {fail Error {message:"重複した作品IDが退避データにあります"}}
+            let folder=std.path.join(std.path.join(path,"projects"),work.id)
+            expect_kind(folder,.Dir)?
+            bytes+=library_size(folder)?
+            for item in work.assets {
+                if !package_material(item.relative) {fail Error {message:"退避素材の位置が不正です"}}
+                expect_kind(std.path.join(folder,item.relative),.File)?
+            }
+        }
+        inspect_image_files(path,image)?
+        image.bytes=bytes
+        image
+    } catch {
+        Error {message}=>fail Error {message},
+        std.sys.IoError {path:failed,kind}=>fail Error {message:"不足する退避ファイルがあります: $failed（$kind）"},
+        _=>fail Error {message:"退避データの形式が不正です"}
+    }
+}
+
+priv fn require_library_space(path:str,bytes:u64) needs {BackupDisk,std.mem.Arena} fails {Error} {
+    let overhead=1_048_576u64+std.num.min(bytes/10,64*1_048_576u64)
+    let available=library_free_bytes(path)?
+    if available<bytes+overhead {
+        fail Error {message:"空き容量が不足しています。必要な目安 ${bytes+overhead} バイト、空き $available バイト"}
+    }
+}
+
+pub fn backup_library(root:str,base:str) -> str needs {std.sys.Fs,std.sys.Clock,BackupDisk,std.mem.Arena} fails {Error} {
+    try {
+        let source=std.sys.Fs.resolve(root)?
+        let destination=std.sys.Fs.resolve(base)?
+        expect_kind(source,.Dir)?
+        expect_kind(destination,.Dir)?
+        expect_kind(std.path.join(source,"app.db"),.File)?
+        let lock=std.path.join(source,"library.lock")
+        if std.sys.Fs.exists(lock)? {expect_kind(lock,.File)?}
+        std.sys.Fs.with_lock(lock,.ExclusiveNonBlocking) {
+            let image=image_manifest(source)?
+            require_library_space(destination,image.bytes)?
+            archive_library_locked(source,destination)?
+        }?
+    } catch {
+        Error {message}=>fail Error {message},
+        std.sys.IoError {kind,path}=>fail Error {message:"本棚を退避できません。アプリを終了し、保存先を確認してください: $path（$kind）"},
+        _=>fail Error {message:"本棚の状態を確認できません"}
+    }
+}
+
+// Called under the application's library lock before changing the schema.
+priv fn backup_before_migration(s:ProjectStore,version:i64) needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    if version<1 || version>=6 {return}
+    try {
+        let base=std.path.join(s.root,"upgrade-backups")
+        if !std.sys.Fs.exists(base)? {std.sys.Fs.create_dir_mode(base,448)?}
+        expect_kind(base,.Dir)?
+        let _=archive_library_locked(s.root,base)?
+    } catch {
+        Error {message}=>fail Error {message},
+        _=>fail Error {message:"更新前の退避に失敗しました。元の本棚のスキーマを変更していません。"}
+    }
+}
+
+priv fn rebase_material(mut p:studio.Project,work:LibraryWork,folder:str) {
+    for key in ["EPUB 表紙","EPUB 口絵"] {
+        let path=studio.get(p.meta,key)
+        if path.is_empty() {continue}
+        let relative=material_relative(work.directory,path)
+        if !relative.is_empty() {
+            studio.set(mut p.meta,key,std.path.join(folder,relative))
+        } else if work.assets.find_index({item=>item.source==path}) is .Some(i) {
+            studio.set(mut p.meta,key,std.path.join(folder,work.assets[i].relative))
+        }
+    }
+}
+
+priv fn rebase_output(path:str,image:LibraryImage,destination:str) -> str {
+    for work in image.works {
+        let prefix="${work.directory}/"
+        if path.starts_with(prefix) {
+            return std.path.join(std.path.join(std.path.join(destination,"projects"),work.id),path[prefix.len()..].clone())
+        }
+    }
+    let old_batches=std.path.join(image.source,"batches")
+    if path.starts_with("$old_batches/") {
+        return std.path.join(std.path.join(destination,"batches"),path[old_batches.len()+1..].clone())
+    }
+    path.clone()
+}
+
+priv fn rebase_library_db(stage:str,destination:str,image:LibraryImage) needs {std.sys.Fs,std.sys.Clock}
+    fails {sql.Error,std.json.Bad} {
+    provide {sql.sqlite.Open(std.path.join(stage,"app.db"),.{})} {
+        sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+        sql.tx_write(|mut tx:sql.Tx| -> () {
+            for work in image.works {
+                let id=work.id.clone()
+                let folder=std.path.join(std.path.join(destination,"projects"),id)
+                let p=std.json.decode<studio.Project>(tx.scalar<str>(sql"SELECT data FROM projects WHERE id=$id")?)?
+                rebase_material(mut p,work,folder)
+                let data=std.json.encode(p)
+                let _=tx.exec(sql"UPDATE projects SET directory=$folder,data=$data WHERE id=$id")?
+                if image.schema>=2 {
+                    if tx.scalar_opt<str>(sql"SELECT data FROM drafts WHERE project_id=$id")? is .Some(raw) {
+                        let draft=std.json.decode<studio.Project>(raw)?
+                        rebase_material(mut draft,work,folder)
+                        let data=std.json.encode(draft)
+                        let _=tx.exec(sql"UPDATE drafts SET data=$data WHERE project_id=$id")?
+                    }
+                }
+            }
+            if image.schema>=3 {
+                for row in tx.query_as<RescueRow>(sql"SELECT id,project_id,data FROM jobs")? {
+                    let job=std.json.decode<studio.Job>(row.data)?
+                    for item in mut job.options {
+                        if item.key=="出力先" || item.key.starts_with("出力済み ") {item.value=rebase_output(item.value,image,destination)}
+                    }
+                    let data=std.json.encode(job)
+                    let id=row.id.clone()
+                    let _=tx.exec(sql"UPDATE jobs SET data=$data WHERE id=$id")?
+                }
+            }
+            // Preserve model registrations and policy values. All writable
+            // default locations belong to the newly restored library.
+            for id in [1i64,2i64] {
+                if tx.scalar_opt<str>(sql"SELECT data FROM settings WHERE id=$id")? is .Some(raw) {
+                    let prefs=std.json.decode<studio.Settings>(raw)?
+                    prefs.projects=std.path.join(destination,"projects")
+                    prefs.models=std.path.join(destination,"models")
+                    prefs.cache=std.path.join(destination,"cache")
+                    let data=std.json.encode(prefs)
+                    let _=tx.exec(sql"UPDATE settings SET data=$data WHERE id=$id")?
+                }
+            }
+        })?
+    }
+}
+
+pub fn restore_library(archive:str,destination:str) -> LibraryImage needs {std.sys.Fs,std.sys.Clock,BackupDisk,std.mem.Arena} fails {Error} {
+    try {
+        let source=std.sys.Fs.resolve(archive)?
+        let image=inspect_library(source)?
+        if std.sys.Fs.exists(destination)? {fail Error {message:"復元先が使用されています"}}
+        let final=std.sys.Fs.resolve(destination)?
+        let parent=std.path.parent_in(std.path.host_flavor(),final) ??
+            fail Error {message:"復元先の親フォルダーを指定してください"}
+        expect_kind(parent,.Dir)?
+        if std.sys.Fs.exists(final)? || final==source || std.path.is_under_in(std.path.host_flavor(),final,source) {
+            fail Error {message:"復元先は退避物と異なる、まだ存在しない本棚の場所を指定してください"}
+        }
+        require_library_space(parent,image.bytes)?
+        let stage=std.path.join(parent,".library-restore-${std.sys.Clock.wall().ns}")
+        std.sys.Fs.create_dir_mode(stage,448)?
+        std.sys.Fs.create_dir_mode(std.path.join(stage,"projects"),448)?
+        copy_image_db(source,stage)?
+        for work in image.works {
+            let dir=std.path.join("projects",work.id)
+            library_copy_tree(std.path.join(source,dir),std.path.join(stage,dir))?
+        }
+        let batches=std.path.join(source,"batches")
+        if std.sys.Fs.exists(batches)? {library_copy_tree(batches,std.path.join(stage,"batches"))?}
+        else {std.sys.Fs.create_dir_mode(std.path.join(stage,"batches"),448)?}
+        for name in ["models","cache"] {std.sys.Fs.create_dir_mode(std.path.join(stage,name),448)?}
+        verify_image_db(stage,image)?
+        rebase_library_db(stage,final,image)?
+        verify_image_db(stage,image,true)?
+        if std.sys.Fs.exists(final)? {fail Error {message:"復元先が使用されています"}}
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(stage))?
+        let ret=BackupDisk.rename_new(-100,std.ffi.CStr.from_str(stage)?,-100,std.ffi.CStr.from_str(final)?,1)
+        if ret!=0 {fail Error {message:"復元先に確定できません。既存の本棚は上書きしません。"}}
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(parent))?
+        image
+    } catch {
+        Error {message}=>fail Error {message},
+        std.sys.IoError {path,kind}=>fail Error {message:"本棚を復元できませんでした: $path（$kind）"},
+        _=>fail Error {message:"本棚の復元データを検査できませんでした"}
+    }
+}
+
+test "whole library backup restores independent project locations drafts jobs and materials with original identifiers" {
+    provide {std.sys.Host,BackupDisk,std.mem.Arena} {
+        let tmp=std.test.TempDir.with_prefix("spindle-library-backup")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=std.path.join(tmp.path(),"original")
+        let s=open(root)?
+        let p=studio.Project {id:new_id()?,title:"海",chapters:[studio.Chapter {id:"c",title:"朝",body:"海の原稿"}]}
+        let png=std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?
+        let cover=std.path.join(tmp.path(),"external-cover.png")
+        std.sys.Fs.write(cover,png)?
+        studio.set(mut p.meta,"EPUB 表紙",cover)
+        save(s,p)?
+        let first_dir=project_dir(s,p.id)?
+        std.sys.write_text(std.path.join(first_dir,"assets/setting.txt"),"合成の設定")?
+        let prefs=settings(s)?
+        prefs.projects=std.path.join(tmp.path(),"external-projects")
+        prefs.autosave=false
+        prefs.prompts=[studio.Prompt {purpose:"本文",name:"試験指示",text:"短く"}]
+        prefs.registered=[studio.Model {path:"/test/excluded.gguf",name:"外部モデル"}]
+        let _=set_settings(s,prefs)?
+        let q=studio.Project {id:new_id()?,title:"山",chapters:[studio.Chapter {id:"d",title:"夜",body:"山の原稿"}]}
+        save(s,q)?
+        let second_dir=project_dir(s,q.id)?
+        assert !second_dir.starts_with(root)
+        let job=studio.Job {id:"job",project_id:q.id.clone(),operation:"一括制作",kind:"Batch",status:"Paused",
+            batch_id:"batch",ordinal:2,seed:987,cursor:1,total:2,position:17}
+        update_jobs(s,[job],[])?
+        let run=studio.Generation {id:"pending",project_id:p.id.clone(),operation:"本文",status:"生成完了",output:"候補",
+            proposal:.Some(studio.PendingProposal {stage:"本文"}),created:1}
+        record(s,run)?
+        let edited=q.clone()
+        edited.chapters[0].body="山の下書き"
+        draft(s,edited)?
+        let base=std.path.join(tmp.path(),"backup")
+        std.sys.Fs.create_dir(base)?
+        assert library_free_bytes(base)?>0
+        assert (try require_library_space(base,library_free_bytes(base)?+1)).is_err()
+        std.sys.Fs.with_lock(std.path.join(root,"library.lock"),.ExclusiveNonBlocking) {
+            assert (try backup_library(root,base)).is_err()
+        }?
+        let archive=backup_library(root,base)?
+        let image=inspect_library(archive)?
+        assert image.schema==6 && image.works.len()==2 && image.bytes>0
+        let chapter_folder=std.path.join(std.path.join(std.path.join(archive,"projects"),p.id),"manuscript")
+        let chapter_name=std.sys.Fs.list(chapter_folder)?[0].name.clone()
+        let missing=std.path.join(chapter_folder,chapter_name)
+        let temporary=std.path.join(tmp.path(),"missing-revision")
+        std.sys.Fs.rename(missing,temporary)?
+        let rejected=std.path.join(tmp.path(),"rejected")
+        assert (try restore_library(archive,rejected)).is_err() && !std.sys.Fs.exists(rejected)?
+        std.sys.Fs.rename(temporary,missing)?
+        std.sys.Fs.rename(cover,std.path.join(tmp.path(),"cover-moved.png"))?
+        std.sys.Fs.rename(root,std.path.join(tmp.path(),"original-closed"))?
+        std.sys.Fs.rename(prefs.projects,std.path.join(tmp.path(),"external-closed"))?
+        let destination=std.path.join(tmp.path(),"restored")
+        let result=restore_library(archive,destination)?
+        assert result.schema==6
+        let restored=open(destination)?
+        verify(restored)?
+        assert load(restored,p.id)?.chapters[0].body=="海の原稿"
+        assert load(restored,q.id)?.chapters[0].body=="山の原稿"
+        assert rescue_read(destination,q.id,true)?.chapters[0].body=="山の下書き"
+        assert history(restored,p.id)?[0].proposal.is_some()
+        assert jobs(restored)?[0].seed==987 && jobs(restored)?[0].cursor==1 && jobs(restored)?[0].position==17
+        assert recover_jobs(restored)?[0].status=="Paused"
+        let restored_prefs=settings(restored)?
+        assert !restored_prefs.autosave && restored_prefs.prompts[0].text=="短く"
+        assert restored_prefs.registered[0].path=="/test/excluded.gguf"
+        assert restored_prefs.projects==std.path.join(destination,"projects")
+        let first=project_dir(restored,p.id)?
+        assert std.sys.Fs.read_text(std.path.join(first,"assets/setting.txt"))?=="合成の設定"
+        let recovered_cover=studio.get(load(restored,p.id)?.meta,"EPUB 表紙")
+        assert recovered_cover.starts_with(first) && std.bytes.eq(std.sys.Fs.read(recovered_cover)?,png)
+        assert (try restore_library(archive,destination)).is_err()
+        assert inspect_library(archive)?.works.len()==2
+        let next=load(restored,p.id)?
+        next.chapters[0].body="更新後の原稿"
+        save(restored,next)?
+        assert load(restored,p.id)?.chapters[0].body=="更新後の原稿"
+    }
+}
+
+test "schema migration creates a verified version five image which restores without migrating again" {
+    provide {std.sys.Host,BackupDisk,std.mem.Arena} {
+        let tmp=std.test.TempDir.with_prefix("spindle-before-upgrade")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=std.path.join(tmp.path(),"source")
+        let s=open(root)?
+        let p=studio.Project {id:new_id()?,title:"更新前",chapters:[studio.Chapter {id:"a",title:"章",body:"原稿"}]}
+        save(s,p)?
+        record(s,studio.Generation {id:"old",project_id:p.id.clone(),operation:"本文",status:"採用",output:"旧履歴"})?
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            sql.exec_script("DROP TRIGGER generation_headers_insert; DROP TRIGGER generation_headers_update; DROP TABLE generation_headers; PRAGMA user_version=5")?
+        }
+        let updated=open(root)?
+        assert history_catalogue(updated,p.id)?.rows.len()==1
+        let folder=std.path.join(root,"upgrade-backups")
+        let list=std.sys.Fs.list(folder)?
+        assert list.len()==1
+        let archive=std.path.join(folder,list[0].name)
+        assert inspect_library(archive)?.schema==5
+        let target=std.path.join(tmp.path(),"old-version")
+        let _=restore_library(archive,target)?
+        provide {sql.sqlite.Open(std.path.join(target,"app.db"),.{})} {
+            assert sql.scalar<i64>("PRAGMA user_version",[])?==5
+            assert sql.scalar<i64>("SELECT count(*) FROM generations",[])?==1
+            assert sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE name='generation_headers'",[])?==0
+        }
+        let opened=ProjectStore {root:target.clone()}
+        assert load(opened,p.id)?.chapters[0].body=="原稿" && history(opened,p.id)?[0].output=="旧履歴"
+    }
+}

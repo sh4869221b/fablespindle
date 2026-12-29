@@ -1,0 +1,39 @@
+namespace app
+
+priv fn settings_fields(p:studio.Settings) -> Vec<studio.Field> {
+    let fields:Vec<studio.Field> = []
+    for (key,value) in [
+        ("言語",p.language.clone()),("テーマ",p.theme.clone()),("自動保存","${p.autosave}"),
+        ("手動保存時のバックアップ","${p.backup}"),("フォント",p.font.clone()),("文字サイズ","${p.size}"),
+        ("画面倍率","${p.ui_scale}"),("行間","${p.line_height}"),("折り返し","${p.wrap}"),("作品の保存先",p.projects.clone()),
+        ("モデルの保存先",p.models.clone()),("索引の保存先",p.cache.clone()),("既定モデル",p.default_model.clone())] {
+        fields.push(studio.Field {key:key.clone(),value:value.clone()})
+    }
+    for m in p.registered { fields.push(studio.Field {key:"モデル: ${m.path}",value:std.json.encode(m)}) }
+    for prompt in p.prompts {fields.push(studio.Field {key:"指示: ${prompt.purpose} / ${prompt.name}",value:prompt.text.clone()})}
+    for template in p.batch_templates {fields.push(studio.Field {key:"一括制作テンプレート: ${template.name}",value:std.json.encode(template.fields)})}
+    for extension in p.extensions {fields.push(studio.Field {key:"拡張: ${extension.name}",value:std.json.encode(extension)})}
+    for option in p.options {fields.push(studio.Field {key:"環境設定: ${option.key}",value:option.value.clone()})}
+    fields
+}
+
+priv fn settings_diff(mut f:app.ui.Frame,mut y:f64,old:studio.Settings,new:studio.Settings) {
+    let before=settings_fields(old)
+    let after=settings_fields(new)
+    for item in before {
+        let value=after.find_index({x=>x.key==item.key})
+        if value is .Some(i) {
+            if after[i].value==item.value {continue}
+            caption(mut f,.Overlay,mut y,"変更  ${item.key}")
+            paragraph(mut f,.Overlay,mut y,"現在: ${item.value}\n復元後: ${after[i].value}")
+        } else {
+            caption(mut f,.Overlay,mut y,"削除  ${item.key}")
+            paragraph(mut f,.Overlay,mut y,item.value)
+        }
+    }
+    for item in after {
+        if before.any({x=>x.key==item.key}) {continue}
+        caption(mut f,.Overlay,mut y,"追加  ${item.key}")
+        paragraph(mut f,.Overlay,mut y,item.value)
+    }
+}

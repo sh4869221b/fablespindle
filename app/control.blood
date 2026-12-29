@@ -1,6 +1,7 @@
 namespace app
 
 pub struct Controls {
+    pub pointer_scale:f64 = 1.0
     pub keyboard: Option<app.keys.State> = .None
     pub repeat: app.keys.Repeat = app.keys.Repeat {}
     pub focus: bool = false

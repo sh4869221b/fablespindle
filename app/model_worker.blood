@@ -94,7 +94,6 @@ pub struct Manager {
     pub loaded: Option<inference.Capabilities> = .None
     pub embedding_path:str = ""
     pub inspected: Option<Inspection> = .None
-    pub browse_paths: Vec<str> = []
     pub stats: inference.Stats = inference.Stats {}
     pub output: str = ""
     pub failure: Option<inference.Error> = .None

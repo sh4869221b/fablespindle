@@ -97,6 +97,10 @@ pub struct Node {
     pub value: str = ""
     pub caret: i32 = -1
     pub anchor: i32 = -1
+    pub widget:u64 = std.u64.MAX
+    pub identity:str = ""
+    pub actionable:bool = false
+    pub bounds:[i32;4] = [0i32;4]
 }
 
 pub fn selection(node: Node) -> Option<(i32,i32)> {
@@ -108,10 +112,18 @@ pub fn root() -> Node {
     Node {path:ROOT,role:ROLE_APPLICATION,name:"FableSpindle",state:VISIBLE}
 }
 
+@derive(Copy,Eq)
+pub enum Status { Unavailable, Connected, Disconnected }
+
+@derive(Copy)
+pub struct Request { pub widget:u64, pub activate:bool }
+
 pub linear struct Connection {
     priv bus: Option<Bus>,
     priv nodes: Vec<Node> = [],
     priv manuscript: str = "",
+    priv status:Status = .Unavailable,
+    priv next_node:u64 = 0,
 }
 
 // AT-SPI text offsets count Unicode code points, not UTF-8 bytes.
@@ -158,7 +170,7 @@ priv fn embed(bus: Bus) needs { Native } fails { BusError } {
     let _ = Native.msg_unref(Message { raw: reply[0] })
 }
 
-priv fn handle(bus: Bus, msg: Message, nodes: [Node], manuscript: str) needs { Native } fails { BusError, std.Malformed } {
+priv fn handle(bus: Bus, msg: Message, nodes: [Node], manuscript: str) -> Option<Request> needs { Native } fails { BusError, std.Malformed } {
     let p = Native.path(msg)
     let .Some(path) = p else { fail .Invalid }
     let path_text = path.to_str()?
@@ -172,6 +184,9 @@ priv fn handle(bus: Bus, msg: Message, nodes: [Node], manuscript: str) needs { N
     let node = nodes[at]
     let role = node.role
     let has_text = role == ROLE_TEXT || role == ROLE_ENTRY || role == ROLE_PARAGRAPH || !node.value.is_empty()
+    let component = node.widget != std.u64.MAX
+    let enabled = node.state & (ENABLED | SHOWING | SENSITIVE) == (ENABLED | SHOWING | SENSITIVE)
+    let requested:Option<Request> = .None
     let body = if role == ROLE_TEXT { manuscript } else if role == ROLE_PARAGRAPH { node.name } else { node.value }
     let raw = [0u64]
     checked(Native.reply(msg, mut raw))?
@@ -195,6 +210,52 @@ priv fn handle(bus: Bus, msg: Message, nodes: [Node], manuscript: str) needs { N
         checked(Native.append_str(ans, 115u8, c"org.a11y.atspi.Accessible"))?
         if root { checked(Native.append_str(ans, 115u8, c"org.a11y.atspi.Application"))? }
         else if has_text { checked(Native.append_str(ans, 115u8, c"org.a11y.atspi.Text"))? }
+        if component { checked(Native.append_str(ans,115u8,c"org.a11y.atspi.Component"))? }
+        if node.actionable && enabled { checked(Native.append_str(ans,115u8,c"org.a11y.atspi.Action"))? }
+        checked(Native.close_container(ans))?
+    } else if component && Native.method(msg,c"org.a11y.atspi.Component",c"GrabFocus") > 0 {
+        let allowed = enabled && node.state & FOCUSABLE != 0
+        checked(Native.append_i(ans,98u8,[if allowed {1i32} else {0i32}]))?
+        if allowed { requested=.Some(Request {widget:node.widget,activate:false}) }
+    } else if component && Native.method(msg,c"org.a11y.atspi.Component",c"GetSize") > 0 {
+        checked(Native.append_i(ans,105u8,[node.bounds[2]]))?
+        checked(Native.append_i(ans,105u8,[node.bounds[3]]))?
+    } else if component && (Native.method(msg,c"org.a11y.atspi.Component",c"GetExtents") > 0 ||
+        Native.method(msg,c"org.a11y.atspi.Component",c"GetPosition") > 0) {
+        let coord=[0i32]
+        if Native.read_i(msg,117u8,mut coord)!=1 || coord[0]<0 || coord[0]>2 { fail .Invalid }
+        // Wayland surfaces have no global screen origin. Window and parent coordinates
+        // both use the application's surface-local logical pixels.
+        let extents=Native.method(msg,c"org.a11y.atspi.Component",c"GetExtents") > 0
+        if extents { checked(Native.open_container(ans,114u8,c"iiii"))? }
+        checked(Native.append_i(ans,105u8,[if coord[0]==0 {-1i32} else {node.bounds[0]}]))?
+        checked(Native.append_i(ans,105u8,[if coord[0]==0 {-1i32} else {node.bounds[1]}]))?
+        if extents {
+            checked(Native.append_i(ans,105u8,[node.bounds[2]]))?
+            checked(Native.append_i(ans,105u8,[node.bounds[3]]))?
+            checked(Native.close_container(ans))?
+        }
+    } else if Native.method(msg,c"org.a11y.atspi.Action",c"DoAction") > 0 && node.actionable {
+        let index=[0i32]
+        if Native.read_i(msg,105u8,mut index)!=1 { fail .Invalid }
+        let allowed=enabled && index[0]==0
+        checked(Native.append_i(ans,98u8,[if allowed {1i32} else {0i32}]))?
+        if allowed { requested=.Some(Request {widget:node.widget,activate:true}) }
+    } else if node.actionable && enabled && (Native.method(msg,c"org.a11y.atspi.Action",c"GetName") > 0 ||
+        Native.method(msg,c"org.a11y.atspi.Action",c"GetLocalizedName") > 0 ||
+        Native.method(msg,c"org.a11y.atspi.Action",c"GetDescription") > 0 ||
+        Native.method(msg,c"org.a11y.atspi.Action",c"GetKeyBinding") > 0) {
+        let index=[0i32]
+        if Native.read_i(msg,105u8,mut index)!=1 || index[0]!=0 { fail .Invalid }
+        let label=if Native.method(msg,c"org.a11y.atspi.Action",c"GetName")>0 {"activate"} else if Native.method(msg,c"org.a11y.atspi.Action",c"GetKeyBinding")>0 {""} else {node.name}
+        provide {std.mem.Arena} { checked(Native.append_str(ans,115u8,std.ffi.CStr.from_str(label)?))? }
+    } else if node.actionable && enabled && Native.method(msg,c"org.a11y.atspi.Action",c"GetActions") > 0 {
+        checked(Native.open_container(ans,97u8,c"(sss)"))?
+        checked(Native.open_container(ans,114u8,c"sss"))?
+        checked(Native.append_str(ans,115u8,c"activate"))?
+        provide {std.mem.Arena} {checked(Native.append_str(ans,115u8,std.ffi.CStr.from_str(node.name)?))?}
+        checked(Native.append_str(ans,115u8,c""))?
+        checked(Native.close_container(ans))?
         checked(Native.close_container(ans))?
     } else if Native.method(msg, c"org.a11y.atspi.Accessible", c"GetChildren") > 0 {
         checked(Native.open_container(ans, 97u8, c"(so)"))?
@@ -247,6 +308,9 @@ priv fn handle(bus: Bus, msg: Message, nodes: [Node], manuscript: str) needs { N
         } else if Native.strcmp(iface[0], c"org.a11y.atspi.Accessible") == 0 && Native.strcmp(prop[0], c"Parent") == 0 && !root {
             checked(Native.open_container(ans, 118u8, c"(so)"))?
             app_ref(bus, ans, ROOT)?
+        } else if node.actionable && Native.strcmp(iface[0],c"org.a11y.atspi.Action")==0 && Native.strcmp(prop[0],c"NActions")==0 {
+            checked(Native.open_container(ans,118u8,c"i"))?
+            checked(Native.append_i(ans,105u8,[if enabled {1i32} else {0i32}]))?
         } else if has_text && Native.strcmp(iface[0], c"org.a11y.atspi.Text") == 0 && Native.strcmp(prop[0], c"CharacterCount") == 0 {
             checked(Native.open_container(ans, 118u8, c"i"))?
             checked(Native.append_i(ans, 105u8, [character_count(body)]))?
@@ -257,22 +321,24 @@ priv fn handle(bus: Bus, msg: Message, nodes: [Node], manuscript: str) needs { N
         checked(Native.close_container(ans))?
     } else { fail .Invalid }
     checked(Native.send(bus, ans, 0u64))?
+    requested
 }
 
 // Run after the D-Bus fd is ready inside the application's event loop.
-priv fn dispatch(bus: Bus, nodes: [Node], manuscript: str) needs { Native } fails { BusError } {
+priv fn dispatch(bus: Bus, nodes: [Node], manuscript: str) -> Option<Request> needs { Native } fails { BusError } {
     loop {
         let msg_raw = [0u64]
         let n = Native.process(bus, mut msg_raw)
         checked(n)?
-        if n == 0 { return }
+        if n == 0 { return .None }
         if msg_raw[0] != 0 {
             let msg = Message { raw: msg_raw[0] }
             defer { let _ = Native.msg_unref(msg) }
             let kind = [0u8]
             checked(Native.msg_type(msg, mut kind))?
             if kind[0] != 1 { continue } // Only method calls need a reply.
-            let result: Option<()> = try handle(bus, msg, nodes, manuscript)
+            let result: Option<Option<Request>> = try handle(bus, msg, nodes, manuscript)
+            if result is .Some(.Some(request)) { return .Some(request) }
             if result.is_none() {
                 let raw = [0u64]
                 checked(Native.reply_error(msg, mut raw, 22, 0u64))?
@@ -286,7 +352,7 @@ priv fn dispatch(bus: Bus, nodes: [Node], manuscript: str) needs { Native } fail
 
 // Discover the accessibility bus over the session bus, then close it.
 // Only the separate AT-SPI bus receives the editor's data.
-priv fn connect() -> Connection needs { Native } fails { BusError } {
+priv fn connect() -> Bus needs { Native } fails { BusError } {
     let session_raw = [0u64]
     checked(Native.open_user(mut session_raw))?
     let session = Bus { raw: session_raw[0] }
@@ -318,11 +384,11 @@ priv fn connect() -> Connection needs { Native } fails { BusError } {
     if a11y_id.view_of().eq(session_id.view_of()) { fail .Invalid }
     embed(bus)?
     connected = true
-    Connection { bus: .Some(bus) }
+    bus
 }
 
 pub fn init() -> Connection needs { Native, std.sys.Stdio } {
-    try { connect()? } catch {
+    try { Connection {bus:.Some(connect()?),status:.Connected} } catch {
         BusError.Failure(_) | BusError.Invalid => {
             std.sys.Stdio.eprintln("AT-SPI バスに接続できません。読み上げ連携は無効です。")
             Connection { bus: .None }
@@ -331,7 +397,7 @@ pub fn init() -> Connection needs { Native, std.sys.Stdio } {
 }
 
 pub fn close(move connection: Connection) needs { Native } {
-    let Connection { bus, nodes: _, manuscript: _ } = move connection
+    let Connection { bus, nodes: _, manuscript: _, status:_, next_node:_ } = move connection
     if bus is .Some(handle) { let _ = Native.unref(handle) }
 }
 
@@ -425,20 +491,45 @@ priv fn text_events(bus: Bus, previous: Node, node: Node, before: str, after: st
     if selection(previous) != selection(node) { event(bus,node,.Selection,0)? }
 }
 
-pub fn process(mut connection: Connection, move nodes: Vec<Node>, manuscript: str) needs { Native, std.sys.Stdio } {
-    let .Some(bus) = connection.bus else { return }
+pub fn status(connection:Connection) -> Status { connection.status }
+
+pub fn retry(mut connection:Connection) needs {Native} {
+    if connection.bus.is_some() { return }
+    let connected:Option<Bus> = try connect()
+    if connected is .Some(bus) {
+        connection.bus=.Some(bus)
+        connection.status=.Connected
+        connection.nodes.clear()
+        connection.manuscript.clear()
+    }
+}
+
+pub fn process(mut connection: Connection, move nodes: Vec<Node>, manuscript: str, receive:bool) -> Option<Request> needs { Native, std.sys.Stdio } {
+    let .Some(bus) = connection.bus else { return .None }
     try {
+        for i in 1..nodes.len() {
+            if nodes[i].identity.is_empty() { continue }
+            let previous=for old in connection.nodes {
+                if old.identity==nodes[i].identity { break old.path.clone() }
+            } else { "" }
+            if previous.is_empty() {
+                connection.next_node+=1
+                nodes[i].path="/org/a11y/atspi/accessible/control/${connection.next_node}"
+            } else { nodes[i].path=previous }
+        }
         update(bus,connection.nodes,nodes,connection.manuscript,manuscript)?
         let exposed = for node in nodes { if node.role == ROLE_TEXT { break true } } else { false }
         if !exposed { connection.manuscript.clear() }
         else if connection.manuscript != manuscript { connection.manuscript = manuscript.clone() }
         connection.nodes = move nodes
-        dispatch(bus, connection.nodes, manuscript)?
+        if receive { dispatch(bus, connection.nodes, manuscript)? } else { .None }
     } catch {
         BusError.Failure(_) | BusError.Invalid | std.Malformed { .. } => {
             connection.bus = .None
+            connection.status=.Disconnected
             let _ = Native.unref(bus)
             std.sys.Stdio.eprintln("AT-SPI 接続が切れました。読み上げ連携を停止し、編集を続けます。")
+            .None
         },
     }
 }

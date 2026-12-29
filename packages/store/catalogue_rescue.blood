@@ -21,10 +21,8 @@ pub fn rescue_catalogue(root:str) -> RescueCatalogue needs {std.sys.Fs,std.sys.C
     try {
         if !std.sys.Fs.exists(db_path(s))? { return result }
         provide {sql.sqlite.Open(db_path(s),.{})} {
-            if sql.scalar<i64>("PRAGMA user_version",[])? != 5 { return result }
-            if sql.scalar<str>("PRAGMA integrity_check",[])? != "ok" {
-                fail Error {message:"データベースの整合性検証に失敗しました。"}
-            }
+            let version=sql.scalar<i64>("PRAGMA user_version",[])?
+            if version<5 || version>6 {return result}
             if sql.query_as<ForeignKeyRow>("PRAGMA foreign_key_check",[])?.len()!=0 {
                 fail Error {message:"データベースの外部キーの整合性検証に失敗しました。"}
             }
@@ -42,25 +40,48 @@ pub fn rescue_catalogue(root:str) -> RescueCatalogue needs {std.sys.Fs,std.sys.C
                     _=> ?
                 }
             }
+            let needed=Set.new<str>()
+            let variants=Set.new<str>()
+            let legacy_pending=Set.new<str>()
             for row in sql.query_as<RescueRow>("SELECT id,project_id,data FROM jobs ORDER BY position,id",[])? {
                 try {
                     let job=std.json.decode<studio.Job>(row.data)?
                     if job.id!=row.id || job.project_id!=row.project_id {
                         rescue_warning(mut result,"ジョブ ${row.id} の識別情報が一致しません")
+                    } else {
+                        if job.status=="Running" || job.status=="Paused" || job.status=="Pending" || job.status=="Failed" {
+                            let _=needed.insert(job.generation_id.clone())
+                        }
+                        if job.status=="Completed" && (job.kind=="Generate" || job.kind=="Variant" || job.kind=="Rewrite") {let _=legacy_pending.insert(job.generation_id.clone())}
+                        if job.kind=="Variant" && job.status!="Cancelled" {let _=variants.insert(job.id.clone())}
                     }
                 } catch {
                     std.json.Bad {..} => rescue_warning(mut result,"ジョブ ${row.id}（作品 ${row.project_id}）の形式が不正です")
                 }
             }
-            for row in sql.query_as<RescueRow>("SELECT id,project_id,data FROM generations ORDER BY created,id",[])? {
+            if version==6 && sql.scalar<i64>("SELECT count(*) FROM generations",[])?!=sql.scalar<i64>("SELECT count(*) FROM generation_headers",[])? {
+                rescue_warning(mut result,"生成履歴の詳細と一覧の件数が一致しません。元の記録を保持します")
+            }
+            let query=if version==6 {
+                "SELECT id,project_id,data,pending FROM generation_headers ORDER BY created,id"
+            } else { "SELECT id,project_id,data,0 AS pending FROM generations ORDER BY created,id" }
+            for row in sql.query_as<HistoryHeader>(query,[])? {
                 try {
                     let run=std.json.decode<studio.Generation>(row.data)?
                     if run.id!=row.id || run.project_id!=row.project_id {
                         rescue_warning(mut result,"生成履歴 ${row.id} の識別情報が一致しません")
+                    } else if version==6 && (run.in_draft || row.pending!=0 || run.status=="生成中" ||
+                        needed.contains(row.id) || (run.status=="生成完了" && (variants.contains(run.job_id) || legacy_pending.contains(row.id)))) {
+                        let _=history_record(row.id,row.project_id)?
                     }
                 } catch {
-                    std.json.Bad {..} => rescue_warning(mut result,"生成履歴 ${row.id}（作品 ${row.project_id}）の形式が不正です")
+                    std.json.Bad {..} => rescue_warning(mut result,"生成履歴 ${row.id}（作品 ${row.project_id}）の形式が不正です"),
+                    Error {message}=>rescue_warning(mut result,message),
+                    _=> ?
                 }
+            }
+            if !result.warning.is_empty() && sql.scalar<str>("PRAGMA integrity_check",[])? != "ok" {
+                fail Error {message:"データベースの整合性検証に失敗しました。"}
             }
         }
     } catch {

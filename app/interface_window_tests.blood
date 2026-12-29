@@ -1,0 +1,62 @@
+namespace app
+
+test "interface scale preserves manuscript font and line height and keeps narrow controls reachable" {
+    provide {std.sys.Host,std.mem.Arena,std.Unsafe,app.wire.Unix,app.paint.Cairo,app.mapgfx.Cairo,app.mapgfx.Gpu} {
+        let b=Book {doc:app.editor.new("春の海。\n夏の山。"),field:app.editor.new("")}
+        b.work.enabled=true
+        b.work.project=studio.Project {id:"p",title:"旅",chapters:[studio.Chapter {id:"c",title:"春",body:b.doc.body.clone()}]}
+        b.work.settings.size=22
+        b.work.settings.line_height=190
+        go(mut b,.Manuscript)
+        let w=app.wire.Window {base:1,top:5,seat:6,shm:2,surface:3,shell:4,cursor_manager:7,input:8,data:9,manager:10,viewport:11,fractional:12,width:1200,height:800,scale:150}
+        let l=app.layout.Layout {}
+        let pixels=app.wire.buffer(w)?
+        defer app.wire.release(pixels)
+        for scale in [100u32,125u32,150u32] {
+            b.work.settings.ui_scale=scale
+            arrange(mut b,w)
+            let caret=app.paint.workspace(pixels,w,b.work.frame,b,mut l,Controls {})?
+            assert l.font==22 && std.f64.abs(l.step-41.8)<0.0001
+            assert std.f64.abs(caret.x-l.cursor.x)<0.001 && std.f64.abs(caret.y-l.cursor.y)<0.001
+            assert std.f64.abs(b.work.frame.width*interface_scale(b.work.settings)-1200.0)<0.01
+            let node=for n in access_nodes(b,true) {if n.role==app.a11y.ROLE_TEXT {break n.clone()}} else {app.a11y.root()}
+            assert node.role==app.a11y.ROLE_TEXT && node.bounds[2]>0
+            assert node.bounds[0] == l.side.to_i32()
+        }
+        go(mut b,.Library)
+        w.width=420
+        w.height=300
+        arrange(mut b,w)
+        let menu=for i in 0..b.work.frame.items.len() { if b.work.frame.items[i].action=="navigation" {break i}} else {std.u64.MAX}
+        let new=for i in 0..b.work.frame.items.len() {if b.work.frame.items[i].action=="new" {break i}} else {std.u64.MAX}
+        assert menu!=std.u64.MAX && new!=std.u64.MAX
+        let r=app.ui.bounds(b.work.frame,menu)
+        let n=app.ui.bounds(b.work.frame,new)
+        assert r.x+r.w<=n.x && app.ui.visible(b.work.frame,new)
+        assert std.json.decode<studio.Settings>(std.json.encode(b.work.settings))?.ui_scale==150
+    }
+}
+
+test "window state and optional decoration transitions hide and restore client controls" {
+    provide {std.sys.Host,app.wire.Unix,std.Unsafe} {
+        let c=app.wire.open(-1)?
+        defer app.wire.close(move c)
+        let w=app.wire.Window {base:1,top:5,seat:6,shm:2,surface:3,shell:4,cursor_manager:7,input:8,data:9,manager:10,viewport:11,fractional:12,decoration:13}
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled=true
+        assert app.wire.configure(mut c,mut w,app.wire.Event {id:13,opcode:0,data:app.wire.words([2]).into_vec()})?
+        arrange(mut b,w)
+        assert w.server_decorated && !b.work.client_window_controls
+        assert app.wire.configure(mut c,mut w,app.wire.Event {id:13,opcode:0,data:app.wire.words([1]).into_vec()})?
+        assert app.wire.configure(mut c,mut w,app.wire.Event {id:5,opcode:0,data:app.wire.words([800,600,8,1,5]).into_vec()})?
+        arrange(mut b,w)
+        assert b.work.client_window_controls && b.work.fixed_window && b.work.maximized_window
+        assert app.wire.configure(mut c,mut w,app.wire.Event {id:5,opcode:0,data:app.wire.words([800,600,4,2]).into_vec()})?
+        arrange(mut b,w)
+        assert b.work.fullscreen_window && !b.work.maximized_window
+        assert app.wire.configure(mut c,mut w,app.wire.Event {id:5,opcode:0,data:app.wire.words([800,600,0]).into_vec()})?
+        arrange(mut b,w)
+        assert !b.work.fullscreen_window && !b.work.fixed_window
+        assert !app.wire.configure(mut c,mut w,app.wire.Event {id:5,opcode:1,data:[]})?
+    }
+}

@@ -1,0 +1,89 @@
+namespace app
+
+test "a failed save offers separate emergency output without discarding the edited or previously saved manuscript" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp=std.test.TempDir.with_prefix("spindle-save-rescue")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=std.path.join(tmp.path(),"library")
+        let destination=std.path.join(tmp.path(),"rescue")
+        std.sys.Fs.create_dir(destination)?
+        let s=store.open(root)?
+        let p=studio.Project {id:store.new_id()?,title:"海",chapters:[
+            studio.Chapter {id:"a",title:"第一章",body:"保存稿。"},
+            studio.Chapter {id:"b",title:"第二章",body:"未取得の章。"},
+            studio.Chapter {id:"c",title:"第三章",body:"取得できる章。"}]}
+        store.save(s,p)?
+        let directory=store.project_dir(s,p.id)?
+        let old=store.load(s,p.id,true)?
+        let unavailable=std.path.join(std.path.join(directory,"manuscript"),old.chapters[1].deferred_revision)
+        let parked=std.path.join(tmp.path(),"missing.md")
+        let current_path=std.path.join(std.path.join(directory,"manuscript"),store.list(s)?[0].chapters[0].deferred_revision)
+        let current_parked=std.path.join(tmp.path(),"current.md")
+        std.sys.Fs.rename(unavailable,parked)?
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled=true
+        let l=app.layout.Layout {}
+        scope {
+            let files=fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Manuscript)
+            std.sys.Fs.rename(current_path,current_parked)?
+            app.editor.select_all(mut b.doc)
+            app.editor.insert(mut b.doc,"救出したい本文。")
+            edited_chapter(mut b)
+            let run=studio.Generation {id:"draft-run",project_id:p.id.clone(),operation:"執筆",status:"生成候補",output:"救出したい履歴"}
+            b.work.history.push(move run)
+            action(mut b,mut l,models,disk,Action {id:"save"})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.dirty && b.work.nav.dialog=="save-recovery"
+            assert b.work.save_failure.contains("下書きは記録済み")
+            assert std.sys.Fs.read_text(current_parked)?=="保存稿。"
+            let .Some(draft)=store.recovery(s,p.id)? else {assert false;return}
+            assert draft.chapters[0].body=="救出したい本文。"
+            dismiss(mut b)
+            request_quit(mut b)
+            assert !b.work.quitting && tick(mut b,mut l,models,disk)
+            assert b.work.nav.dialog=="save-recovery"
+            action(mut b,mut l,models,disk,Action {id:"save-emergency-path"})?
+            assert b.mode==.Form
+            app.editor.insert(mut b.field,directory)
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.dirty && b.doc.body=="救出したい本文。" && !b.work.quitting
+            assert b.field.body==directory
+            app.editor.select_all(mut b.field)
+            app.editor.insert(mut b.field,destination)
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.dirty && !b.work.quitting && b.work.nav.dialog=="save-recovery"
+            assert b.work.emergency_report.contains("第二章")
+            let entries=std.sys.Fs.list(destination)?
+            assert entries.len()==1
+            let rescued=std.path.join(destination,entries[0].name)
+            let chapters=std.path.join(rescued,"manuscript")
+            assert std.sys.Fs.read_text(std.path.join(chapters,"1.md"))?=="救出したい本文。"
+            assert !std.sys.Fs.exists(std.path.join(chapters,"2.md"))?
+            assert std.sys.Fs.read_text(std.path.join(chapters,"3.md"))?=="取得できる章。"
+            assert std.sys.Fs.read_text(std.path.join(rescued,"history.json"))?.contains("救出したい履歴")
+            assert std.sys.Fs.read_text(parked)?=="未取得の章。"
+            assert std.sys.Fs.read_text(current_parked)?=="保存稿。"
+            std.sys.Fs.rename(parked,unavailable)?
+            std.sys.Fs.rename(current_parked,current_path)?
+            action(mut b,mut l,models,disk,Action {id:"save-retry"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.quitting && !b.work.dirty && b.work.save_failure.is_empty()
+            assert store.load(s,p.id)?.chapters[0].body=="救出したい本文。"
+            assert store.recovery(s,p.id)?.is_none()
+            assert std.sys.Fs.read_text(std.path.join(chapters,"1.md"))?=="救出したい本文。"
+        }
+    }
+}

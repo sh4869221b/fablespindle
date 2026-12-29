@@ -9,6 +9,8 @@ test "file picker navigates folders with keyboard and filters manuscript and ima
         for file in ["本文 A.TXT","本文 B.md","本文 C.markdown","本文 D.epub","作品 E.fspkg","表紙 F.PNG","口絵 G.jpg","人物 H.JPEG","その他.dat"] {
             std.sys.Fs.write(std.path.join(dir,file),[])?
         }
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
         let b = Book {doc:app.editor.new(""),field:app.editor.new("")}
         b.work.enabled = true
         let l = app.layout.Layout {}
@@ -20,9 +22,11 @@ test "file picker navigates folders with keyboard and filters manuscript and ima
         assert desktop_key(mut b,mut l,65293,0,false,false)
         assert b.work.action.id == "file-browse"
         let cmd = b.work.action.clone()
-        assert file_picker_action(mut b,cmd)?
+        assert file_picker_action(mut b,disk,cmd)?
+        listed(mut b,app.disk.test_listing(disk)); b.work.pending-=1
         assert b.browse_dirs.len() == 1 && b.browse_files.is_empty()
-        assert file_picker_action(mut b,Action {id:"file-dir"})?
+        assert file_picker_action(mut b,disk,Action {id:"file-dir"})?
+        listed(mut b,app.disk.test_listing(disk)); b.work.pending-=1
         assert b.browse_dir == dir && b.browse_files.len() == 5
         arrange(mut b,w)
         for _ in 0..5 {
@@ -33,22 +37,72 @@ test "file picker navigates folders with keyboard and filters manuscript and ima
         assert desktop_key(mut b,mut l,65293,0,false,false)
         assert b.work.action.id == "file-pick"
         let pick = b.work.action.clone()
-        assert file_picker_action(mut b,pick)?
+        assert file_picker_action(mut b,disk,pick)?
         assert b.field.body == std.path.join(dir,"本文 A.TXT") && b.mode == .Form
-        assert file_picker_action(mut b,Action {id:"file-browse"})?
-        assert file_picker_action(mut b,Action {id:"file-parent"})?
+        assert file_picker_action(mut b,disk,Action {id:"file-browse"})?
+        listed(mut b,app.disk.test_listing(disk)); b.work.pending-=1
+        assert file_picker_action(mut b,disk,Action {id:"file-parent"})?
+        listed(mut b,app.disk.test_listing(disk)); b.work.pending-=1
         assert b.browse_dir == tmp.path()
         assert desktop_key(mut b,mut l,65307,0,false,false)
-        assert b.work.nav.dialog.is_empty() && !b.work.dirty
+        assert b.work.nav.dialog=="edit" && b.mode==.Form && b.field.body==std.path.join(dir,"本文 A.TXT") && !b.work.dirty
         for index in [6u64,7u64] {
             assert publishing_action(mut b,Action {id:"publish-edit",index})?
             b.field.body = dir.clone()
-            assert file_picker_action(mut b,Action {id:"file-browse"})?
+            assert file_picker_action(mut b,disk,Action {id:"file-browse"})?
+            listed(mut b,app.disk.test_listing(disk)); b.work.pending-=1
             assert b.browse_files.len() == 3
-            assert file_picker_action(mut b,Action {id:"file-pick"})?
+            assert file_picker_action(mut b,disk,Action {id:"file-pick"})?
             assert publishing_action(mut b,Action {id:"apply"})?
             let path = studio.get(b.work.project.meta,"EPUB ${epub_fields()[index]}")
             assert path == std.path.join(dir,"人物 H.JPEG")
         }
+    }
+}
+
+namespace app.disk
+
+pub fn test_listing(b:Bus) -> app.Listing needs {std.sys.Fs} {
+    let .Ok(.Browse(request))=b.commands.try_recv() else {assert false;return app.Listing {serial:0,dir:""}}
+    app.list_files(request)
+}
+
+namespace app
+
+test "a cancelled folder listing never replaces a newer GGUF choice or the original input" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("spindle-browse")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=tmp.path().clone()
+        std.sys.Fs.create_dir(std.path.join(root,".隠し"))?
+        for i in 0..70 {std.sys.Fs.write(std.path.join(root,"モデル $i.gguf"),[])?}
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        input(mut b,"モデル","model-path",0,root)
+        assert file_picker_action(mut b,disk,Action {id:"file-browse"})?
+        assert b.browse_loading
+        let old=app.disk.test_listing(disk)
+        b.work.pending-=1
+        dismiss(mut b)
+        assert b.mode==.Form && b.field.body==root
+        assert file_picker_action(mut b,disk,Action {id:"file-browse"})?
+        listed(mut b,move old)
+        assert b.browse_loading && b.browse_files.is_empty()
+        listed(mut b,app.disk.test_listing(disk))
+        b.work.pending-=1
+        assert b.browse_dirs.is_empty() && b.browse_files.len()==70
+        assert file_picker_action(mut b,disk,Action {id:"file-next"})? && b.browse_offset==64
+        assert file_picker_action(mut b,disk,Action {id:"file-hidden"})?
+        listed(mut b,app.disk.test_listing(disk))
+        b.work.pending-=1
+        assert b.browse_dirs==[".隠し"]
+        dismiss(mut b)
+        input(mut b,"保存先","prefs-cache",0,root)
+        assert file_picker_action(mut b,disk,Action {id:"file-browse"})?
+        listed(mut b,app.disk.test_listing(disk))
+        b.work.pending-=1
+        assert file_picker_action(mut b,disk,Action {id:"file-select-folder"})?
+        assert b.work.settings.cache.is_empty() && b.mode==.Form && b.field.body==root
     }
 }

@@ -306,11 +306,23 @@ priv fn page_scroll(mut f: app.ui.Frame, area: app.ui.Region, up: bool) {
     app.ui.scroll(mut f,area,if up { -distance } else { distance })
 }
 
+priv fn desktop_coords(e:app.wire.Event,offset:u64,zoom:f64) -> app.layout.Point {
+    let raw=coords(e,offset)
+    app.layout.Point {x:raw.x/zoom,y:raw.y/zoom}
+}
+
 priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event)
     -> bool needs { app.wire.IO,app.keys.Xkb } fails { std.os.Errno, app.wire.Protocol } {
     if b.work.quitting || b.work.opening || b.quit_form.is_some() { return false }
+    let zoom=interface_scale(b.work.settings)
+    if ctl.pointer_scale != zoom {
+        ctl.pointer.x *= ctl.pointer_scale/zoom
+        ctl.pointer.y *= ctl.pointer_scale/zoom
+        ctl.pointer_scale = zoom
+        ctl.drag = false
+    }
     if b.work.nav.page == .Map && !b.work.locked.contains(b.work.project.id) && !b.work.frame.resize && e.opcode >= 1 && e.opcode <= 4 {
-        if e.opcode == 2 { ctl.pointer = coords(e,1) }
+        if e.opcode == 2 { ctl.pointer = desktop_coords(e,1,zoom) }
         let button = if e.opcode == 3 { app.wire.arg(e,2) } else { 0u32 }
         let pressed = e.opcode == 3 && app.wire.arg(e,3) != 0
         let delta = if e.opcode == 4 { app.wire.signed(app.wire.arg(e,2)).to_f64() } else { 0.0 }
@@ -324,7 +336,7 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
         if n < b.work.frame.items.len() && b.work.frame.items[n].role == .Paper && selection_menu(mut b) { return true }
     }
     if e.opcode == 0 {
-        ctl.pointer = coords(e,2)
+        ctl.pointer = desktop_coords(e,2,zoom)
         app.wire.request(c,w.cursor,1,[app.wire.arg(e,0),1])?
     } else if e.opcode == 1 {
         ctl.drag = false
@@ -332,7 +344,7 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
         b.work.frame.hover = std.u64.MAX
         return true
     } else if e.opcode == 2 {
-        ctl.pointer = coords(e,1)
+        ctl.pointer = desktop_coords(e,1,zoom)
         if b.work.frame.resize {
             app.ui.split(mut b.work.frame,ctl.pointer.x)
             return true
@@ -344,7 +356,7 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
             return true
         }
         if ctl.drag && manuscript(b) && !l.rows.is_empty() {
-            if pointer_place(mut b.doc,app.layout.hit(l,ctl.pointer.x,ctl.pointer.y),true) { b.focus_changed = true }
+            if pointer_place(mut b.doc,app.layout.hit(l,ctl.pointer.x*zoom,ctl.pointer.y*zoom),true) { b.focus_changed = true }
             return true
         }
         let hover = app.ui.at(b.work.frame,ctl.pointer)
@@ -357,6 +369,15 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
         if app.wire.arg(e,3) == 0 { return false }
         let n = app.ui.at(b.work.frame,ctl.pointer)
         if n == std.u64.MAX { return false }
+        let command=b.work.frame.items[n].action
+        if command is "window-move" | "window-resize" {
+            if !w.server_decorated && !w.fullscreen && !w.fixed_placement {
+                if command=="window-move" { app.wire.request(c,w.top,5,[w.seat,app.wire.arg(e,0)])? }
+                else { app.wire.request(c,w.top,6,[w.seat,app.wire.arg(e,0),10])? }
+                dismiss(mut b)
+            }
+            return true
+        }
         let old = text_target(b)
         b.work.frame.focus = n
         let role = b.work.frame.items[n].role
@@ -373,7 +394,7 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
             }
         } else if role == .Split { b.work.frame.resize = true }
         else if role == .Paper && !l.rows.is_empty() {
-            let pos = app.layout.hit(l,ctl.pointer.x,ctl.pointer.y)
+            let pos = app.layout.hit(l,ctl.pointer.x*zoom,ctl.pointer.y*zoom)
             if pointer_place(mut b.doc,pos,false) { b.focus_changed = true }
             ctl.drag = true
         } else { activate(mut b.work,n) }

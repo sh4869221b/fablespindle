@@ -115,22 +115,23 @@ priv fn semantic_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
         let path=try {std.sys.Fs.resolve(b.field.body.trim())?} catch {
             std.sys.IoError {..}=>fail store.Error {message:"モデルのパスを解決できません"}
         }
-        if !path.ends_with(".gguf") {fail store.Error {message:"埋め込み用GGUFを指定してください"}}
+        if !std.text.lower(path).ends_with(".gguf") {fail store.Error {message:"埋め込み用GGUFを指定してください"}}
         let valid=try {std.sys.Fs.stat(path)?.kind==.File}
             catch {std.sys.IoError {..}=>false}
         if !valid {fail store.Error {message:"埋め込みモデルのファイルが見つかりません"}}
-        studio.set(mut b.work.settings.options,"Semantic Model",path)
-        send_disk(mut b.work,disk,.Settings(b.work.settings.clone()))
+        let p=b.work.settings.clone()
+        studio.set(mut p.options,"Semantic Model",path)
+        send_disk(mut b.work,disk,.Settings(move p))
         dismiss(mut b)
-        notice(mut b.work,"意味検索用モデルを設定しました。検索時に対応情報を確認します。",false)
         return true
     }
     if cmd.id=="semantic-toggle" {
         if !semantic_enabled(b.work) && semantic_model(b.work).is_empty() {
             fail store.Error {message:"意味検索用モデルを指定してください"}
         }
-        studio.set(mut b.work.settings.options,"Semantic Context",if semantic_enabled(b.work) {"Off"} else {"On"})
-        send_disk(mut b.work,disk,.Settings(b.work.settings.clone()))
+        let p=b.work.settings.clone()
+        studio.set(mut p.options,"Semantic Context",if semantic_enabled(b.work) {"Off"} else {"On"})
+        send_disk(mut b.work,disk,.Settings(move p))
         return true
     }
     if cmd.id=="semantic-open" {

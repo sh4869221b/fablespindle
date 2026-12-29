@@ -50,7 +50,7 @@ pub fn recover_jobs(s:ProjectStore) -> Vec<studio.Job> needs { std.sys.Fs,std.sy
         provide { sql.sqlite.Open(db_path(s),.{}) } {
             // No model task is alive yet. A history row left in progress can
             // also belong to a pause/cancel recorded just before the crash.
-            let stale = sql.query_as<DataRow>("SELECT data FROM generations WHERE instr(data,'生成中') > 0",[])?
+            let stale = sql.query_as<DataRow>("SELECT generations.data FROM generation_headers JOIN generations ON generations.id=generation_headers.id WHERE json_extract(generation_headers.data,'$.status')='生成中'",[])?
             if !changed.is_empty() || !stale.is_empty() {
                 sql.tx_write(|mut tx:sql.Tx| -> () {
                     for j in changed { put_job(mut tx,j)? }

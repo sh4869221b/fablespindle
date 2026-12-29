@@ -11,15 +11,38 @@ priv const USAGE:str = """
     引数なしで本棚を開きます。TXT、Markdown、EPUB、.fspkg を1件指定すると
     新規作品への取り込みを確認します。元ファイルは変更しません。
     - で始まるファイル名の前には -- を付けてください。
+    fablespindle --backup-library 元の本棚 退避先の親フォルダー
+    fablespindle --inspect-library 退避した本棚 復元先
+    fablespindle --restore-library 退避した本棚 新しい本棚
+    fablespindle --library 復元した本棚
+    本棚全体の退避・復元は他の起動を終了してから行ってください。
+    詳細は docs/backup.md を参照してください。
     起動には Wayland と日本語フォントが必要です。詳細は README.md を参照してください。
 """
 
-priv enum Launch { Info(str), Library, Import(str) }
+priv enum Launch {
+    Info(str), Library, Import(str), LibraryAt(str),
+    BackupLibrary {source:str,base:str},
+    InspectLibrary {archive:str,destination:str},
+    RestoreLibrary {archive:str,destination:str}
+}
 
 priv fn launch(args:[str]) -> Launch needs { std.sys.Fs } fails {store.Error} {
     if args.is_empty() { return .Library }
     if args.len()==1 && args[0]=="--version" { return .Info(version_text()) }
     if args.len()==1 && args[0]=="--help" { return .Info("$USAGE\n${version_text()}") }
+    if args.len()==2 && args[0]=="--library" {
+        let root=std.sys.Fs.resolve(args[1]) ?? fail store.Error {message:"本棚の場所を確認してください"}
+        let db=std.path.join(root,"app.db")
+        let info=std.sys.Fs.lstat(db) ?? fail store.Error {message:"指定した本棚のデータベースがありません"}
+        if info.kind!=.File {fail store.Error {message:"指定した本棚のデータベースが不正です"}}
+        return .LibraryAt(root)
+    }
+    if args.len()==3 {
+        if args[0]=="--backup-library" {return .BackupLibrary {source:args[1].clone(),base:args[2].clone()}}
+        if args[0]=="--inspect-library" {return .InspectLibrary {archive:args[1].clone(),destination:args[2].clone()}}
+        if args[0]=="--restore-library" {return .RestoreLibrary {archive:args[1].clone(),destination:args[2].clone()}}
+    }
     let first = if args[0]=="--" { 1u64 } else { 0u64 }
     if first==0 && args[0].starts_with("-") {
         fail store.Error {message:"未知のオプションです。\n$USAGE"}
@@ -30,6 +53,15 @@ priv fn launch(args:[str]) -> Launch needs { std.sys.Fs } fails {store.Error} {
     let file=std.sys.Fs.stat(path) ?? fail store.Error {message:"指定した原稿が見つかりません。場所と読み取り権限を確認してください。"}
     if file.kind!=.File { fail store.Error {message:"原稿ファイルを指定してください。"} }
     .Import(std.sys.Fs.resolve(path) ?? fail store.Error {message:"原稿の場所を確認できません。"})
+}
+
+priv fn library_plan(image:store.LibraryImage,target:str) -> str {
+    let result="本棚スキーマ: ${image.schema}\n必要容量の目安: ${image.bytes} バイト + 作業領域\n元の本棚: ${image.source}\n復元先: $target\n"
+    for work in image.works {
+        result.push("${work.title} (${work.id})\n  ${work.directory} → ${std.path.join(std.path.join(target,"projects"),work.id)}\n")
+    }
+    result.push("モデル本体と再作成できる意味検索索引は含みません。モデル登録のパスと設定は保持します。")
+    result
 }
 
 priv fn about_view(mut f:app.ui.Frame,mut y:f64) {

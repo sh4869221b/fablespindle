@@ -2,6 +2,10 @@ namespace app
 
 priv fn english(p: studio.Settings) -> bool { p.language == "English" }
 
+pub fn interface_scale(p:studio.Settings) -> f64 {
+    if p.ui_scale==125 || p.ui_scale==150 { p.ui_scale.to_f64()/100.0 } else { 1.0 }
+}
+
 priv fn pref_text(p: studio.Settings, ja: str, en: str) -> str {
     if english(p) { en.clone() } else { ja.clone() }
 }
@@ -28,6 +32,15 @@ priv fn settings_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f6
     preference_option(mut f,"prefs-language","日本語",!english(p),20.0,y,half,0)
     preference_option(mut f,"prefs-language","English",english(p),28.0+half,y,half,1)
     y += 44.0
+    caption(mut f,.Center,mut y,pref_text(p,"操作部の拡大（本文サイズは維持）","Interface scale (keeps manuscript size)"))
+    for scale in [100u32,125u32,150u32] {
+        let option=card_item(.Button,"$scale%","","prefs-ui-scale",scale.to_u64())
+        option.selected=interface_scale(p)==scale.to_f64()/100.0
+        row(mut f,.Center,mut y,36.0,move option)
+    }
+    caption(mut f,.Center,mut y,pref_text(p,"読み上げ連携 (AT-SPI)","Screen reader integration (AT-SPI)"))
+    paragraph(mut f,.Center,mut y,a11y_status_text(s.a11y_status))
+    if s.a11y_status!=.Connected { button(mut f,.Center,mut y,"AT-SPI に再接続","a11y-retry",false) }
     caption(mut f,.Center,mut y,pref_text(p,"テーマ","Theme"))
     let third = (w-16.0)/3.0
     preference_option(mut f,"prefs-theme","Dark",p.theme=="Dark",20.0,y,third,0)
@@ -36,6 +49,7 @@ priv fn settings_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f6
     y += 44.0
     preference_toggle(mut f,p,mut y,pref_text(p,"自動保存","Auto Save"),"prefs-autosave",p.autosave)
     preference_toggle(mut f,p,mut y,pref_text(p,"手動保存時のバックアップ","Backup on manual save"),"prefs-backup",p.backup)
+    button(mut f,.Center,mut y,"直前の復元設定に戻す…","restore_previous_prefs",false)
     row(mut f,.Center,mut y,8.0,card_item(.Divider,"","","",0))
 
     caption(mut f,.Center,mut y,pref_text(p,"エディター","Editor"))
@@ -126,6 +140,10 @@ priv fn settings_action(mut b: Book, disk: app.disk.Bus, cmd: Action) -> bool fa
             "prefs-theme" => {
                 if cmd.index > 2 { return true }
                 p.theme = ["Dark","Light","System"][cmd.index].clone()
+            },
+            "prefs-ui-scale" => {
+                if !(cmd.index is 100 | 125 | 150) { return true }
+                p.ui_scale = cmd.index.to_u32()
             },
             "prefs-autosave" => { p.autosave = !p.autosave },
             "prefs-backup" => { p.backup = !p.backup },

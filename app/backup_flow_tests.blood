@@ -1,0 +1,81 @@
+namespace app
+
+test "external backup confirmation and restoration show setting differences and allow undo" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp=std.test.TempDir.with_prefix("spindle-backup-flow")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=std.path.join(tmp.path(),"library")
+        let db=store.open(root)?
+        let p=studio.Project {id:store.new_id()?,title:"潮",chapters:[studio.Chapter {id:"c",title:"朝",body:"元の原稿"}]}
+        store.save(db,p)?
+        let base=std.path.join(tmp.path(),"backup")
+        std.sys.Fs.create_dir(base)?
+        let prefs=store.settings(db)?
+        prefs.autosave=false
+        prefs.prompts=[studio.Prompt {purpose:"本文",name:"旧指示",text:"古い文体"}]
+        prefs.registered=[studio.Model {path:"/missing-synthetic-model.gguf",name:"以前のモデル"}]
+        let _=store.set_settings(db,prefs)?
+        let archive=store.external_backup(db,p,store.backup_target(db,p.id,base)?)?
+        prefs.autosave=true
+        prefs.prompts=[studio.Prompt {purpose:"本文",name:"新指示",text:"現在の文体"}]
+        prefs.registered=[]
+        let _=store.set_settings(db,prefs)?
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled=true
+        let l=app.layout.Layout {}
+        scope {
+            let worker=fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move worker)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project",index:0})?
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"backup_external"})?
+            assert b.work.nav.key=="backup_destination" && file_picker_kind(b.work.nav)=="folder"
+            b.field.body=base.clone()
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="backup_confirm"
+            arrange(mut b,map_window(1280))
+            assert b.work.frame.items.any({item=>item.name.contains("同じファイルシステム")})
+            action(mut b,mut l,models,disk,Action {id:"backup_external_confirm"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="archive" && store.inspect_backup(b.work.backup_path)?.title==p.title
+            action(mut b,mut l,models,disk,Action {id:"dismiss"})?
+            action(mut b,mut l,models,disk,Action {id:"restore_folder"})?
+            b.field.body=base.clone()
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="snapshots" && b.work.snapshots.len()==2
+            let index=b.work.snapshots.find_index({path=>path==archive}) ?? 2
+            action(mut b,mut l,models,disk,Action {id:"restore_at",index})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.backup_path==archive && b.work.nav.dialog=="restore"
+            action(mut b,mut l,models,disk,Action {id:"restore_settings"})?
+            arrange(mut b,map_window(1280))
+            assert b.work.frame.items.any({item=>item.name.contains("自動保存")})
+            assert b.work.frame.items.any({item=>item.name.contains("旧指示")})
+            assert b.work.frame.items.any({item=>item.name.contains("以前のモデル")})
+            action(mut b,mut l,models,disk,Action {id:"dismiss"})?
+            assert store.settings(db)?.autosave
+            action(mut b,mut l,models,disk,Action {id:"restore_settings"})?
+            action(mut b,mut l,models,disk,Action {id:"confirm_prefs"})?
+            idle_disk(mut b,mut l,disk)?
+            assert !b.work.settings.autosave && b.work.settings.prompts[0].name=="旧指示"
+            assert !store.settings(db)?.autosave
+            action(mut b,mut l,models,disk,Action {id:"restore_previous_prefs"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="prefs_confirm"
+            action(mut b,mut l,models,disk,Action {id:"confirm_prefs"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.settings.autosave && b.work.settings.prompts[0].name=="新指示"
+        }
+        assert store.settings(db)?.autosave
+        assert store.load(db,p.id)?.chapters[0].body=="元の原稿"
+    }
+}

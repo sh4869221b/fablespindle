@@ -1,0 +1,77 @@
+namespace app
+
+test "publication controls dispatch portable Markdown and reading TXT jobs and keep the illustration description visible" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp=std.test.TempDir.with_prefix("spindle-publication-options")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=tmp.path().clone()
+        let s=store.open(root)?
+        let p=studio.Project {id:store.new_id()?,title:"海",chapters:[studio.Chapter {id:"c",title:"朝",body:"　海![朝](<assets/epub/朝.gif>)。"}]}
+        store.save(s,p)?
+        let directory=store.project_dir(s,p.id)?
+        std.sys.Fs.make_dir_all(std.path.join(directory,"assets/epub"))?
+        let gif=std.text.from_hex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")?
+        std.sys.Fs.write(std.path.join(directory,"assets/epub/朝.gif"),gif)?
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled=true
+        let l=app.layout.Layout {}
+        scope {
+            let files=fork { provide {std.mem.Arena} { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Export)
+            let frame=app.ui.Frame {}
+            app.ui.begin(mut frame,1280.0,850.0,.{light:false,modal:false})
+            let y=20.0
+            let side=20.0
+            publishing_view(mut frame,b.work,mut y,mut side)
+            for format in ["markdown-portable","txt-reading"] {
+                assert (for item in frame.items { if item.action==format { break true } } else { false })
+                action(mut b,mut l,models,disk,Action {id:format.clone()})?
+                idle_disk(mut b,mut l,disk)?
+                assert b.work.jobs[0].status=="Completed"
+                assert b.work.published.ends_with(if format=="markdown-portable" { ".md.zip" } else { "閲覧.txt" })
+                if format=="txt-reading" { assert std.sys.Fs.read_text(b.work.published)?.contains("（挿絵：朝）") }
+            }
+            let source=b.work.published.clone()
+            let original=std.sys.Fs.read(source)?
+            let target=std.path.join(root,"提出 先")
+            std.sys.Fs.create_dir(target)?
+            action(mut b,mut l,models,disk,Action {id:"publication-copy"})?
+            assert b.work.nav.key=="export-folder"
+            b.field=app.editor.new(target)
+            action(mut b,mut l,models,disk,Action {id:"dismiss"})?
+            assert std.sys.Fs.list(target)?.is_empty()
+            action(mut b,mut l,models,disk,Action {id:"publication-copy"})?
+            assert b.work.nav.key=="export-folder" && file_picker_kind(b.work.nav)=="folder"
+            b.field=app.editor.new(target)
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.publication_copy_result.starts_with(target) && b.work.published==source
+            assert std.sys.Fs.read(b.work.publication_copy_result)?==original && std.sys.Fs.read(source)?==original
+            action(mut b,mut l,models,disk,Action {id:"publication-copy-path"})?
+            assert b.work.nav.dialog=="publication-path" && b.work.confirm_text==b.work.publication_copy_result
+            action(mut b,mut l,models,disk,Action {id:"dismiss"})?
+            let description=epub_fields().find_index({ key => key=="表紙代替文" }) ?? fail store.Error {message:"代替文の欄が見つかりません"}
+            assert publishing_action(mut b,Action {id:"publish-edit",index:description})?
+            b.field=app.editor.new("海の青い灯台")
+            assert publishing_action(mut b,Action {id:"apply"})?
+            assert studio.get(b.work.project.meta,"EPUB 表紙代替文")=="海の青い灯台"
+            assert publishing_action(mut b,Action {id:"publish-decoration",index:0})?
+            assert studio.get(b.work.project.meta,"EPUB 表紙装飾")=="On"
+            assert publishing_action(mut b,Action {id:"publish-edit",index:6})?
+            b.field=app.editor.new(std.path.join(directory,"new.png"))
+            assert publishing_action(mut b,Action {id:"apply"})?
+            assert studio.get(b.work.project.meta,"EPUB 表紙代替文")=="海の青い灯台"
+            assert b.work.message.contains("代替文")
+        }
+    }
+}

@@ -67,18 +67,11 @@ priv fn model_status(s:AppState) -> str {
 }
 
 priv fn models_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
+    if s.settings_pending>0 { caption(mut f,.Center,mut y,"設定の変更を保存中…") }
     device_view(mut f,s,mut y)
     caption(mut f,.Center,mut y,"登録済みローカル GGUF")
     button(mut f,.Center,mut y,"GGUF のパスを登録","model-add",true)
     button(mut f,.Center,mut y,"モデルディレクトリから選択","model-browse",false)
-    if !s.model.browse_paths.is_empty() {
-        caption(mut f,.Center,mut y,s.settings.models)
-        for i in 0..s.model.browse_paths.len() {
-            let path = s.model.browse_paths[i]
-            let name = std.path.file_name_in(std.path.host_flavor(),path) ?? path.clone()
-            row(mut f,.Center,mut y,56.0,card_item(.File,name,path,"model-pick",i))
-        }
-    }
     for i in 0..s.settings.registered.len() {
         let model = s.settings.registered[i]
         let selected = card_item(.Menu,model.name,
@@ -138,17 +131,18 @@ priv fn models_update(mut s: AppState,disk: app.disk.Bus,configuring_vision:bool
             quantization: inspected.info.quantization.clone(),
             bytes: inspected.bytes, context: inspected.info.context
         }
-        if index == old { s.settings.registered.push(move model) }
-        else { s.settings.registered[index] = move model }
-        s.nav.model = index
-        send_disk(mut s,disk,.Settings(s.settings.clone()))
-        notice(mut s,"GGUF モデルを登録しました",false)
+        let p=s.settings.clone()
+        if index == old { p.registered.push(move model) }
+        else { p.registered[index] = move model }
+        send_disk(mut s,disk,.Settings(move p))
+        if index<s.settings.registered.len() {s.nav.model=index}
     }
     if s.model.status == .Ready && !s.loading_path.is_empty() {
         s.loaded_path = s.loading_path.clone()
         s.loading_path = ""
         if s.model.loaded is .Some(info) && info.backend != "fake" {
-            for item in mut s.settings.registered {
+            let p=s.settings.clone()
+            for item in mut p.registered {
                 if item.path != s.loaded_path { continue }
                 let name = if info.model_name.is_empty() { std.path.file_name_in(std.path.host_flavor(),item.path) ?? item.path.clone() }
                     else { info.model_name.clone() }
@@ -159,18 +153,19 @@ priv fn models_update(mut s: AppState,disk: app.disk.Bus,configuring_vision:bool
                     item.architecture = info.architecture.clone()
                     item.quantization = info.quantization.clone()
                     item.bytes = info.model_bytes
-                    send_disk(mut s,disk,.Settings(s.settings.clone()))
+                    send_disk(mut s,disk,.Settings(move p))
                 }
                 break
             }
         }
-        notice(mut s,"モデルを読み込みました",false)
+        if !s.error && s.settings_pending==0 {notice(mut s,"モデルを読み込みました",false)}
     }
     if configuring_vision && s.model.status == .Ready && s.model.loaded is .Some(info) && info.vision {
         let key = vision_projector_key(s)
         if studio.get_view(s.settings.options,key) != info.projector_path {
-            studio.set(mut s.settings.options,key,info.projector_path)
-            send_disk(mut s,disk,.Settings(s.settings.clone()))
+            let p=s.settings.clone()
+            studio.set(mut p.options,key,info.projector_path)
+            send_disk(mut s,disk,.Settings(move p))
         }
     }
     if s.model.status == .Empty || (s.model.status == .Failed && s.model.loaded.is_none()) {
@@ -180,7 +175,7 @@ priv fn models_update(mut s: AppState,disk: app.disk.Bus,configuring_vision:bool
 }
 
 priv fn register_model(mut s: AppState,models: app.model.Bus,path: str) needs { std.sys.Fs } fails { store.Error } {
-    if path.is_empty() || !path.ends_with(".gguf") { fail store.Error { message:"GGUF ファイルを指定してください" } }
+    if path.is_empty() || !std.text.lower(path).ends_with(".gguf") { fail store.Error { message:"GGUF ファイルを指定してください" } }
     let full = try { std.sys.Fs.resolve(path)? } catch {
         std.sys.IoError { .. } => fail store.Error { message:"モデルファイルのパスを解決できません" }
     }
@@ -202,7 +197,7 @@ priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: 
         return true
     }
     let recognized = match cmd.id {
-        "model-add" | "model-browse" | "model-pick" | "model-select" | "model-unload" |
+        "model-add" | "model-browse" | "model-select" | "model-unload" |
         "model-load" | "model-remove" | "model-default" | "model-cpu" | "model-vulkan" | "model-hip" => true,
         _ => false
     }
@@ -212,19 +207,8 @@ priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: 
         return true
     }
     if cmd.id == "model-browse" {
-        b.work.model.browse_paths = try { app.ui.files(b.work.settings.models,".gguf")? } catch {
-            std.sys.IoError { .. } => fail store.Error { message:"モデルディレクトリを開けません" }
-        }
-        notice(mut b.work,if b.work.model.browse_paths.is_empty() { "GGUF ファイルがありません" } else { "登録するファイルを選択してください" },false)
-        return true
-    }
-    if cmd.id == "model-pick" {
-        if cmd.index < b.work.model.browse_paths.len() {
-            let path = b.work.model.browse_paths[cmd.index].clone()
-            register_model(mut b.work,models,path)?
-            b.work.model.browse_paths.clear()
-        }
-        return true
+        input(mut b,"GGUF ファイルのパス","model-path",0,"")
+        return file_picker_action(mut b,disk,Action {id:"file-browse"})?
     }
     if cmd.id == "model-select" {
         if cmd.index < b.work.settings.registered.len() { b.work.nav.model = cmd.index }
@@ -251,31 +235,32 @@ priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: 
         notice(mut b.work,"モデル読込中…",false)
         return true
     }
+    let p=b.work.settings.clone()
     if cmd.id == "model-remove" {
         if b.work.loaded_path == model.path || b.work.loading_path == model.path { fail store.Error { message:"先にモデルをアンロードしてください" } }
-        if b.work.settings.default_model == model.path { b.work.settings.default_model = "" }
-        if studio.get_view(b.work.settings.options,"Analysis Model")==model.path {
-            studio.set(mut b.work.settings.options,"Analysis Model","")
+        if p.default_model == model.path { p.default_model = "" }
+        if studio.get_view(p.options,"Analysis Model")==model.path {
+            studio.set(mut p.options,"Analysis Model","")
         }
         for purpose in studio.profiles.uses() {
             let key = studio.profiles.model_key(purpose)
-            if studio.get_view(b.work.settings.options,key) == model.path { studio.set(mut b.work.settings.options,key,"") }
+            if studio.get_view(p.options,key) == model.path { studio.set(mut p.options,key,"") }
         }
-        b.work.settings.options.retain({ x => x.key != "Image Projector: ${model.path}" })
+        p.options.retain({ x => x.key != "Image Projector: ${model.path}" })
         let remaining = Vec.new<studio.Model>()
-        for i in 0..b.work.settings.registered.len() {
-            if i != index { remaining.push(b.work.settings.registered[i].clone()) }
+        for i in 0..p.registered.len() {
+            if i != index { remaining.push(p.registered[i].clone()) }
         }
-        b.work.settings.registered = move remaining
+        p.registered = move remaining
         b.work.nav.model = 0
     } else if cmd.id == "model-default" {
         if !profile_supported(model,"執筆") { fail store.Error {message:"既定モデルには対応する Gemma 4 を選んでください"} }
-        b.work.settings.default_model = model.path.clone()
+        p.default_model = model.path.clone()
     } else if cmd.id == "model-cpu" || cmd.id == "model-vulkan" || cmd.id == "model-hip" {
-        check_device(b.work,cmd.id[6..],device_index(b.work.settings,cmd.id[6..]))?
-        b.work.settings.registered[index].backend = cmd.id[6..].clone()
+        check_device(b.work,cmd.id[6..],device_index(p,cmd.id[6..]))?
+        p.registered[index].backend = cmd.id[6..].clone()
     } else { return false }
-    send_disk(mut b.work,disk,.Settings(b.work.settings.clone()))
+    send_disk(mut b.work,disk,.Settings(move p))
     true
 }
 

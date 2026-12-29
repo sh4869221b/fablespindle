@@ -1,0 +1,84 @@
+namespace store
+
+pub struct EmergencyCopy {
+    pub path: str
+    pub warnings: Vec<str>
+}
+
+pub fn emergency_copy(s:ProjectStore,p:studio.Project,runs:[studio.Generation],destination:str,original:str="") -> EmergencyCopy
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {Error} {
+    if !std.path.is_abs(destination) { fail Error {message:"救出先には既存フォルダーの絶対パスを指定してください"} }
+    let base = try { std.sys.Fs.resolve(destination)? } catch {
+        _ => fail Error {message:"救出先のフォルダーを確認してください: $destination"}
+    }
+    // The catalogue can be inaccessible too. Do not let SQLite's normal
+    // open path create a replacement database if its original is absent.
+    let available = (try std.sys.Fs.lstat(db_path(s))).ok() is .Some(entry) && entry.kind == .File
+    let source = if available { (try project_dir(s,p.id)).ok() ?? original.clone() } else { original.clone() }
+    if !source.is_empty() {
+        let source_path = (try std.sys.Fs.resolve(source)).ok() ?? std.path.normalize(source)
+        if base == source_path || std.path.is_under_in(std.path.host_flavor(),base,source_path) {
+            fail Error {message:"元の作品とは別のフォルダーを指定してください"}
+        }
+    }
+    let warnings = Vec.new<str>()
+    let project = p.clone()
+    for i in 0..project.chapters.len() {
+        let c = project.chapters[i]
+        if c.deferred_revision.is_empty() { continue }
+        let request = ChapterText {id:c.id.clone(),revision:c.deferred_revision.clone()}
+        let title = c.title.clone()
+        try {
+            if !available { fail Error {message:"元の本棚を読み取れません"} }
+            apply_texts(mut project,chapter_texts(s,p.id,[request])?)?
+        } catch {
+            Error {message} => warnings.push("第${i+1}章「$title」の本文を取得できません: $message")
+        }
+    }
+    let history = try {
+        if !available { fail Error {message:"元の本棚を読み取れません"} }
+        history(s,p.id)?
+    } catch {
+        Error {message} => {
+            warnings.push("本棚から生成履歴を取得できません。画面で保持している履歴だけを保存します: $message")
+            Vec.new<studio.Generation>()
+        }
+    }
+    for run in runs {
+        if run.project_id != p.id { continue }
+        if history.find_index({old => old.id==run.id}) is .Some(i) { history[i] = run.clone() }
+        else { history.push(run.clone()) }
+    }
+    let name = "FableSpindle-救出-${new_id()?}"
+    let path = std.path.join(base,name)
+    let partial = std.path.join(base,".$name.tmp")
+    try {
+        // Create private directories, using new names and the normal durable
+        // write primitive. A failure never changes a previous rescue.
+        if std.sys.Fs.lstat(base)?.kind != .Dir || std.sys.Fs.exists(path)? || std.sys.Fs.exists(partial)? {
+            fail Error {message:"救出先がフォルダーではないか、既存の救出結果があります"}
+        }
+        std.sys.Fs.create_dir_mode(partial,448u32)?
+        let chapters = std.path.join(partial,"manuscript")
+        std.sys.Fs.create_dir_mode(chapters,448u32)?
+        for i in 0..project.chapters.len() {
+            let c = project.chapters[i]
+            if !c.deferred_revision.is_empty() { continue }
+            std.sys.write_text(std.path.join(chapters,"${i+1}.md"),c.body)?
+        }
+        std.sys.write_text(std.path.join(partial,"project.json"),std.json.encode(project))?
+        std.sys.write_text(std.path.join(partial,"history.json"),std.json.encode(history))?
+        let info = "FableSpindle 救出資料\n通常のバックアップ形式ではありません。manuscript に読めた章本文、project.json に作品情報、history.json に読めた生成履歴があります。素材ファイルや外部モデル、環境設定は含みません。\n"
+        if warnings.is_empty() { info.push("未取得の章や履歴の読み込み失敗はありません。\n") }
+        else { info.push(std.text.join(warnings,"\n")) }
+        std.sys.write_text(std.path.join(partial,"救出内容.txt"),info)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(chapters))?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(partial))?
+        std.sys.Fs.rename(partial,path)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(base))?
+    } catch {
+        Error {message} => fail Error {message},
+        e => fail Error {message:"救出先への保存に失敗しました。元の編集は保持してください。途中の出力先: $partial ($e)"}
+    }
+    EmergencyCopy {path,warnings}
+}

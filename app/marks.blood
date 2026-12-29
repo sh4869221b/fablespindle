@@ -1,7 +1,7 @@
 namespace app
 
 priv fn mark_name(kind:str) -> str {
-    if kind == "Highlight" { "ハイライト" } else if kind == "Note" { "ノート" } else { "しおり" }
+    if kind == "Highlight" { "ハイライト" } else if kind == "Note" { "ノート" } else if kind=="Ruby" { "ルビ" } else { "しおり" }
 }
 
 priv fn mark_menu(mut f:app.ui.Frame,b:Book,mut y:f64) {
@@ -13,6 +13,10 @@ priv fn mark_menu(mut f:app.ui.Frame,b:Book,mut y:f64) {
         if i >= c.marks.len() { return }
         let m = c.marks[i]
         paragraph(mut f,.Overlay,mut y,m.text)
+        if m.kind=="Ruby" {
+            paragraph(mut f,.Overlay,mut y,"親文字：${m.source}")
+            if !studio.ruby_valid(m,c.body) { paragraph(mut f,.Overlay,mut y,"親文字が変更されています。範囲を選択し直すまでルビは出版されません。") }
+        }
         button(mut f,.Overlay,mut y,"原稿の位置へ移動","mark-jump",true)
         button(mut f,.Overlay,mut y,"内容を編集","mark-edit",false)
         button(mut f,.Overlay,mut y,"今のカーソル・選択範囲に移動","mark-move",false)
@@ -27,8 +31,8 @@ priv fn mark_menu(mut f:app.ui.Frame,b:Book,mut y:f64) {
         button(mut f,.Overlay,mut y,"この目印を削除","mark-remove",false)
         return
     }
-    let options = ["Bookmark","Highlight","Note"]
-    for j in 0u64..3u64 {
+    let options = ["Bookmark","Highlight","Note","Ruby"]
+    for j in 0u64..options.len() {
         let kind = options[j]
         row(mut f,.Overlay,mut y,36.0,card_item(.Button,"${mark_name(kind)}を追加",kind,"mark-add",j))
     }
@@ -48,6 +52,18 @@ priv fn jump_mark(mut b:Book,mut l:app.layout.Layout,m:studio.Mark) {
     notice(mut b.work,"${mark_name(m.kind)}  ·  ${m.text}",false)
 }
 
+priv fn ruby_range(b:Book,n:u64,start:u64,end:u64,excluded:u64) fails {store.Error} {
+    if start>=end || b.doc.body[start..end].contains("\n") || b.doc.body[start..end].contains("\r") {
+        fail store.Error {message:"ルビの親文字を1行内で選択してください"}
+    }
+    for i in 0..b.work.project.chapters[n].marks.len() {
+        let mark=b.work.project.chapters[n].marks[i]
+        if i!=excluded && studio.ruby_valid(mark,b.doc.body) && start<mark.end && mark.start<end {
+            fail store.Error {message:"選択範囲には既にルビがあります"}
+        }
+    }
+}
+
 priv fn mark_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
     needs {std.sys.Clock,std.sys.Random} fails {store.Error} {
     let key = b.work.nav.key
@@ -57,13 +73,15 @@ priv fn mark_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
     if n >= b.work.project.chapters.len() { return true }
     let start = app.editor.start(b.doc)
     let end = app.editor.end(b.doc)
-    if cmd.id == "mark-menu" { dialog(mut b,"marks","しおり・ハイライト・ノート","",0); return true }
+    if cmd.id == "mark-menu" { dialog(mut b,"marks","しおり・ハイライト・ノート・ルビ","",0); return true }
     let i = if cmd.id == "mark-detail" { cmd.index } else { b.work.nav.index }
-    let kinds = ["Bookmark","Highlight","Note"]
+    let kinds = ["Bookmark","Highlight","Note","Ruby"]
     if cmd.id == "mark-add" {
+        if cmd.index>=kinds.len() { fail store.Error {message:"目印の種類を選択してください"} }
         let kind = kinds[cmd.index]
         if kind == "Highlight" && start == end { fail store.Error {message:"ハイライトする範囲を選択してください"} }
-        let initial = if kind == "Note" { "" } else if start == end { "しおり" }
+        if kind=="Ruby" { ruby_range(b,n,start,end,std.u64.MAX)? }
+        let initial = if kind == "Note" || kind=="Ruby" { "" } else if start == end { "しおり" }
             else { b.doc.body[start..b.doc.body.floor_char_boundary(std.num.min(start+96,end))].clone() }
         input(mut b,"${mark_name(kind)}の内容","mark-new",cmd.index,initial)
         return true
@@ -71,7 +89,12 @@ priv fn mark_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
     if applying && key == "mark-new" {
         let text = if kinds[i] == "Note" { b.field.body.clone() } else { b.field.body.trim() }
         if text.trim().is_empty() { fail store.Error {message:"内容を入力してください"} }
-        let m = studio.Mark {id:store.new_id()?,kind:kinds[i].clone(),text,start,end}
+        let source=if kinds[i]=="Ruby" {
+            ruby_range(b,n,start,end,std.u64.MAX)?
+            if text.contains("\n") || text.contains("\r") { fail store.Error {message:"ルビの読みは1行で入力してください"} }
+            b.doc.body[start..end].clone()
+        } else { "" }
+        let m = studio.Mark {id:store.new_id()?,kind:kinds[i].clone(),text,start,end,source}
         b.work.project.chapters[n].marks.push(move m)
         let last = b.work.project.chapters[n].marks.len()-1
         dialog(mut b,"mark-detail","目印の編集","",last)
@@ -84,10 +107,15 @@ priv fn mark_action(mut b:Book,mut l:app.layout.Layout,cmd:Action) -> bool
         if applying {
             let text = if m.kind == "Note" { b.field.body.clone() } else { b.field.body.trim() }
             if text.trim().is_empty() { fail store.Error {message:"内容を入力してください"} }
+            if m.kind=="Ruby" && (text.contains("\n") || text.contains("\r")) { fail store.Error {message:"ルビの読みは1行で入力してください"} }
             b.work.project.chapters[n].marks[i].text = text
             dismiss(mut b)
         } else if cmd.id == "mark-move" {
             if m.kind == "Highlight" && start == end { fail store.Error {message:"新しい範囲を選択してください"} }
+            if m.kind=="Ruby" {
+                ruby_range(b,n,start,end,i)?
+                b.work.project.chapters[n].marks[i].source=b.doc.body[start..end].clone()
+            }
             b.work.project.chapters[n].marks[i].start = start
             b.work.project.chapters[n].marks[i].end = end
             dismiss(mut b)

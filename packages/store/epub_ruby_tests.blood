@@ -1,0 +1,59 @@
+namespace store
+
+test "EPUB preserves sequential ruby and heading parent text and leaves ordinary parentheses unchanged" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp=std.test.TempDir.with_prefix("spindle-ruby")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(tmp.path())?
+        let path=std.path.join(tmp.path(),"ルビ.epub")
+        let zip=EpubZip {}
+        add_epub_text(mut zip,"mimetype","application/epub+zip")?
+        add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
+        add_epub_text(mut zip,"book.opf",r#"<package><metadata><title>旅</title></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>"#)?
+        add_epub_text(mut zip,"one.xhtml","""
+            <html><body><h1><ruby>港<rt>みなと</rt></ruby>の朝</h1>
+            <p>古い<ruby>封筒<rp>（</rp><rt>ふうとう</rt><rp>）</rp></ruby>を持ち、
+            <ruby><rb>船</rb><rt>ふね</rt><rb>旅</rb><rt>たび</rt></ruby>に出る（通常）。</p>
+            <h2>夜の<ruby>星<rt>ほし</rt></ruby></h2>
+            <p><ruby><rb>甲</rb><rb>乙</rb><rt>こう</rt><rt>おつ</rt></ruby>も記した。</p>
+            </body></html>
+            """)?
+        std.sys.Fs.write(path,finish_epub(move zip)?)?
+        let p=import_epub(s,path)?
+        assert p.chapters.len()==1
+        let c=p.chapters[0]
+        assert c.title=="港の朝"
+        assert c.title_ruby.is_some() && c.marks.len()==4
+        assert c.body.contains("封筒を持ち") && c.body.contains("船旅に出る（通常）")
+        assert c.body.contains("## 夜の星") && c.body.contains("甲乙（こう）（おつ）")
+        for m in c.marks { assert studio.ruby_valid(m,c.body) }
+        let reopened=open(tmp.path())?
+        for direction in ["横書き","縦書き"] {
+            let p=load(reopened,p.id)?
+            studio.set(mut p.meta,"EPUB 文字組み",direction)
+            save(reopened,p)?
+            let epub=publish_epub(reopened,p.id)?
+            let entries=read_epub_entries(std.sys.Fs.read(epub)?)?
+            let xhtml=epub_entry_text(entries,"EPUB/chapter1.xhtml")?
+            assert xhtml.contains("<h1><ruby>港<rt>みなと</rt></ruby>の朝</h1>")
+            assert xhtml.contains("<ruby>封筒<rt>ふうとう</rt></ruby>")
+            assert xhtml.contains("<ruby>船<rt>ふね</rt></ruby><ruby>旅<rt>たび</rt></ruby>")
+            assert xhtml.contains("<h3>夜の<ruby>星<rt>ほし</rt></ruby></h3>")
+            assert xhtml.contains("（通常）") && xhtml.contains("甲乙（こう）（おつ）")
+            let again=import_epub(reopened,epub)?
+            assert again.chapters[0].body==p.chapters[0].body
+            assert again.chapters[0].marks.len()==4 && again.chapters[0].title_ruby.is_some()
+        }
+        let packaged=import_package(reopened,export_package(reopened,p.id)?)?
+        assert packaged.chapters[0].marks.len()==4 && packaged.chapters[0].title_ruby.is_some()
+        let edited=load(reopened,p.id)?
+        edited.chapters[0].body=edited.chapters[0].body.replace("封筒","手紙")
+        studio.rename_chapter(mut edited.chapters[0],"駅の朝")
+        save(reopened,edited)?
+        let xhtml=epub_entry_text(read_epub_entries(std.sys.Fs.read(publish_epub(reopened,p.id)?)?)?,"EPUB/chapter1.xhtml")?
+        assert !xhtml.contains("ふうとう") && !xhtml.contains("みなと")
+        assert xhtml.contains("手紙") && xhtml.contains("<ruby>星<rt>ほし</rt></ruby>")
+        let text=std.sys.Fs.read_text(publish_text(reopened,p.id,false)?)?
+        assert text.contains("手紙") && !text.contains("ほし")
+    }
+}

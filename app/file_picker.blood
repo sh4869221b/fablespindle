@@ -1,6 +1,9 @@
 namespace app
 
 priv fn file_picker_kind(nav:NavigationState) -> str {
+    if nav.key is "backup_destination" | "restore_path" | "restore_folder" | "emergency-path" |
+        "prefs-projects" | "prefs-models" | "prefs-cache" | "export-folder" {return "folder"}
+    if nav.key is "model-path" | "vision-projector-path" | "semantic-model-path" | "model-relocate" {return "gguf"}
     if nav.key == "import_text" { return "manuscript" }
     if nav.key == "vision-image-path" || (nav.key == "publish-field" && nav.index < epub_fields().len() &&
         (epub_fields()[nav.index] == "表紙" || epub_fields()[nav.index] == "口絵")) { return "image" }
@@ -8,80 +11,144 @@ priv fn file_picker_kind(nav:NavigationState) -> str {
 }
 
 priv fn file_picker_matches(kind:str,name:str) -> bool {
-    let ext = (try std.path.extension(name)).ok() ?? ""
-    let ext = std.text.lower(ext)
-    if kind == "manuscript" { return (ext == "txt" || ext == "md" || ext == "markdown" || ext == "epub" || ext == "fspkg") }
-    if kind == "image" { return (ext == "png" || ext == "jpg" || ext == "jpeg") }
-    false
+    let ext = std.text.lower((try std.path.extension(name)).ok() ?? "")
+    match kind {
+        "manuscript" => ext is "txt" | "md" | "markdown" | "epub" | "fspkg",
+        "image" => ext is "png" | "jpg" | "jpeg",
+        "gguf" => ext == "gguf",
+        _ => false
+    }
 }
 
-priv fn file_picker_list(mut b:Book,dir:str) needs {std.sys.Fs} fails {store.Error} {
-    let entries = try { std.sys.Fs.list(dir)? } catch {
-        _ => fail store.Error {message:"フォルダーを開けません: $dir"}
+pub struct Browse {
+    pub dir:str
+    pub kind:str
+    pub serial:u64
+    pub initial:bool = false
+    pub hidden:bool = false
+}
+
+pub struct Listing {
+    pub dir:str
+    pub serial:u64
+    pub folders:Vec<str> = []
+    pub files:Vec<str> = []
+    pub error:str = ""
+}
+
+pub fn list_files(request:Browse) -> Listing needs {std.sys.Fs} {
+    let dir=request.dir.clone()
+    if request.initial {
+        if (try std.sys.Fs.stat(dir)).ok() is .Some(info) && info.kind==.File {
+            dir=std.path.parent_in(std.path.host_flavor(),dir) ?? "."
+        }
     }
-    let folders = Vec.new<str>()
-    let files = Vec.new<str>()
-    let kind = file_picker_kind(b.work.nav)
-    for entry in entries {
-        if entry.name.starts_with(".") { continue }
-        if entry.kind == .Dir { folders.push(entry.name.clone()) }
-        else if entry.kind == .File && file_picker_matches(kind,entry.name) { files.push(entry.name.clone()) }
+    let result=Listing {serial:request.serial,dir:(try std.sys.Fs.resolve(dir)).ok() ?? dir.clone()}
+    let entries=try {std.sys.Fs.list(result.dir)?} catch {
+        std.sys.IoError {..} => {
+            result.error="フォルダーを開けません。接続と権限を確認してください: $dir"
+            return move result
+        }
     }
-    folders.sort()
-    files.sort()
-    b.browse_dir = dir.clone()
-    b.browse_dirs = move folders
-    b.browse_files = move files
+    for entry in move entries {
+        if !request.hidden && entry.name.starts_with(".") {continue}
+        if entry.kind==.Dir {result.folders.push(move entry.name)}
+        else if entry.kind==.File && file_picker_matches(request.kind,entry.name) {result.files.push(move entry.name)}
+    }
+    result.folders.sort()
+    result.files.sort()
+    result
+}
+
+priv fn browse(mut b:Book,disk:app.disk.Bus,dir:str,initial:bool=false) fails {store.Error} {
+    let serial=b.browse_serial+1
+    let request=Browse {dir:dir.clone(),kind:file_picker_kind(b.work.nav),serial,initial,hidden:b.browse_hidden}
+    if !app.disk.submit(disk,.Browse(move request)) {fail store.Error {message:"ファイル一覧の読み込みを開始できません"}}
+    b.work.pending+=1
+    b.browse_serial=serial
+    b.browse_loading=true
+    b.browse_offset=0
+    b.browse_error.clear()
+    b.browse_dir=dir.clone()
+    b.browse_dirs.clear()
+    b.browse_files.clear()
     dialog(mut b,"file-picker",b.work.nav.title.clone(),b.work.nav.key.clone(),b.work.nav.index)
 }
 
-priv fn file_picker_start(b:Book) -> str needs {std.sys.Fs} fails {store.Error} {
-    let path = b.field.body.trim()
-    let full = if path.is_empty() { "" } else { (try std.sys.Fs.resolve(path)).ok() ?? "" }
-    if !full.is_empty() {
-        if (try std.sys.Fs.stat(full)).ok() is .Some(info) {
-            if info.kind == .Dir { return full }
-        }
-        let parent = std.path.parent_in(std.path.host_flavor(),full) ?? ""
-        if !parent.is_empty() { return parent }
-    }
-    try { std.sys.Fs.resolve(".")? } catch { _ => fail store.Error {message:"現在のフォルダーを取得できません"} }
+priv fn listed(mut b:Book,move result:Listing) {
+    if b.work.nav.dialog!="file-picker" || b.browse_serial!=result.serial {return}
+    b.browse_loading=false
+    b.browse_dir=move result.dir
+    b.browse_dirs=move result.folders
+    b.browse_files=move result.files
+    b.browse_error=move result.error
 }
+
+priv const BROWSE_PAGE:u64 = 64
 
 priv fn file_picker_view(mut f:app.ui.Frame,b:Book,mut y:f64) {
     paragraph(mut f,.Overlay,mut y,b.browse_dir)
     button(mut f,.Overlay,mut y,"パスを直接入力…","file-path",false)
     let parent = std.path.parent_in(std.path.host_flavor(),b.browse_dir) ?? b.browse_dir.clone()
-    if parent != b.browse_dir && !parent.is_empty() {
-        button(mut f,.Overlay,mut y,"上のフォルダーへ","file-parent",false)
+    if parent != b.browse_dir && !parent.is_empty() { button(mut f,.Overlay,mut y,"上のフォルダーへ","file-parent",false) }
+    button(mut f,.Overlay,mut y,if b.browse_hidden {"隠し項目を隠す"} else {"隠し項目を表示"},"file-hidden",false)
+    if b.browse_loading {caption(mut f,.Overlay,mut y,"読み込み中…　Esc で入力へ戻る");return}
+    if !b.browse_error.is_empty() {
+        paragraph(mut f,.Overlay,mut y,b.browse_error)
+        button(mut f,.Overlay,mut y,"再読み込み","file-retry",false)
+        return
     }
-    for i in 0..b.browse_dirs.len() {
-        row(mut f,.Overlay,mut y,38.0,card_item(.Menu,b.browse_dirs[i],"フォルダー","file-dir",i))
+    if file_picker_kind(b.work.nav)=="folder" {button(mut f,.Overlay,mut y,"このフォルダーを選ぶ","file-select-folder",true)}
+    let total=b.browse_dirs.len()+b.browse_files.len()
+    if total==0 {caption(mut f,.Overlay,mut y,"表示できる項目がありません");return}
+    let end=std.num.min(total,b.browse_offset+BROWSE_PAGE)
+    caption(mut f,.Overlay,mut y,"${b.browse_offset+1}〜$end / $total 件")
+    if b.browse_offset>0 {button(mut f,.Overlay,mut y,"前の64件","file-prev",false)}
+    for n in b.browse_offset..end {
+        if n<b.browse_dirs.len() {
+            row(mut f,.Overlay,mut y,38.0,card_item(.Menu,b.browse_dirs[n],"フォルダー","file-dir",n))
+        } else {
+            let i=n-b.browse_dirs.len()
+            row(mut f,.Overlay,mut y,38.0,card_item(.Menu,b.browse_files[i],"","file-pick",i))
+        }
     }
-    if b.browse_files.is_empty() { caption(mut f,.Overlay,mut y,"対応するファイルがありません") }
-    for i in 0..b.browse_files.len() {
-        row(mut f,.Overlay,mut y,38.0,card_item(.Menu,b.browse_files[i],"","file-pick",i))
-    }
+    if end<total {button(mut f,.Overlay,mut y,"次の64件","file-next",false)}
 }
 
-priv fn file_picker_action(mut b:Book,cmd:Action) -> bool needs {std.sys.Fs} fails {store.Error} {
-    if cmd.id == "file-browse" && b.mode == .Form && !file_picker_kind(b.work.nav).is_empty() {
-        let dir = file_picker_start(b)?
-        file_picker_list(mut b,dir)?
+priv fn file_picker_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool fails {store.Error} {
+    if cmd.id=="file-browse" && b.mode==.Form && !file_picker_kind(b.work.nav).is_empty() {
+        let dir=b.field.body.trim()
+        if dir.is_empty() && file_picker_kind(b.work.nav)=="gguf" {dir=b.work.settings.models.clone()}
+        if dir.is_empty() {dir=if b.work.root.is_empty() {"."} else {b.work.root.clone()}}
+        b.browse_hidden=false
+        browse(mut b,disk,dir,true)?
         return true
     }
-    if b.work.nav.dialog != "file-picker" { return false }
-    if cmd.id == "file-parent" {
-        let parent = std.path.parent_in(std.path.host_flavor(),b.browse_dir) ?? b.browse_dir.clone()
-        file_picker_list(mut b,parent)?
-    } else if cmd.id == "file-dir" && cmd.index < b.browse_dirs.len() {
-        let dir = std.path.join(b.browse_dir,b.browse_dirs[cmd.index])
-        file_picker_list(mut b,dir)?
-    } else if cmd.id == "file-pick" && cmd.index < b.browse_files.len() {
-        let path = std.path.join(b.browse_dir,b.browse_files[cmd.index])
-        input(mut b,b.work.nav.title.clone(),b.work.nav.key.clone(),b.work.nav.index,path)
-    } else if cmd.id == "file-path" {
-        input(mut b,b.work.nav.title.clone(),b.work.nav.key.clone(),b.work.nav.index,b.field.body.clone())
-    } else { return false }
+    if b.work.nav.dialog!="file-picker" {return false}
+    if cmd.id=="file-path" {dismiss(mut b)}
+    else if cmd.id=="file-hidden" || cmd.id=="file-retry" {
+        if cmd.id=="file-hidden" {b.browse_hidden=!b.browse_hidden}
+        let dir=b.browse_dir.clone()
+        browse(mut b,disk,dir)?
+    } else if cmd.id=="file-parent" {
+        let dir=std.path.parent_in(std.path.host_flavor(),b.browse_dir) ?? b.browse_dir.clone()
+        browse(mut b,disk,dir)?
+    } else if cmd.id=="file-dir" && cmd.index<b.browse_dirs.len() {
+        let dir=std.path.join(b.browse_dir,b.browse_dirs[cmd.index])
+        browse(mut b,disk,dir)?
+    } else if cmd.id=="file-next" || cmd.id=="file-prev" {
+        if cmd.id=="file-next" && b.browse_offset+BROWSE_PAGE<b.browse_dirs.len()+b.browse_files.len() {b.browse_offset+=BROWSE_PAGE}
+        if cmd.id=="file-prev" && b.browse_offset>=BROWSE_PAGE {b.browse_offset-=BROWSE_PAGE}
+        app.ui.clear_focus(mut b.work.frame,true)
+        app.ui.scroll(mut b.work.frame,.Overlay,-1.0e9)
+    } else {
+        let path=if cmd.id=="file-select-folder" && !b.browse_loading && b.browse_error.is_empty() && file_picker_kind(b.work.nav)=="folder" {
+            b.browse_dir.clone()
+        } else if cmd.id=="file-pick" && cmd.index<b.browse_files.len() {std.path.join(b.browse_dir,b.browse_files[cmd.index])}
+        else {return false}
+        dismiss(mut b)
+        b.field=app.editor.new(path)
+        app.editor.select_all(mut b.field)
+    }
     true
 }

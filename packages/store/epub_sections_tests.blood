@@ -116,7 +116,10 @@ test "EPUB preserves local images in repeated and ordinary headings and SVG fram
         assert p.chapters.len() == 1 && p.chapters[0].title == "旅"
         let ref = "<assets/epub/OPS/img/map.png>"
         let body = p.chapters[0].body
-        assert body == "![章の挿絵]($ref)\n\n## 出発![見出しの挿絵]($ref)の海（うみ）図\n\n朝の港。![]($ref)船に乗った。\n\n![]($ref)"
+        assert body == "![章の挿絵]($ref)\n\n## 出発![見出しの挿絵]($ref)の海図\n\n朝の港。![]($ref)船に乗った。\n\n![]($ref)"
+        assert p.chapters[0].marks.len()==1
+        let ruby=p.chapters[0].marks[0]
+        assert ruby.source=="海" && ruby.text=="うみ" && studio.ruby_valid(ruby,body)
         let directory = project_dir(s,p.id)?
         assert std.bytes.eq(std.sys.Fs.read(std.path.join(directory,"assets/epub/OPS/img/map.png"))?,image)
         let entries = read_epub_entries(std.sys.Fs.read(publish_epub(s,p.id)?)?)?
@@ -124,7 +127,7 @@ test "EPUB preserves local images in repeated and ordinary headings and SVG fram
         assert std.bytes.eq(copied,image)
         let chapter = epub_entry_text(entries,"EPUB/chapter1.xhtml")?
         assert chapter.contains("<img src=\"material1.png\" alt=\"章の挿絵\"/>")
-        assert chapter.contains("<h3>出発<img src=\"material1.png\" alt=\"見出しの挿絵\"/>の海（うみ）図</h3>")
+        assert chapter.contains("<h3>出発<img src=\"material1.png\" alt=\"見出しの挿絵\"/>の<ruby>海<rt>うみ</rt></ruby>図</h3>")
         assert chapter.contains("朝の港。<img src=\"material1.png\" alt=\"\"/>船に乗った。")
         assert chapter.contains("<p><img src=\"material1.png\" alt=\"\"/></p>")
         assert !chapter.contains("example.invalid") && !chapter.contains("active()") && !chapter.contains("<svg")

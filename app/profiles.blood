@@ -42,6 +42,8 @@ priv fn profiles_overlay(mut f:app.ui.Frame,s:AppState,mut y:f64) {
         row(mut f,.Overlay,mut y,36.0,move item)
         paragraph(mut f,.Overlay,mut y,t.text)
         row(mut f,.Overlay,mut y,34.0,card_item(.Menu,"指示を編集","","profile-edit",i))
+        row(mut f,.Overlay,mut y,34.0,card_item(.Menu,"指示の名前を変更","","rename-prompt",i))
+        row(mut f,.Overlay,mut y,34.0,card_item(.Menu,"指示を削除","","delete-prompt",i))
     }
     button(mut f,.Overlay,mut y,"指示を新規作成…","profile-new",true)
     button(mut f,.Overlay,mut y,"用途の一覧に戻る","profile-menu",false)

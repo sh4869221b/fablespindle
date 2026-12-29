@@ -3,6 +3,7 @@ namespace app.disk
 pub bundle DiskIO = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, std.mem.Arena }
 
 pub enum Request {
+    Browse(app.Browse),
     Start,
     OpenRecovered,
     RescueRead {id:str,draft_version:bool},
@@ -21,6 +22,7 @@ pub enum Request {
     Open(str),
     ReadChapters {project_id:str,requests:Vec<store.ChapterText>,action:app.Action},
     RescueCopy(studio.Project),
+    EmergencyExport { project:studio.Project, history:Vec<studio.Generation>, destination:str, original:str },
     Save { project: studio.Project, existing: bool, backup: bool, archive:bool, decisions:Vec<studio.Generation> },
     Draft {project:studio.Project,decisions:Vec<studio.Generation>},
     Discard(str),
@@ -28,16 +30,24 @@ pub enum Request {
     ListSnapshots(str),
     Restore(str),
     InspectBackup(str),
+    PrepareBackup {id:str,base:str},
+    ExternalBackup {project:studio.Project,target:store.BackupTarget},
+    ListBackups(str),
+    RestorePreferences(studio.Settings),
+    PreviousPreferences,
     Duplicate(str),
     Derive {parent:str,relation:str,plot:Vec<studio.Field>,refs:Vec<studio.PlanReference>,state:Vec<studio.Field>,record:studio.Generation},
     Publish(studio.Job),
+    CopyPublication {project_id:str,source:str,destination:str},
     BatchExport(studio.Job),
     Remove(str),
     Settings(studio.Settings),
+    ReadHistory {project_id:str,id:str},
     History(studio.Generation)
 }
 
 pub enum Reply {
+    Listed(app.Listing),
     StyleAnalyzed {project_id:str,draft:studio.style.Profile},
     Found { query:str,project_id:str,result:store.SearchReport },
     JobReady { project:studio.Project, job:studio.Job },
@@ -47,22 +57,34 @@ pub enum Reply {
     BatchCreated { id:str,jobs:Vec<studio.Job>,works:Vec<studio.Project> },
     JobError { id:str, message:str, runs:Vec<studio.Generation> },
     RecoveryOnly { destination:str, message:str, works:Vec<studio.Project>, settings_damaged:bool },
+    StartFailed {root:str,locked:bool,message:str},
     RescueSaved(str),
     SettingsRepaired,
     Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project>, warning:str, open_id:str },
-    Opened { project: studio.Project, directory: str, history: Vec<studio.Generation>, recovery: Option<studio.Project>, works: Vec<studio.Project> },
+    Opened { project: studio.Project, directory: str, history: store.HistoryCatalogue, recovery: Option<studio.Project>, works: Vec<studio.Project> },
     Rescue { project:studio.Project, message:str },
     ChapterBodies {project_id:str,texts:Vec<store.ChapterText>,action:app.Action},
     Saved { id: str, directory: str, works: Vec<studio.Project>, archive:str, decisions:Vec<str>, warning:str },
+    SaveFailed {message:str,draft_saved:bool=false,manuscript_saved:bool=false},
+    EmergencyExported(store.EmergencyCopy),
     Removed { id:str, works:Vec<studio.Project>, warning:str },
     Preferences {prefs:studio.Settings,warning:str},
+    SettingsFailed(str),
     Recorded,
     Drafted,
-    Discarded(Vec<studio.Generation>),
+    Discarded(store.HistoryCatalogue),
+    HistoryDetail(studio.Generation),
+    HistoryUnavailable {project_id:str,id:str,message:str},
     Protected(app.Action),
     Snapshots(Vec<str>),
-    BackupSettings(studio.Settings),
+    BackupInspected(store.BackupInfo),
+    BackupPrepared(store.BackupTarget),
+    ExternalBackupDone(str),
+    BackupList(Vec<str>),
+    PreviousPreferences {prefs:studio.Settings,warning:str},
+    RestoredPreferences {prefs:studio.Settings,warning:str},
     Published { job:studio.Job,path:str },
+    PublicationCopied {project_id:str,path:str},
     BatchPublished(studio.Job),
     Failed { message: str, saving: bool }
 }
@@ -98,8 +120,9 @@ priv fn open_work(s: store.ProjectStore, move project: studio.Project) -> Reply
     let recovery = try { store.recovery(s,id)? } catch {
         store.Error {message} => return .Rescue {project:move active,message:"下書きを読み込めません。保存稿を復旧できます。\n$message"}
     }
+    let history=store.history_catalogue(s,id)?
     active.opened = store.visit(s,id)?
-    .Opened { project:move active, directory:store.project_dir(s,id)?, history:store.history(s,id)?,
+    .Opened { project:move active, directory:store.project_dir(s,id)?, history:move history,
         recovery:move recovery, works:store.list(s)? }
 }
 
@@ -119,6 +142,7 @@ priv fn start_library(s:store.ProjectStore,root:str,open_id:str) -> Reply
 priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
     needs { DiskIO } fails { store.Error } {
     match cmd {
+        .Browse(request) => .Listed(app.list_files(request)),
         .Compare {project,prefs} => .Compared(app.compare_analysis(project,prefs)),
         .AnalyzeEmpty {project,job,chapter,prefs} => {
             let updated = project.clone()
@@ -210,9 +234,17 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             }
         },
         .RescueCopy(project) => open_work(s,store.rescue_copy(s,project)?)?,
+        .EmergencyExport {project,history,destination,original} =>
+            .EmergencyExported(store.emergency_copy(s,project,history,destination,original)?),
         .Save { project, existing, backup, archive, decisions } => {
-            if existing { store.draft(s,project,decisions)? }
-            store.save(s,project)?
+            if existing {
+                try { store.draft(s,project,decisions)? } catch {
+                    store.Error {message} => return .SaveFailed {message:"下書きを保存できなかったため、保存稿の更新を中止しました。$message"}
+                }
+            }
+            try { store.save(s,project)? } catch {
+                store.Error {message} => return .SaveFailed {message:"保存稿を更新できませんでした。$message",draft_saved:existing}
+            }
             let warning = ""
             let path = try {
                 if backup { store.backup(s,project.id)? }
@@ -225,19 +257,38 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             }
             let ids = Vec.new<str>()
             for g in decisions { ids.push(g.id.clone()) }
-            .Saved { id:project.id.clone(), directory:store.project_dir(s,project.id)?, works:store.list(s)?,
-                archive:if archive { move path } else { "" }, decisions:move ids,warning }
+            try {
+                .Saved { id:project.id.clone(), directory:store.project_dir(s,project.id)?, works:store.list(s)?,
+                    archive:if archive { move path } else { "" }, decisions:move ids,warning }
+            } catch {
+                store.Error {message} => .SaveFailed {message:"原稿は保存済みですが、本棚を再読込できません。$warning\n$message",manuscript_saved:true}
+            }
         },
-        .Draft {project,decisions} => { store.draft(s,project,decisions)?; .Drafted },
-        .Discard(id) => { store.discard_draft(s,id)?; .Discarded(store.history(s,id)?) },
+        .Draft {project,decisions} => try { store.draft(s,project,decisions)?; .Drafted } catch {
+            store.Error {message} => .SaveFailed {message:"下書きを保存できませんでした。$message"}
+        },
+        .Discard(id) => { store.discard_draft(s,id)?; .Discarded(store.history_catalogue(s,id)?) },
         .Protect { project, action } => {
             let _ = store.snapshot_current(s,project)?
             .Protected(action.clone())
         },
         .ListSnapshots(id) => .Snapshots(store.snapshots(s,id)?),
         .Restore(path) => open_work(s,store.restore(s,path)?)?,
-        .InspectBackup(path) => .BackupSettings(store.backup_settings(path)?),
+        .InspectBackup(path) => .BackupInspected(store.inspect_backup(path)?),
+        .PrepareBackup {id,base} => .BackupPrepared(store.backup_target(s,id,base)?),
+        .ExternalBackup {project,target} => .ExternalBackupDone(store.external_backup(s,project,target)?),
+        .ListBackups(base) => .BackupList(store.backup_entries(base)?),
+        .RestorePreferences(prefs) => {
+            let warning=store.restore_settings(s,prefs)?
+            .RestoredPreferences {prefs:store.settings(s)?,warning}
+        },
+        .PreviousPreferences => {
+            let .Some(prefs)=store.previous_settings(s)? else {fail store.Error {message:"直前の復元設定がありません"}}
+            .PreviousPreferences {prefs:prefs.clone(),warning:store.settings_restore_warning(prefs)}
+        },
         .BatchExport(job) => .BatchPublished(store.publish_batch(s,job,true)?),
+        .CopyPublication {project_id,source,destination} => .PublicationCopied {
+            project_id:project_id.clone(),path:store.copy_publication(s,project_id,source,destination)?},
         .Publish(job) => {
             store.update_jobs(s,[job.clone()],[])?
             let path = if job.kind == "MapExport" {
@@ -268,6 +319,9 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         .Settings(prefs) => {
             let warning = store.set_settings(s,prefs)?
             .Preferences {prefs:store.settings(s)?,warning}
+        },
+        .ReadHistory {project_id,id} => try { .HistoryDetail(store.history_detail(s,id,project_id)?) } catch {
+            store.Error {message}=> .HistoryUnavailable {project_id:project_id.clone(),id:id.clone(),message}
         },
         .History(g) => { store.record(s,g)?; .Recorded }
     }
@@ -301,6 +355,7 @@ priv fn serve(b:Bus,s:store.ProjectStore,root:str,move first:Reply)
                 .BeginJob(j) | .Publish(j) | .BatchExport(j) | .AnalyzeEmpty {job:j,..} => Reply.JobError { id:j.id.clone(),message,runs:[] },
                 .Checkpoint { job,runs,.. } => checkpoint_failed(s,job,runs,message),
                 .AnalyzeResult {job,run,..} => checkpoint_failed(s,job,[run.record.clone()],message),
+                .Settings(_) => Reply.SettingsFailed(message),
                 _ => Reply.Failed { message, saving:command is .Save { .. } | .Draft { .. } }
             }
         }
@@ -369,6 +424,7 @@ priv fn recovery_only(b:Bus,root:str,message:str,report:store.RescueCatalogue = 
         let .Ok(command) = try b.commands.recv() else { break }
         try {
             match command {
+                .Browse(request) => { let _=b.replies.send(.Listed(app.list_files(request))) },
                 .RescueRead {id,draft_version} => {
                     let p=store.rescue_read(root,id,draft_version)?
                     let _=b.replies.send(.Rescue {project:move p,message:if draft_version {"保存されていた下書き（閲覧専用）"} else {"保存稿（閲覧専用）"}})
@@ -381,9 +437,10 @@ priv fn recovery_only(b:Bus,root:str,message:str,report:store.RescueCatalogue = 
                     store.repair_settings(root,prefs)?
                     let _=b.replies.send(.SettingsRepaired)
                 },
+                .ListBackups(base) => {let _=b.replies.send(.BackupList(store.backup_entries(base)?))},
                 .InspectBackup(path) => {
-                    let prefs = store.backup_settings(path)?
-                    let _ = b.replies.send(.BackupSettings(move prefs))
+                    let info=store.inspect_backup(path)?
+                    let _=b.replies.send(.BackupInspected(move info))
                 },
                 .Restore(path) => { open_recovered(b,root,destination,.Some(path.clone()))?; break },
                 .OpenRecovered => { open_recovered(b,root,destination,.None)?; break },
@@ -400,41 +457,61 @@ priv fn recovery_only(b:Bus,root:str,message:str,report:store.RescueCatalogue = 
 
 // All SQLite and manuscript I/O runs serially here, including the final flush.
 pub fn run(b: Bus, root: str) needs { DiskIO } {
-    let .Ok(first) = try b.commands.recv() else { return }
-    try {
-        std.sys.Fs.make_dir_all(root)?
-        // A second process must not publish a stale in-memory copy of the library.
-        std.sys.Fs.with_lock(std.path.join(root,"library.lock"),.ExclusiveNonBlocking) {
-            try {
-                if first is .Start {
-                    let report=store.rescue_catalogue(root)?
-                    if !report.warning.is_empty() {
-                        recovery_only(b,root,report.warning,report)
-                        return
+    loop {
+        let .Ok(first) = try b.commands.recv() else { return }
+        let startup = first is .Start
+        let done = try {
+            std.sys.Fs.make_dir_all(root)?
+            // A second process must not publish a stale in-memory copy of the library.
+            std.sys.Fs.with_lock(std.path.join(root,"library.lock"),.ExclusiveNonBlocking) {
+                try {
+                    if first is .Start {
+                        let report=store.rescue_catalogue(root)?
+                        if !report.warning.is_empty() {
+                            recovery_only(b,root,report.warning,report)
+                            return
+                        }
+                    }
+                    let s = store.open(root)?
+                    serve(b,s,root,execute(s,root,first)?)
+                } catch {
+                    store.Error {message} => {
+                        if first is .Start {
+                            let report = try { store.rescue_catalogue(root)? } catch {
+                                store.Error {..} => store.RescueCatalogue {}
+                            }
+                            let detail = if report.warning.is_empty() { message.clone() } else { "$message\n${report.warning}" }
+                            recovery_only(b,root,detail,report)
+                        } else { fail store.Error {message} }
                     }
                 }
-                let s = store.open(root)?
-                serve(b,s,root,execute(s,root,first)?)
-            } catch {
-                store.Error {message} => {
-                    if first is .Start {
-                        let report = try { store.rescue_catalogue(root)? } catch {
-                            store.Error {..} => store.RescueCatalogue {}
-                        }
-                        let detail = if report.warning.is_empty() { message.clone() } else { "$message\n${report.warning}" }
-                        recovery_only(b,root,detail,report)
-                    } else { fail store.Error {message} }
+            }?
+            true
+        } catch {
+            store.Error { message } => {
+                if startup {
+                    let _ = b.replies.send(.StartFailed {root:root.clone(),locked:false,message})
+                    false
+                } else {
+                    b.commands.close()
+                    let _ = b.replies.send(.Failed { message,saving:false })
+                    true
+                }
+            },
+            std.sys.IoError { kind,path } => {
+                let locked = kind == .WouldBlock
+                let message = if locked { "別の FableSpindle がこの本棚を使用中です。先に起動したウィンドウへ戻り、編集を保存して終了してから再試行してください。ロックは解除しません。" }
+                    else { "本棚の保存先を使用できません。フォルダー、読み書き権限、接続中のドライブを確認してください。$path ($kind)" }
+                if startup {
+                    let _ = b.replies.send(.StartFailed {root:root.clone(),locked,message})
+                    false
+                } else {
+                    b.commands.close()
+                    let _ = b.replies.send(.Failed {message,saving:false})
+                    true
                 }
             }
-        }?
-    } catch {
-        store.Error { message } => {
-            b.commands.close()
-            let _ = b.replies.send(.Failed { message,saving:false })
-        },
-        std.sys.IoError { kind,.. } => {
-            b.commands.close()
-            let _ = b.replies.send(.Failed { message:"本棚を開けません。別の起動中のアプリと保存先の権限を確認してください（$kind）",saving:false })
         }
+        if done { return }
     }
 }

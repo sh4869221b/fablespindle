@@ -31,8 +31,7 @@ pub fn draft(s: ProjectStore, p: studio.Project, decisions:[studio.Generation] =
 // generation history for routine batch checkpoints which have no draft.
 priv fn finish_draft(mut tx:sql.Tx,id:str,discard:bool) needs {sql.Db} fails {sql.Error,std.json.Bad} {
     if tx.scalar<i64>(sql"SELECT count(*) FROM drafts WHERE project_id=$id")? == 0 { return }
-    let marker = r#""in_draft":true"#
-    for row in tx.query_as<DataRow>(sql"SELECT data FROM generations WHERE project_id=$id AND instr(data,$marker)>0")? {
+    for row in tx.query_as<DataRow>(sql"SELECT generations.data FROM generation_headers JOIN generations ON generations.id=generation_headers.id WHERE generation_headers.project_id=$id AND json_extract(generation_headers.data,'$.in_draft')=1")? {
         let g = std.json.decode<studio.Generation>(row.data)?
         if !g.in_draft { continue }
         g.in_draft = false

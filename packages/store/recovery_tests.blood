@@ -164,7 +164,7 @@ test "migration from the first storage schema preserves saved works" {
         draft(migrated, p)?
         assert recovery(migrated, p.id)? is .Some(_)
         provide { sql.sqlite.Open(db_path(s), .{}) } {
-            assert sql.sqlite.Sqlite.pragma_i64("user_version")? == 5i64
+            assert sql.sqlite.Sqlite.pragma_i64("user_version")? == 6i64
         }
     } } catch { Error { message } => std.test.fail_msg(message), _ => ? }
 }

@@ -22,9 +22,9 @@ priv struct EpubMaterials {
     manifest:str = ""
 }
 
-priv fn publication_material_path(directory:str,relative:str) -> str
+priv fn publication_material_path(directory:str,relative:str,any_asset:bool=false) -> str
     needs {std.sys.Fs} fails {Error} {
-    if !relative.starts_with("assets/epub/") || !import_archive_path(relative) {
+    if !import_archive_path(relative) || !(relative.starts_with("assets/epub/") || (any_asset && package_material(relative))) {
         fail Error {message:"EPUB本文の素材パスが不正です: $relative"}
     }
     try {
@@ -70,13 +70,13 @@ priv fn epub_material(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,
 }
 
 priv struct InlineImage {
-    start:u64, end:u64, path:str, alt:str
+    start:u64, end:u64, path_start:u64, path_end:u64, path:str, alt:str
 }
 
 // Publication and archive checks must interpret the same local Markdown references.
-priv fn inline_images(line:str,skip_comments:bool=false) -> Vec<InlineImage> {
+priv fn inline_images(line:str,skip_comments:bool=false,extended:bool=false) -> Vec<InlineImage> {
     let images = Vec.new<InlineImage>()
-    if !line.contains("](<assets/epub/") { return images }
+    if !line.contains(if extended { "![" } else { "](<assets/epub/" }) { return images }
     let i = 0u64
     while i < line.len() {
         if line.byte(i) == 92 { i += 2; continue }
@@ -101,15 +101,79 @@ priv fn inline_images(line:str,skip_comments:bool=false) -> Vec<InlineImage> {
         }
         if line.byte(i) != 33 || !line[i..].starts_with("![") { i += 1; continue }
         let label = i+2
-        let close = label+(line[label..].find("]") ?? line.len()-label)
-        if !line[close..].starts_with("](<assets/epub/") { i = label; continue }
-        let path = close+3
-        let end = path+(line[path..].find(">)") ?? line.len()-path)
-        if end >= line.len() { break }
-        // A destination in angle brackets cannot continue on another line.
-        if line[path..end].contains("\n") || line[path..end].contains("\r") { i = path; continue }
-        images.push(InlineImage {start:i,end:end+2,path:line[path..end].clone(),alt:line[label..close].clone()})
-        i = end+2
+        let close=label
+        let depth=0u64
+        while close<line.len() {
+            let ch=line.byte(close)
+            if ch==92 { close=std.num.min(line.len(),close+2); continue }
+            if ch==91 { depth+=1 }
+            if ch==93 {
+                if depth==0 { break }
+                depth-=1
+            }
+            close+=1
+        }
+        if !line[close..].starts_with("](") { i=label; continue }
+        // Imported EPUB paths are unescaped angle-bracket destinations.
+        if line[close..].starts_with("](<assets/epub/") {
+            let path=close+3
+            let end=path+(line[path..].find(">)") ?? line.len()-path)
+            let first_close=path+(line[path..].find(">") ?? line.len()-path)
+            let titled=extended && first_close+1<line.len() &&
+                (line.byte(first_close+1)==32 || line.byte(first_close+1)==9) &&
+                (line[first_close+1..].trim().starts_with("\"") || line[first_close+1..].trim().starts_with("'") ||
+                    line[first_close+1..].trim().starts_with("("))
+            if !titled && end<line.len() && !line[path..end].contains("\n") && !line[path..end].contains("\r") {
+                images.push(InlineImage {start:i,end:end+2,path_start:path,path_end:end,
+                    path:line[path..end].clone(),alt:line[label..close].clone()})
+                i=end+2
+                continue
+            }
+            if !extended { i=path; continue }
+        }
+        if !extended { i=label; continue }
+        let at=close+2
+        while at<line.len() && (line.byte(at)==32 || line.byte(at)==9) { at+=1 }
+        let angle=at<line.len() && line.byte(at)==60
+        if angle { at+=1 }
+        let path=at
+        depth=0
+        while at<line.len() {
+            let ch=line.byte(at)
+            if ch==10 || ch==13 { break }
+            if angle {
+                if ch==62 { break }
+            } else {
+                if ch==40 { depth+=1 }
+                if ch==41 {
+                    if depth==0 { break }
+                    depth-=1
+                }
+                if depth==0 && (ch==32 || ch==9) { break }
+            }
+            if ch==92 { at=std.num.min(line.len(),at+2); continue }
+            at+=1
+        }
+        let end=at
+        if at==line.len() || (angle && line.byte(at)!=62) { i=label; continue }
+        if angle { at+=1 }
+        while at<line.len() && (line.byte(at)==32 || line.byte(at)==9) { at+=1 }
+        // A complete optional title is part of the syntax but is not
+        // part of the file path, and is kept in the portable Markdown.
+        if at<line.len() && (line.byte(at) is 34 | 39 | 40) {
+            let quote=if line.byte(at)==40 { 41u8 } else { line.byte(at) }
+            at+=1
+            while at<line.len() && line.byte(at)!=quote && line.byte(at)!=10 && line.byte(at)!=13 {
+                if line.byte(at)==92 { at=std.num.min(line.len(),at+2) } else { at+=1 }
+            }
+            if at==line.len() || line.byte(at)!=quote { i=label; continue }
+            at+=1
+            while at<line.len() && (line.byte(at)==32 || line.byte(at)==9) { at+=1 }
+        }
+        if at==line.len() || line.byte(at)!=41 { i=label; continue }
+        images.push(InlineImage {start:i,end:at+1,path_start:path,path_end:end,
+            path:line[path..end].clone(),alt:line[label..close].clone()})
+        i=at+1
     }
     images
 }
@@ -133,30 +197,58 @@ priv fn manuscript_images(p:studio.Project) -> Set<str> {
     paths
 }
 
-priv fn epub_inline(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,line:str) -> str
-    needs {std.sys.Fs} fails {Error} {
+priv fn epub_valid_rubies(body:str,marks:[studio.Mark]) -> Vec<studio.Mark> {
+    let valid=[m.clone() for m in marks if studio.ruby_valid(m,body)]
+    valid.sort_by(|a:studio.Mark,b:studio.Mark| -> std.Ordering { a.start.cmp(b.start) })
+    valid
+}
+
+priv fn epub_ruby_xml(text:str,offset:u64,rubies:[studio.Mark],mut next:u64) -> str fails {Error} {
+    let result=""
+    let cursor=0u64
+    let limit=offset+text.len()
+    while next<rubies.len() && rubies[next].start<limit {
+        let mark=rubies[next]
+        next+=1
+        if mark.start<offset+cursor || mark.end>limit { continue }
+        let start=mark.start-offset
+        let end=mark.end-offset
+        result.push(epub_xml(text[cursor..start].clone())?)
+        result.push("<ruby>${epub_xml(text[start..end].clone())?}<rt>${epub_xml(mark.text)?}</rt></ruby>")
+        cursor=end
+    }
+    result.push(epub_xml(text[cursor..].clone())?)
+    result
+}
+
+priv fn epub_inline(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,line:str,offset:u64,
+    rubies:[studio.Mark],mut next:u64) -> str needs {std.sys.Fs} fails {Error} {
     let result = ""
     let cursor = 0u64
     for ref in inline_images(line) {
-        result.push(epub_xml(line[cursor..ref.start].clone())?)
+        result.push(epub_ruby_xml(line[cursor..ref.start],offset+cursor,rubies,mut next)?)
         let image = epub_material(mut zip,mut materials,directory,ref.path)?
         result.push("<img src=\"$image\" alt=\"${epub_xml(ref.alt)?}\"/>")
         cursor = ref.end
     }
-    result.push(epub_xml(line[cursor..].clone())?)
+    result.push(epub_ruby_xml(line[cursor..],offset+cursor,rubies,mut next)?)
     result
 }
 
-priv fn epub_text_body(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,body:str) -> str
+priv fn epub_text_body(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,body:str,marks:[studio.Mark]=[]) -> str
     needs {std.sys.Fs} fails {Error} {
     let result = ""
-    // ATX headings are commonly used as section breaks in the chapter Markdown.
-    // Keep the text of the manuscript, including literal HTML-looking text.
-    let lines = std.text.split(body.replace("\r\n","\n").replace("\r","\n"),"\n")
+    // Keep original byte offsets across LF and CRLF for ruby annotations.
+    // ATX headings retain their hierarchy and literal HTML-looking text.
+    let rubies=epub_valid_rubies(body,marks)
+    let next_ruby=0u64
+    let start=0u64
     let open = false
     let fence = ""
-    for i in 0..lines.len() {
-        let line = lines[i]
+    while start<=body.len() {
+        let end=start
+        while end<body.len() && body.byte(end)!=10 && body.byte(end)!=13 { end+=1 }
+        let line:view str=body[start..end]
         let next = markdown_fence(line,fence)
         let code = !fence.is_empty() || !next.is_empty()
         fence = next
@@ -167,27 +259,49 @@ priv fn epub_text_body(mut zip:EpubZip,mut materials:EpubMaterials,directory:str
             if open { result.push("</p>\n"); open = false }
             let level = std.num.min(6u64,heading+1)
             let extra = if heading == 6 { " data-fablespindle-level=\"6\"" } else { "" }
-            result.push("<h$level$extra>${epub_inline(mut zip,mut materials,directory,label)?}</h$level>\n")
+            let label_start=heading+(line[heading..].find(label) ?? 0u64)
+            result.push("<h$level$extra>${epub_inline(mut zip,mut materials,directory,label,start+label_start,rubies,mut next_ruby)?}</h$level>\n")
         } else if line.is_empty() && fence.is_empty() {
             if open { result.push("</p>\n"); open = false }
         } else {
             if !open { result.push("<p>"); open = true }
             else { result.push("<br/>") }
-            result.push(if !code { epub_inline(mut zip,mut materials,directory,line)? } else { epub_xml(line)? })
+            if code { result.push(epub_xml(line.to_owned())?) }
+            else { result.push(epub_inline(mut zip,mut materials,directory,line,start,rubies,mut next_ruby)?) }
         }
+        if end==body.len() { break }
+        start=end+1
+        if start<body.len() && body.byte(end)==13 && body.byte(start)==10 { start+=1 }
     }
     if open { result.push("</p>\n") }
     result
+}
+
+priv fn epub_chapter_title(chapter:studio.Chapter) -> str fails {Error} {
+    if chapter.title_ruby is .Some(title) && title.source==chapter.title {
+        let marks=epub_valid_rubies(chapter.title,title.marks)
+        let next=0u64
+        epub_ruby_xml(chapter.title,0,marks,mut next)?
+    } else { epub_xml(chapter.title)? }
 }
 
 priv fn epub_page(title:str, lang:str, content:str) -> str fails {Error} {
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=${std.json.encode(lang)} lang=${std.json.encode(lang)}><head><title>${epub_xml(title)?}</title><link rel=\"stylesheet\" type=\"text/css\" href=\"book.css\"/></head><body>${content}</body></html>"
 }
 
-priv fn epub_image(mut zip:EpubZip, id:str, path:str, lang:str) -> str
+priv fn epub_illustration_alt(p:studio.Project,label:str) -> str {
+    let key="EPUB $label"
+    if studio.get(p.meta,"${key}装飾") == "On" { return "" }
+    let text=studio.get(p.meta,"${key}代替文")
+    if text.is_empty() { label.clone() } else { text }
+}
+
+priv fn epub_image(mut zip:EpubZip, id:str, p:studio.Project, lang:str) -> str
     needs { std.sys.Fs } fails {Error} {
-    if path.is_empty() { return "" }
     let label = if id=="cover" { "表紙" } else { "口絵" }
+    let path=studio.get(p.meta,"EPUB $label")
+    if path.is_empty() { return "" }
+    let alt=epub_illustration_alt(p,label)
     let bytes = try { std.sys.Fs.read(path)? } catch {
         std.sys.IoError { kind,.. } => fail Error { message:"$label の画像を読み込めませんでした: $path  $kind" }
     }
@@ -202,7 +316,7 @@ priv fn epub_image(mut zip:EpubZip, id:str, path:str, lang:str) -> str
     } else { fail Error { message:"$label には PNG または JPEG 画像を指定してください" } }
     let image = "$id.$ext"
     add_epub_entry(mut zip,"EPUB/$image",bytes)?
-    let contents = "<section class=\"illustration\"><h1 class=\"sr\">${epub_xml(label)?}</h1><img src=\"$image\" alt=\"${epub_xml(label)?}\"/></section>"
+    let contents = "<section class=\"illustration\"><h1 class=\"sr\">${epub_xml(label)?}</h1><img src=\"$image\" alt=\"${epub_xml(alt)?}\"/></section>"
     add_epub_text(mut zip,"EPUB/$id.xhtml",epub_page(label,lang,contents)?)?
     let prop = if id=="cover" { " properties=\"cover-image\"" } else { "" }
     "<item id=\"$id-img\" href=\"$image\" media-type=\"$mime\"$prop/><item id=\"$id\" href=\"$id.xhtml\" media-type=\"application/xhtml+xml\"/>"
@@ -244,12 +358,12 @@ priv fn epub_data(p:studio.Project, directory:str, now:std.time.Timestamp) -> Ve
     let spine = ""
     let navigation = ""
 
-    let cover = epub_image(mut zip,"cover",studio.get(p.meta,"EPUB 表紙"),lang)?
+    let cover = epub_image(mut zip,"cover",p,lang)?
     if !cover.is_empty() {
         manifest.push(cover)
         spine.push("<itemref idref=\"cover\"/>")
     }
-    let front = epub_image(mut zip,"frontispiece",studio.get(p.meta,"EPUB 口絵"),lang)?
+    let front = epub_image(mut zip,"frontispiece",p,lang)?
     if !front.is_empty() {
         manifest.push(front)
         spine.push("<itemref idref=\"frontispiece\"/>")
@@ -261,7 +375,7 @@ priv fn epub_data(p:studio.Project, directory:str, now:std.time.Timestamp) -> Ve
     for i in 0..p.chapters.len() {
         let chapter = p.chapters[i]
         let id = "chapter${i+1}"
-        let content = "<section epub:type=\"chapter\"><h1>${epub_xml(chapter.title)?}</h1>${epub_text_body(mut zip,mut materials,directory,chapter.body)?}</section>"
+        let content = "<section epub:type=\"chapter\"><h1>${epub_chapter_title(chapter)?}</h1>${epub_text_body(mut zip,mut materials,directory,chapter.body,chapter.marks)?}</section>"
         add_epub_text(mut zip,"EPUB/$id.xhtml",epub_page(chapter.title,lang,content)?)?
         manifest.push("<item id=\"$id\" href=\"$id.xhtml\" media-type=\"application/xhtml+xml\"/>")
         spine.push("<itemref idref=\"$id\"/>")

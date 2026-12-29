@@ -5,6 +5,8 @@ pub struct Window {
     pub seat: u32, pub cursor_manager: u32, pub cursor: u32 = 0,
     pub pointer: u32 = 0, pub keyboard: u32 = 0, pub input: u32, pub data: u32, pub manager: u32,
     pub viewport: u32, pub fractional: u32, pub scale: u32 = 120,
+    pub decoration:u32 = 0, pub server_decorated:bool = false,
+    pub fullscreen:bool = false, pub maximized:bool = false, pub fixed_placement:bool = false,
     pub width: u32 = 1000, pub height: u32 = 720,
     pub configured: bool = false, pub frame: u32 = 0, pub dirty: bool = true
 }
@@ -35,7 +37,8 @@ pub fn window(mut c: Connection) -> Window needs { IO } fails { Protocol, std.os
     }
     let compositor = bind(mut c, globals, "wl_compositor", 4)?
     let shm = bind(mut c, globals, "wl_shm", 1)?
-    let base = bind(mut c, globals, "xdg_wm_base", 1)?
+    let base_version = std.num.min(2u32,globals.lookup("xdg_wm_base").map({move item => item.1}) ?? 1u32)
+    let base = bind(mut c, globals, "xdg_wm_base", base_version)?
     let seat = bind(mut c, globals, "wl_seat", 5)?
     let manager = bind(mut c, globals, "wl_data_device_manager", 3)?
     let cursor_manager = bind(mut c, globals, "wp_cursor_shape_manager_v1", 1)?
@@ -51,6 +54,14 @@ pub fn window(mut c: Connection) -> Window needs { IO } fails { Protocol, std.os
     label(c, top, 2, "FableSpindle")?
     label(c, top, 3, "fablespindle")?
     request(c, top, 8, [420, 300])?
+    let decoration=0u32
+    if globals.lookup("zxdg_decoration_manager_v1") is .Some(entry) && entry.1>=1 {
+        let decorations=bind(mut c,globals,"zxdg_decoration_manager_v1",1)?
+        decoration=allocate(mut c)
+        request(c,decorations,1,[decoration,top])?
+        request(c,decoration,1,[2])?
+        request(c,decorations,0,[])?
+    }
     let viewport = allocate(mut c)
     request(c, viewporter, 1, [viewport, surface])?
     let fractional = allocate(mut c)
@@ -60,7 +71,7 @@ pub fn window(mut c: Connection) -> Window needs { IO } fails { Protocol, std.os
     let data = allocate(mut c)
     request(c, manager, 1, [data, seat])?
     request(c, surface, 6, [])?
-    Window { base, shm, seat, surface, shell, top, cursor_manager, input, data, manager, viewport, fractional }
+    Window { base, shm, seat, surface, shell, top, cursor_manager, input, data, manager, viewport, fractional,decoration }
 }
 
 pub fn seat_devices(mut c: Connection, mut w: Window, caps: u32) needs { IO } fails { Protocol, std.os.Errno } {
@@ -96,7 +107,24 @@ pub fn configure(mut c: Connection, mut w: Window, e: Event) -> bool needs { IO 
         if e.opcode == 0 {
             if arg(e,0) > 0 { w.width = arg(e,0) }
             if arg(e,1) > 0 { w.height = arg(e,1) }
+            w.fullscreen = false
+            w.maximized = false
+            w.fixed_placement = false
+            if e.data.len()>=12 {
+                let states=arg(e,2).to_u64()
+                if states%4==0 && states<=e.data.len()-12 {
+                    for i in 0..states/4 {
+                        let state=arg(e,i+3)
+                        if state==2 { w.fullscreen=true }
+                        if state==1 { w.maximized=true }
+                        if state==1 || (state>=5 && state<=8) { w.fixed_placement=true }
+                    }
+                }
+            }
         }
+    } else if w.decoration!=0 && e.id==w.decoration && e.opcode==0 {
+        w.server_decorated=arg(e,0)==2
+        w.dirty=true
     } else if e.id == w.shell {
         request(c, w.shell, 4, [arg(e,0)])?
         w.configured = true
@@ -150,6 +178,7 @@ pub fn present(mut c: Connection, mut w: Window, b: Buffer) needs { IO } fails {
 
 pub fn destroy(c: Connection, w: Window) needs { IO } fails { Protocol, std.os.Errno } {
     request(c, w.input, 0, [])?
+    if w.decoration!=0 {request(c,w.decoration,0,[])?}
     request(c, w.top, 0, [])?
     request(c, w.shell, 0, [])?
     request(c, w.surface, 0, [])?

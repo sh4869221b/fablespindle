@@ -36,6 +36,7 @@ test "Project Package uses the normal export job and Library import workflow" {
             action(mut b,mut l,models,disk,Action {id:"import_text"})?
             b.field.body = archive.clone()
             action(mut b,mut l,models,disk,Action {id:"file-browse"})?
+            idle_disk(mut b,mut l,disk)?
             assert b.work.nav.dialog == "file-picker" && b.browse_files.len() == 1
             action(mut b,mut l,models,disk,Action {id:"file-pick"})?
             assert b.field.body == archive

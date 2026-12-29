@@ -1,0 +1,150 @@
+namespace store
+
+// The persisted headers contain only the fields needed for listing and
+// identifying records. SQLite maintains them in the same transaction as
+// every insertion, update and deletion of the full record.
+priv fn migrate_history_headers(mut tx:sql.Tx) needs {sql.Db} fails {sql.Error} {
+    let _=tx.exec(sql.frag("""
+        CREATE TABLE IF NOT EXISTS generation_headers(
+            id TEXT PRIMARY KEY NOT NULL REFERENCES generations(id) ON DELETE CASCADE,
+            project_id TEXT NOT NULL, created INTEGER NOT NULL,
+            data TEXT NOT NULL, pending INTEGER NOT NULL
+        )
+    """))?
+    let _=tx.exec(sql.frag("CREATE INDEX IF NOT EXISTS generation_headers_project ON generation_headers(project_id,created,id)"))?
+    let _=tx.exec(sql.frag("""
+        INSERT OR REPLACE INTO generation_headers
+        SELECT id,project_id,created,
+            CASE WHEN json_valid(data) THEN json_remove(data,'$.prompt','$.context','$.parameters','$.output','$.before','$.applied','$.proposal') ELSE 'invalid' END,
+            CASE WHEN json_valid(data) THEN CASE WHEN json_type(data,'$.proposal')='object' THEN 1 ELSE 0 END ELSE 1 END
+        FROM generations
+    """))?
+    let _=tx.exec(sql.frag("""
+        CREATE TRIGGER IF NOT EXISTS generation_headers_insert AFTER INSERT ON generations BEGIN
+            INSERT INTO generation_headers VALUES(NEW.id,NEW.project_id,NEW.created,
+                CASE WHEN json_valid(NEW.data) THEN json_remove(NEW.data,'$.prompt','$.context','$.parameters','$.output','$.before','$.applied','$.proposal') ELSE 'invalid' END,
+                CASE WHEN json_valid(NEW.data) THEN CASE WHEN json_type(NEW.data,'$.proposal')='object' THEN 1 ELSE 0 END ELSE 1 END);
+        END
+    """))?
+    let _=tx.exec(sql.frag("""
+        CREATE TRIGGER IF NOT EXISTS generation_headers_update AFTER UPDATE ON generations BEGIN
+            UPDATE generation_headers SET id=NEW.id,project_id=NEW.project_id,created=NEW.created,
+                data=CASE WHEN json_valid(NEW.data) THEN json_remove(NEW.data,'$.prompt','$.context','$.parameters','$.output','$.before','$.applied','$.proposal') ELSE 'invalid' END,
+                pending=CASE WHEN json_valid(NEW.data) THEN CASE WHEN json_type(NEW.data,'$.proposal')='object' THEN 1 ELSE 0 END ELSE 1 END
+            WHERE id=OLD.id;
+        END
+    """))?
+    let _=tx.exec(sql.frag("PRAGMA user_version = 6"))?
+}
+
+pub struct HistoryCatalogue {
+    pub rows:Vec<studio.Generation> = []
+    pub deferred:Set<str> = Set.new<str>()
+}
+
+@derive(sql.Row)
+priv struct HistoryHeader {id:str, project_id:str, data:str, pending:i64}
+
+priv fn checked_generation(data:str,id:str,project_id:str) -> studio.Generation fails {Error,std.json.Bad} {
+    let generation=std.json.decode<studio.Generation>(data)?
+    if generation.id!=id || generation.project_id!=project_id {
+        fail Error {message:"生成履歴 ${id} の識別情報が一致しません"}
+    }
+    generation
+}
+
+priv fn history_record(id:str,project_id:str) -> studio.Generation needs {sql.Db} fails {Error,sql.Error,std.json.Bad} {
+    let raw=sql.scalar<str>("SELECT data FROM generations WHERE id=? AND project_id=?",[sql.text(id),sql.text(project_id)])?
+    checked_generation(raw,id,project_id)?
+}
+
+pub fn history_detail(s:ProjectStore,id:str,project_id:str) -> studio.Generation needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    try {
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            history_record(id,project_id)?
+        }
+    } catch {
+        Error {message}=>fail Error {message},
+        std.json.Bad {..}=>fail Error {message:"生成履歴 $id の詳細を読み込めません。元の記録を保持します"},
+        e=>fail Error {message:"生成履歴 $id を読み込めません: $e"}
+    }
+}
+
+// The visible list is compact. Load only records needed to resume active
+// jobs, restore decisions and recover a pending proposal.
+pub fn history_catalogue(s:ProjectStore,project_id:str) -> HistoryCatalogue needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let result=HistoryCatalogue {}
+    let queue=jobs(s)?
+    let needed=Set.new<str>()
+    let variant_jobs=Set.new<str>()
+    let legacy_pending=Set.new<str>()
+    for job in queue {
+        if job.project_id!=project_id {continue}
+        if !job.generation_id.is_empty() && (job.status=="Failed" || job.status=="Paused" || job.status=="Pending" || job.status=="Running") {
+            let _=needed.insert(job.generation_id.clone())
+        }
+        if job.status=="Completed" && (job.kind=="Generate" || job.kind=="Variant" || job.kind=="Rewrite") {let _=legacy_pending.insert(job.generation_id.clone())}
+        if job.kind=="Variant" && job.status!="Cancelled" {let _=variant_jobs.insert(job.id.clone())}
+    }
+    try {
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            for row in sql.query_as<HistoryHeader>("SELECT id,project_id,data,pending FROM generation_headers WHERE project_id=? ORDER BY created,id",[sql.text(project_id)])? {
+                let header=checked_generation(row.data,row.id,project_id)?
+                if header.in_draft || row.pending!=0 || needed.contains(row.id) ||
+                    (header.status=="生成完了" && (variant_jobs.contains(header.job_id) || legacy_pending.contains(header.id))) {
+                    result.rows.push(history_record(row.id,project_id)?)
+                } else {
+                    let _=result.deferred.insert(row.id.clone())
+                    result.rows.push(move header)
+                }
+            }
+        }
+    } catch {
+        Error {message}=>fail Error {message},
+        std.json.Bad {..}=>fail Error {message:"生成履歴の概要・再開用データの形式が不正です"},
+        e=>fail Error {message:"生成履歴の一覧を読み込めません: $e"}
+    }
+    result
+}
+
+test "history catalogue keeps historical outputs deferred and loads pending decisions plus legacy variants" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("spindle-history-catalogue")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(tmp.path())?
+        let p=studio.Project {id:new_id()?,title:"旅"}
+        let other=studio.Project {id:new_id()?,title:"別作品"}
+        save(s,p)?
+        save(s,other)?
+        let large="夜明けの港に風が吹く。".repeat(10000)
+        for i in 0..20 {
+            record(s,studio.Generation {id:"old$i",project_id:p.id.clone(),operation:"本文",status:"採用",
+                prompt:large.clone(),context:large.clone(),before:large.clone(),output:large.clone(),created:i.to_i64()})?
+        }
+        record(s,studio.Generation {id:"pending",project_id:p.id.clone(),operation:"本文",status:"生成完了",
+            output:"候補",proposal:.Some(studio.PendingProposal {stage:"本文"}),created:23})?
+        record(s,studio.Generation {id:"variant",project_id:p.id.clone(),operation:"本文",job_id:"job",status:"生成完了",
+            output:"第一案",created:24})?
+        record(s,studio.Generation {id:"decision",project_id:p.id.clone(),operation:"本文",status:"採用",
+            output:"下書き",in_draft:true,created:25})?
+        record(s,studio.Generation {id:"other",project_id:other.id.clone(),operation:"本文",status:"採用",output:"別作品"})?
+        update_jobs(s,[studio.Job {id:"job",project_id:p.id.clone(),operation:"複数案",kind:"Variant",status:"Pending",generation_id:"variant"}],[])?
+        let catalogue=history_catalogue(s,p.id)?
+        assert catalogue.rows.len()==23 && catalogue.deferred.len()==20
+        assert catalogue.rows[0].output.is_empty() && catalogue.rows[0].context.is_empty()
+        assert catalogue.rows[20].proposal.is_some() && catalogue.rows[20].output=="候補"
+        assert catalogue.rows[21].output=="第一案" && catalogue.rows[22].output=="下書き"
+        assert history_detail(s,"old0",p.id)?.context==large
+        assert (try history_detail(s,"old0",other.id)).is_err()
+        assert history(s,p.id)?[0].output==large
+        let path=backup(s,p.id)?
+        let imported=restore(s,path)?
+        assert history(s,imported.id)?.len()==23
+        assert history(s,imported.id)?[0].output==large
+        // A failed or damaged record remains distinguishable in its header.
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            let _=sql.exec("UPDATE generations SET data='broken' WHERE id='old0'",[])?
+        }
+        assert rescue_catalogue(tmp.path())?.warning.contains("old0")
+    }
+}

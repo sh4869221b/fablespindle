@@ -15,6 +15,11 @@ priv fn request_quit(mut b:Book) {
         if !b.quit_confirm { queue(mut b.work,"quit-form",0) }
         return
     }
+    if b.work.enabled && b.work.dirty && !b.work.save_failure.is_empty() {
+        b.work.save_exit = true
+        queue(mut b.work,"save-recovery",0)
+        return
+    }
     finish_deletion(mut b)
     b.work.quitting = true
 }
@@ -85,13 +90,18 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
         changed = begin_keypress(mut ctl.repeat,key)
         if !changed { return true }
         if key == 65480 {
-            ctl.fullscreen = !ctl.fullscreen
+            ctl.fullscreen = !w.fullscreen
             if ctl.fullscreen { app.wire.request(c,w.top,11,[0])? }
             else { app.wire.request(c,w.top,12,[])? }
             return true
         }
         let ctrl = app.keys.Xkb.active(state,c"Control",8) > 0
         if key != 65307 && !(key >= 65505 && key <= 65518) && !(ctrl && key == 113) { finish_deletion(mut b) }
+        if ctrl && key == 99 && b.work.nav.dialog == "publication-path" {
+            app.wire.copy(mut c,w,mut board,app.wire.arg(e,0),b.work.confirm_text)?
+            notice(mut b.work,"出力ファイルのパスをコピーしました",false)
+            return true
+        }
         if ctrl && key == 99 && b.work.nav.dialog == "about" {
             app.wire.copy(mut c,w,mut board,app.wire.arg(e,0),version_text())?
             notice(mut b.work,"版情報をコピーしました",false)
@@ -131,7 +141,7 @@ priv fn redraw(mut c: app.wire.Connection, mut w: app.wire.Window, mut ctl: Cont
     let x = std.num.clamp(p.x,0.0,w.width.to_f64()).to_u32()
     let y = std.num.clamp(p.y,0.0,w.height.to_f64()).to_u32()
     if b.mode == .Body { app.ime.update(c,w.input,mut ctl.ime,b.doc,x,y,l.font+6)? }
-    else { app.ime.update(c,w.input,mut ctl.ime,b.field,x,y,22)? }
+    else { app.ime.update(c,w.input,mut ctl.ime,b.field,x,y,(22.0*interface_scale(b.work.settings)).to_u32())? }
     app.wire.present(mut c,mut w,buf)?
 }
 
@@ -140,7 +150,22 @@ pub fn main() -> u8 fails { std.Malformed } {
         try {
             let start=launch(std.os.args())?
             if start is .Info(text) { std.sys.Stdio.write_out("$text\n")?; return 0 }
-            let root = store.default_root()?
+            if start is .BackupLibrary {source,base} {
+                let path=provide {store.BackupDisk,std.mem.Arena} {store.backup_library(source,base)?}
+                std.sys.Stdio.write_out("$path\n")?
+                return 0
+            }
+            if start is .InspectLibrary {archive,destination} {
+                let image=store.inspect_library(archive)?
+                std.sys.Stdio.write_out("${library_plan(image,destination)}\n")?
+                return 0
+            }
+            if start is .RestoreLibrary {archive,destination} {
+                let image=provide {store.BackupDisk,std.mem.Arena} {store.restore_library(archive,destination)?}
+                std.sys.Stdio.write_out("${library_plan(image,destination)}\n復元しました。対応する版で --library を指定して開けます。\n")?
+                return 0
+            }
+            let root = if start is .LibraryAt(path) {path.clone()} else {store.default_root()?}
             let models = app.model.bus()
             defer app.model.release(move models)
             let disk = app.disk.bus()
@@ -196,14 +221,17 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
     defer app.a11y.close(move a11y)
     let b = Book { doc:app.editor.new(""), field:app.editor.new("") }
     b.work.enabled = true
+    b.work.a11y_status=app.a11y.status(a11y)
     let renderer = app.mapgfx.open()
     defer app.mapgfx.close(renderer)
     b.work.map.renderer = renderer.clone()
     b.work.system_light = system_light()
+    b.work.library_startup = .Loading
     send_disk(mut b.work,disk,.Start)
     b.work.opening = true
     let pending_import = start is .Import(_)
     let l = app.layout.Layout {}
+    let a11y_pending=false
     loop {
         let changed = false
         b.focus_changed = false
@@ -211,7 +239,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
         let range = selection(b)
         let edits = b.doc.edits
         let field_edits = b.field.edits
-        let wait_until = deadline(b.work,ctl.repeat.deadline)
+        let wait_until = if a11y_pending {std.perf.now_ns()} else {deadline(b.work,ctl.repeat.deadline)}
         match app.wire.clipboard_wait(c,mut board,app.a11y.fd(a11y),wait_until)? {
             .Wayland => {
                 let e = app.wire.next(mut c)?
@@ -252,8 +280,17 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
                 let _ = receive_paste(mut b,mut l,ctl.ime,.None)
                 w.dirty = true
             },
-            .Extra => accessible(mut a11y,ctl.focus,b),
+            .Extra => {
+                if w.dirty && b.work.enabled { arrange(mut b,w) }
+                changed=accessible(mut a11y,ctl.focus,mut b,true)
+                a11y_pending=changed
+            },
             .Repeat => {
+                if a11y_pending {
+                    if w.dirty && b.work.enabled {arrange(mut b,w)}
+                    changed=accessible(mut a11y,ctl.focus,mut b,true)
+                    a11y_pending=changed
+                }
                 if ctl.keyboard is .Some(state) && ctl.repeat.deadline != 0 && std.perf.now_ns() >= ctl.repeat.deadline {
                     if !keypress(mut b,mut l,state,ctl.repeat.code) { request_quit(mut b) }
                     ctl.repeat.deadline = std.perf.now_ns() + ctl.repeat.period
@@ -262,10 +299,30 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
             }
         }
         if focused && !ctl.focus { finish_deletion(mut b) }
+        if b.work.action.id=="a11y-retry" {
+            b.work.action=Action {}
+            if b.work.nav.dialog=="commands" {dismiss(mut b)}
+            app.a11y.retry(mut a11y)
+            b.work.a11y_status=app.a11y.status(a11y)
+            changed=true
+        }
+        if b.work.action.id=="window-normal" {
+            b.work.action=Action {}
+            app.wire.request(c,w.top,12,[])?
+            ctl.fullscreen=false
+            dismiss(mut b)
+            changed=true
+        }
+        if b.work.action.id=="window-unmaximize" {
+            b.work.action=Action {}
+            app.wire.request(c,w.top,10,[])?
+            dismiss(mut b)
+            changed=true
+        }
         if b.work.enabled {
             if edits != b.doc.edits { edited_chapter(mut b) }
             if tick(mut b,mut l,models,disk) { w.dirty = true }
-            if pending_import && !b.work.opening {
+            if pending_import && !b.work.opening && b.work.library_startup is .Ready {
                 pending_import = false
                 if start is .Import(path) && !b.work.root.is_empty() && b.work.nav.dialog.is_empty() && !b.work.quitting {
                     input(mut b,"新規作品として取り込む（元ファイルは変更しません）","import_text",0,path)
@@ -295,7 +352,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
         }
         // Don't coalesce two text edits or a brief selection into one frame.
         if drawing || edits != b.doc.edits || field_edits != b.field.edits || selection(b) != range {
-            accessible(mut a11y,ctl.focus,b)
+            let _=accessible(mut a11y,ctl.focus,mut b,false)
         }
         if drawing {
             provide { std.mem.Arena } { redraw(mut c,mut w,mut ctl,b,mut l)? }

@@ -1,0 +1,59 @@
+namespace app
+
+test "old generation details are loaded by identifier across history pages and switching works" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp=std.test.TempDir.with_prefix("spindle-history-ui")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=tmp.path().clone()
+        let db=store.open(root)?
+        let p=studio.Project {id:store.new_id()?,title:"海",chapters:[studio.Chapter {id:"c",title:"章",body:"本文"}]}
+        let other=studio.Project {id:store.new_id()?,title:"山",chapters:[studio.Chapter {id:"x",title:"章",body:"別の本文"}]}
+        store.save(db,p)?
+        store.save(db,other)?
+        for i in 0..102 {
+            store.record(db,studio.Generation {id:"past$i",project_id:p.id.clone(),operation:"本文",status:"採用",
+                context:"生成時の長い文章 $i",output:"過去の本文 $i",created:i.to_i64()})?
+        }
+        store.record(db,studio.Generation {id:"other",project_id:other.id.clone(),operation:"本文",status:"採用",output:"別の履歴"})?
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled=true
+        let l=app.layout.Layout {}
+        scope {
+            let worker=fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move worker)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            let index=b.work.library.find_index({p0=>p0.id==p.id}) ?? 2
+            action(mut b,mut l,models,disk,Action {id:"open_project",index})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.project.id==p.id && b.work.history.len()==102 && b.work.history_deferred.len()==102
+            action(mut b,mut l,models,disk,Action {id:"page",index:page_index(.History)})?
+            arrange(mut b,map_window(1280))
+            assert b.work.frame.items.any({i=>i.name=="古い履歴" && i.action=="history"})
+            assert request_visible_history(mut b.work,disk)
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.history[101].output=="過去の本文 101" && b.work.history_deferred.len()==101
+            action(mut b,mut l,models,disk,Action {id:"history",index:1})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.history[1].output=="過去の本文 1" && b.work.history[1].context=="生成時の長い文章 1"
+            assert b.work.generation.history_index==1
+            assert b.work.history_deferred.contains("past101") && b.work.history[101].output.is_empty()
+            record_run(mut b.work,disk,studio.Generation {id:"new",project_id:p.id.clone(),operation:"本文",status:"採用",output:"新着"})
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.generation.history_index==1
+            // An in-flight detail reply for the old project is harmless
+            // after a switch and cannot be installed into another work.
+            request_history(mut b.work,disk,"past0")
+            let next=b.work.library.find_index({p0=>p0.id==other.id}) ?? 2
+            send_disk(mut b.work,disk,.Open(b.work.library[next].id.clone()))
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.project.id==other.id && b.work.history.len()==1 && b.work.history[0].id=="other"
+            assert b.work.history_deferred.contains("other") && !b.work.history_deferred.contains("past0")
+        }
+    }
+}

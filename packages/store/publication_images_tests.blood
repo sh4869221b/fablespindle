@@ -131,3 +131,49 @@ test "Markdown resolves both EPUB images from ordinary and batch destinations wi
         assert failed.status == "Failed" && failed.error.contains("assets/epub/OPS/夜 #%.gif")
     }
 }
+
+test "EPUB cover and frontispiece preserve authored alternative text and explicit decoration" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp=std.test.TempDir.with_prefix("spindle-illustration-alt")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(tmp.path())?
+        let path=std.path.join(tmp.path(),"画像説明.epub")
+        let image=std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?
+        let zip=EpubZip {}
+        add_epub_text(mut zip,"mimetype","application/epub+zip")?
+        add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
+        add_epub_text(mut zip,"book.opf",r#"<package><metadata><title>旅</title></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>"#)?
+        add_epub_text(mut zip,"one.xhtml","""
+            <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <section epub:type="cover"><img src="cover.png" alt="青い灯台 &amp; 海"/></section>
+            <section epub:type="frontispiece"><img src="front.png" alt="郵便船 &quot;朝&quot;"/></section>
+            <h1>朝</h1><p>出発した。<img src="cover.png" alt="本文の説明"/></p>
+            </body></html>
+            """)?
+        add_epub_entry(mut zip,"cover.png",image)?
+        add_epub_entry(mut zip,"front.png",image)?
+        std.sys.Fs.write(path,finish_epub(move zip)?)?
+        let p=import_epub(s,path)?
+        let reopened=open(tmp.path())?
+        let copied=duplicate(reopened,p.id)?
+        for work in [load(reopened,p.id)?,load(reopened,copied.id)?] {
+            assert studio.get(work.meta,"EPUB 表紙代替文")=="青い灯台 & 海"
+            assert studio.get(work.meta,"EPUB 口絵代替文")==r#"郵便船 "朝""#
+            let entries=read_epub_entries(std.sys.Fs.read(publish_epub(reopened,work.id)?)?)?
+            assert epub_entry_text(entries,"EPUB/cover.xhtml")?.contains(r#"alt="青い灯台 &amp; 海""#)
+            assert epub_entry_text(entries,"EPUB/frontispiece.xhtml")?.contains(r#"alt="郵便船 &quot;朝&quot;""#)
+            assert epub_entry_text(entries,"EPUB/chapter1.xhtml")?.contains(r#"alt="本文の説明""#)
+        }
+        let changed=load(reopened,p.id)?
+        studio.set(mut changed.meta,"EPUB 表紙装飾","On")
+        studio.set(mut changed.meta,"EPUB 口絵代替文","")
+        save(reopened,changed)?
+        let export=publish_epub(reopened,p.id)?
+        let entries=read_epub_entries(std.sys.Fs.read(export)?)?
+        assert epub_entry_text(entries,"EPUB/cover.xhtml")?.contains(r#"alt="""#)
+        assert epub_entry_text(entries,"EPUB/frontispiece.xhtml")?.contains(r#"alt="口絵""#)
+        let imported=import_epub(reopened,export)?
+        assert studio.get(imported.meta,"EPUB 表紙装飾")=="On"
+        assert studio.get(imported.meta,"EPUB 口絵代替文")=="口絵"
+    }
+}
