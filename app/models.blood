@@ -88,6 +88,7 @@ priv fn models_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64)
     }
     device_view(mut f,s,mut y)
     caption(mut f,.Center,mut y,"登録済みローカル GGUF")
+    if s.settings.registered.is_empty() {button(mut f,.Center,mut y,"モデルの選び方と登録","guide-models",false)}
     button(mut f,.Center,mut y,"見つからないモデルを確認・再指定…","model-locations",false)
     button(mut f,.Center,mut y,"GGUF のパスを登録","model-add",true)
     button(mut f,.Center,mut y,"モデルディレクトリから選択","model-browse",false)

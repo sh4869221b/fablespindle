@@ -45,6 +45,8 @@ pub struct ErrorNotice {
 }
 
 pub struct AppState {
+    pub appimage:bool = false
+    pub japanese_fonts:bool = false
     pub enabled: bool = false
     pub a11y_status:app.a11y.Status = .Unavailable
     pub library_startup: LibraryStartup = .Ready
@@ -175,6 +177,7 @@ pub fn manuscript(b: Book) -> bool {
 }
 
 pub fn text_target(b: Book) -> bool {
+    if b.guide.previous.is_some() { return false }
     if !b.work.enabled { return true }
     if b.quit_confirm || b.quit_form.is_some() { return false }
     if b.work.opening || b.work.quitting || b.work.locked.contains(b.work.project.id) { return false }

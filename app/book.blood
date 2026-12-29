@@ -9,6 +9,7 @@ pub struct Chapter {
 
 pub struct Book {
     pub work: AppState = AppState {}
+    pub guide:Guide = Guide {}
     pub chapters: Vec<Chapter> = []
     pub current: u64 = 0
     pub doc: app.editor.Editor

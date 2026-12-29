@@ -40,6 +40,8 @@ priv fn settings_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f6
     }
     caption(mut f,.Center,mut y,pref_text(p,"読み上げ連携 (AT-SPI)","Screen reader integration (AT-SPI)"))
     paragraph(mut f,.Center,mut y,a11y_status_text(s.a11y_status))
+    button(mut f,.Center,mut y,"保存と共有・プライバシー","guide-privacy",false)
+    button(mut f,.Center,mut y,"診断情報を確認…","guide-diagnostics",false)
     if s.a11y_status!=.Connected { button(mut f,.Center,mut y,"AT-SPI に再接続","a11y-retry",false) }
     caption(mut f,.Center,mut y,pref_text(p,"テーマ","Theme"))
     let third = (w-16.0)/3.0

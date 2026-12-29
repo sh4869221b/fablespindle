@@ -95,6 +95,12 @@ priv fn cells(text: str, at: u64) -> (u64, u64) {
     (cluster.end, cluster.width)
 }
 
+// At 14 px, Latin capitals and punctuation in mixed Japanese labels can be
+// wider than half an em. Use the same line breaks for sizing and painting.
+pub fn paragraph_rows(text:str,width:f64) -> Vec<Row> {
+    wrap(text,std.num.max(1.0,(width-8.0)/8.0).to_u64())
+}
+
 pub fn wrap(text: str, columns: u64) -> Vec<Row> {
     let rows = Vec.new<Row>()
     let at = 0u64

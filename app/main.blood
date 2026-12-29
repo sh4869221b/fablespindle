@@ -10,6 +10,7 @@ priv fn selection(b: Book) -> (u64,u64) {
 }
 
 priv fn request_quit(mut b:Book) {
+    close_guide(mut b)
     if b.quit_form.is_some() { return }
     if b.work.enabled && !b.work.quitting && (b.quit_confirm || pending_form(b)) {
         if !b.quit_confirm { queue(mut b.work,"quit-form",0) }
@@ -102,6 +103,16 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
         }
         let ctrl = app.keys.Xkb.active(state,c"Control",8) > 0
         if key != 65307 && !(key >= 65505 && key <= 65518) && !(ctrl && key == 113) { finish_deletion(mut b) }
+        if ctrl && key==99 && b.guide.previous.is_some() {
+            if b.guide.topic=="guide-diagnostics" {
+                let summary=diagnostic_text(b.work,b.guide.include)
+                if !summary.is_empty() {
+                    app.wire.copy(mut c,w,mut board,app.wire.arg(e,0),summary)?
+                    notice(mut b.work,"選んだ診断情報をコピーしました",false)
+                }
+            }
+            return true
+        }
         if ctrl && key == 99 && b.work.nav.dialog == "publication-path" {
             app.wire.copy(mut c,w,mut board,app.wire.arg(e,0),b.work.confirm_text)?
             notice(mut b.work,"出力ファイルのパスをコピーしました",false)
@@ -155,6 +166,13 @@ pub fn main() -> u8 fails { std.Malformed } {
         try {
             let start=launch(std.os.args())?
             if start is .Info(text) { std.sys.Stdio.write_out("$text\n")?; return 0 }
+            if start is .Diagnostics {
+                let build=distribution(std.sys.Env.var_non_empty("APPIMAGE").is_some())
+                let display=if std.sys.Env.var_non_empty("WAYLAND_DISPLAY").is_some() {"設定あり"} else {"未設定"}
+                let fonts=if check_fonts() {"あり"} else {"不足"}
+                std.sys.Stdio.write_out("${version_text()}（$build）\nWayland $display・既定の日本語字形 $fonts\n画面への接続・日本語入力・読み上げは未検査です。\n")?
+                return 0
+            }
             if start is .Fonts {
                 if !check_fonts() {return 1}
                 std.sys.Stdio.write_out("Japanese UI and manuscript glyphs: OK\n")?
@@ -238,6 +256,8 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, reconnect:app.a11y.Reconn
     defer app.a11y.close(move a11y)
     let b = Book { doc:app.editor.new(""), field:app.editor.new("") }
     b.work.enabled = true
+    b.work.japanese_fonts=fonts_ok
+    b.work.appimage=std.sys.Env.var_non_empty("APPIMAGE").is_some()
     if !fonts_ok {notice(mut b.work,"Japanese fonts missing. Install noto-fonts-cjk / fonts-noto-cjk, then restart. See README.md",true)}
     b.work.a11y_status=app.a11y.status(a11y)
     let renderer = app.mapgfx.open()

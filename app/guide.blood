@@ -1,0 +1,156 @@
+namespace app
+
+pub struct Guide {
+    // The overlay has its own scroll position and focus. The original editor,
+    // including a form's undo stack, remains in the book.
+    pub previous:Option<app.ui.Frame> = .None
+    pub topic:str = ""
+    pub include:[bool;4] = [true;4]
+}
+
+priv fn open_guide(mut b:Book,topic:str) {
+    if b.guide.previous.is_none() {
+        interrupt_map_gesture(mut b.work)
+        let frame=b.work.frame
+        let replacement=app.ui.Frame {inspector:frame.inspector,narrow_left:frame.narrow_left,narrow_right:frame.narrow_right}
+        b.guide.previous=.Some(std.mem.replace(mut b.work.frame,move replacement))
+    }
+    b.guide.topic=topic.clone()
+    b.focus_changed=true
+    app.ui.clear_focus(mut b.work.frame,true)
+    app.ui.scroll(mut b.work.frame,.Overlay,-1.0e9)
+}
+
+priv fn close_guide(mut b:Book) {
+    if std.mem.replace(mut b.guide.previous,.None) is .Some(frame) {
+        b.work.frame=move frame
+        b.work.frame.resize=false
+        b.guide.topic=""
+        b.focus_changed=true
+    }
+}
+
+priv fn guide_key(mut b:Book,key:u32,shift:bool) {
+    if key==65307 || key==65470 {close_guide(mut b)}
+    else if key==65365 || key==65366 {page_scroll(mut b.work.frame,.Overlay,key==65365)}
+    else if key==65289 || key==65056 {move_focus(mut b,shift || key==65056)}
+    else if key==65362 || key==65364 {move_focus(mut b,key==65362)}
+    else if key==65293 || key==65421 || key==32 {activate(mut b.work,b.work.frame.focus)}
+}
+
+priv fn distribution(appimage:bool) -> str {
+    if appimage {"AppImage"} else if BUILD=="source (commit unknown)" {"ソースからのビルド"} else {"Linux ネイティブ版"}
+}
+
+priv fn diagnostic_text(s:AppState,include:[bool;4]) -> str {
+    let parts=Vec.new<str>()
+    if include[0] {parts.push("${version_text()}（${distribution(s.appimage)}）")}
+    if include[1] {
+        let fonts=if s.japanese_fonts {"既定の日本語字形あり"} else {"既定の日本語字形に不足"}
+        parts.push("Wayland 接続済み、text-input-v3 利用可（IMEの変換結果は未判定）、$fonts")
+        parts.push("Cairo・xkbcommon・systemd・libarchive・libxml2・llama.cpp・ggml・mtmd をリンク済み。GPU とモデル適合性は別途確認")
+    }
+    if include[2] {
+        let access=match s.a11y_status {.Unavailable=>"未接続",.Connected=>"接続済み",.Disconnected=>"切断"}
+        parts.push("AT-SPI $access")
+    }
+    if include[3] {
+        let categories=Vec.new<str>()
+        for error in s.errors {
+            let kind=match error.kind {.Startup=>"本棚起動",.Save=>"保存",.Job=>"ジョブ",.General=>"その他"}
+            if !categories.contains(kind) {categories.push(kind)}
+        }
+        if s.model.status==.Failed {categories.push("モデル処理")}
+        let summary=if categories.is_empty() {"なし"} else {std.text.join(categories,"・")}
+        parts.push("記録中の失敗区分 $summary")
+    }
+    std.text.join(parts,"\n")
+}
+
+priv fn guide_view(mut f:app.ui.Frame,b:Book,mut y:f64) {
+    let topic=b.guide.topic
+    heading(mut f,.Overlay,mut y,"使い方と操作キー")
+    caption(mut f,.Overlay,mut y,"Page Up / Page Down で読む · Tab で移動 · F1 または Esc で元に戻る")
+    button(mut f,.Overlay,mut y,"元の画面へ    Esc","guide-close",false)
+    if topic=="guide" {
+        paragraph(mut f,.Overlay,mut y,"モデルなしで始められます。本棚で新規作品を作り、原稿で「章を追加」を選びます。本文を書き、Ctrl+S の後に「保存済み」を確認してください。次回は本棚で作品を選んで開きます。")
+        paragraph(mut f,.Overlay,mut y,"書き出し画面で提出用 TXT、挿絵付き Markdown や EPUB を選びます。下書きは作業途中の復旧用です。更新前は本棚を閉じ、別媒体にバックアップしてください。")
+        button(mut f,.Overlay,mut y,"ショートカットと日本語入力","guide-keys",false)
+        button(mut f,.Overlay,mut y,"作品の保存場所と共有範囲","guide-privacy",false)
+        button(mut f,.Overlay,mut y,"モデルの選び方と登録","guide-models",false)
+        button(mut f,.Overlay,mut y,"共有する診断情報を選ぶ","guide-diagnostics",false)
+    } else if topic=="guide-keys" {
+        paragraph(mut f,.Overlay,mut y,"読み上げ連携が切れたら F12 で再接続できます。通常画面では Ctrl+K でコマンド、Ctrl+N で新規作品、Ctrl+O で本棚、Ctrl+M でモデル、Ctrl+, で設定、Ctrl+Q で終了。Tab / Shift+Tab で操作対象を切り替えます。")
+        paragraph(mut f,.Overlay,mut y,"原稿は Ctrl+S で保存、Ctrl+F で検索、Ctrl+H で置換、Ctrl+Page Up / Page Down で前後の章へ。Ctrl+Shift+F は作品横断検索です。")
+        paragraph(mut f,.Overlay,mut y,"本文・入力欄では Shift+矢印で選択、Ctrl+A 全選択、Ctrl+C / X / V でコピー・切り取り・貼り付け、Ctrl+Z / Y で元に戻す・やり直す。選択した本文で Menu または Shift+F10 を押すと操作を選べます。")
+        paragraph(mut f,.Overlay,mut y,"日本語変換中のキーは IME を優先します。確定または取消後に F1 を使ってください。複数行の入力欄は Shift+Enter で改行、Enter で決定。ダイアログは Tab、Enter、Esc で操作します。復旧選択の Esc は保留です。")
+        paragraph(mut f,.Overlay,mut y,"Ctrl+G で生成、Ctrl+. で停止。Ctrl+Shift+A は本文の選択範囲、選択がないと全章を解析します。ダイアログを閉じた状態で Esc でも生成や読み込みを中止できます。")
+        paragraph(mut f,.Overlay,mut y,"マップでは Page Up / Page Down で項目を移動、F2 で名前、Delete で削除、矢印で選択項目または視点を動かします。+ / - で拡縮、Home で全体表示。Ctrl+C / V / D はマップ内のコピー・貼り付け・複製です。")
+    } else if topic=="guide-privacy" {
+        paragraph(mut f,.Overlay,mut y,"既定の本棚は XDG_DATA_HOME の下の fablespindle（未指定なら ~/.local/share/fablespindle）です。現在の場所は本棚の保存先に表示します。作品は別の場所にも置けます。")
+        paragraph(mut f,.Overlay,mut y,"章、素材、保存履歴、下書き、指示、生成・解析結果、採否、ジョブと設定はローカルに残ります。モデルは別途入手し、登録解除後もファイルは残ります。意味検索の索引には本文由来の情報が含まれます。")
+        paragraph(mut f,.Overlay,mut y,"執筆や推論で外部に自動送信しません。コピーした情報はクリップボードや履歴に、読み上げ対象の文字はローカルの支援技術に渡ります。同期フォルダーに保存した複製は同期先の設定に従います。")
+        paragraph(mut f,.Overlay,mut y,"作品パッケージと復旧用バックアップの収録範囲は異なります。素材と非公開の情報を確認してください。バックアップには環境設定や履歴も入ります。本棚からの削除やアプリの削除で外部の複製は消えません。")
+        paragraph(mut f,.Overlay,mut y,"相談先は公開の GitHub Issues のみです。原稿・個人情報・設定・ログの送付は受け付けません。診断は自分で選び、内容を確認してからコピーできます。")
+    } else if topic=="guide-models" {
+        paragraph(mut f,.Overlay,mut y,"執筆・保存・出版にモデルは不要です。提供元の利用条件と必要容量を確認し、自分で入手したローカル GGUF を指定してください。モデルの同梱や自動取得はありません。")
+        paragraph(mut f,.Overlay,mut y,"文章生成の検証例は Gemma 4 E2B IT の Q4_K_M です。画像には同じ配布元・世代・サイズに対応する mmproj（検証例 BF16）も必要です。意味検索には multilingual-e5-small Q8_0 を CPU で使用します。")
+        paragraph(mut f,.Overlay,mut y,"Ctrl+M → GGUF のパスを登録 → 保存完了を確認 → 用途と実行先を指定 → ロード。実行先の表示を確認して短い原稿で試し、候補を採用または破棄します。不要になったらアンロードし、必要に応じて登録を解除します。")
+        paragraph(mut f,.Overlay,mut y,"容量不足なら並行数を減らし、短い文脈で試してください。GPU は使用可能なデバイスと空き VRAM を確認し、実行先を自分で選びます。対応例と制約は配布物の docs/guide.md にあります。")
+    } else if topic=="guide-diagnostics" {
+        paragraph(mut f,.Overlay,mut y,"送信は行いません。項目を切り替え、下に表示された内容だけを Ctrl+C でコピーできます。公開前に確認してください。")
+        let labels=["版・構成","画面・入力・必須部品","読み上げ","失敗区分"]
+        for i in 0..4u64 {
+            let selected=b.guide.include[i]
+            let label=if selected {"含める"} else {"除外"}
+            let item=card_item(.Item,labels[i],label,"guide-toggle",i)
+            item.selected=selected
+            row(mut f,.Overlay,mut y,48.0,move item)
+        }
+        let summary=diagnostic_text(b.work,b.guide.include)
+        paragraph(mut f,.Overlay,mut y,if summary.is_empty() {"選択された項目がありません"} else {summary})
+    }
+    if topic!="guide" {button(mut f,.Overlay,mut y,"手引きの目次","guide",false)}
+    button(mut f,.Overlay,mut y,"閉じる    F1","guide-close",false)
+}
+
+test "F1 keeps unsubmitted form text, selection, focus and manuscript edits while reading a long topic" {
+    for width in [420u32,1280u32] {
+        let w=app.wire.Window {base:1,shm:2,surface:3,shell:4,top:5,seat:6,cursor_manager:7,input:8,data:9,manager:10,viewport:11,fractional:12,width,height:480}
+        let b=Book {doc:app.editor.new("未保存の章"),field:app.editor.new("")}
+        b.work.enabled=true
+        b.work.dirty=true
+        let l=app.layout.Layout {}
+        input(mut b,"作品名","new",0,"仮")
+        app.editor.insert(mut b.field,"題名")
+        app.editor.place(mut b.field,0,false)
+        app.editor.place(mut b.field,3,true)
+        let original=b.field.body.clone()
+        arrange(mut b,w)
+        let selected=selection(b)
+        let focus=b.work.frame.focus
+        assert desktop_key(mut b,mut l,65470,0,false,false)
+        open_guide(mut b,"guide-keys")
+        arrange(mut b,w)
+        assert !text_target(b) && b.work.frame.modal
+        let nodes=access_nodes(b,true)
+        for node in nodes {assert node.role!=app.a11y.ROLE_ENTRY}
+        assert desktop_key(mut b,mut l,65366,0,false,false)
+        assert app.ui.pane(b.work.frame,.Overlay).scroll>0.0
+        assert desktop_key(mut b,mut l,65307,0,false,false)
+        arrange(mut b,w)
+        assert b.mode==.Form && b.work.nav.key=="new" && b.work.frame.focus==focus
+        assert b.field.body==original && selection(b)==selected
+        assert b.work.dirty && b.doc.body=="未保存の章"
+    }
+}
+
+test "diagnostics use fixed categories, never report free text or local paths and allow individual omissions" {
+    let s=AppState {root:"/home/SECRET",loaded_path:"/SECRET.gguf",message:"SECRET",
+        project:studio.Project {id:"SECRET",title:"SECRET"},appimage:true,
+        errors:[ErrorNotice {kind:.Save,operation:"SECRET",detail:"SECRET",guidance:"SECRET"}]}
+    let report=diagnostic_text(s,[true;4])
+    assert report.contains("AppImage") && report.contains("保存") && !report.contains("SECRET")
+    assert diagnostic_text(s,[false,false,false,true])=="記録中の失敗区分 保存"
+    assert diagnostic_text(s,[false;4]).is_empty()
+}
