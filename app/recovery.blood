@@ -2,7 +2,14 @@ namespace app
 
 priv fn archive_view(mut f: app.ui.Frame,s: AppState,mut y:f64) {
     let kind = s.nav.dialog
-    if kind == "recovery" {
+    if kind == "save-recovery" {
+        paragraph(mut f,.Overlay,mut y,s.save_failure)
+        if !s.emergency_report.is_empty() { paragraph(mut f,.Overlay,mut y,s.emergency_report) }
+        paragraph(mut f,.Overlay,mut y,"編集中の作品を保持しています。別のフォルダーに読める章本文と生成履歴を救出することもできます。元の保存稿には上書きしません。")
+        button(mut f,.Overlay,mut y,"保存を再試行","save-retry",true)
+        button(mut f,.Overlay,mut y,"別のフォルダーに救出…","save-emergency-path",false)
+        button(mut f,.Overlay,mut y,"未保存の編集を破棄して終了…","save-discard-exit",false)
+    } else if kind == "recovery" {
         paragraph(mut f,.Overlay,mut y,"保存済みの原稿とは別に、前回の下書きが残っています。復旧した下書きは編集後に保存できます。")
         button(mut f,.Overlay,mut y,"下書きを復旧する","recover",true)
         button(mut f,.Overlay,mut y,"下書きを破棄して保存済みの版を開く","discard_draft",false)
@@ -12,11 +19,20 @@ priv fn archive_view(mut f: app.ui.Frame,s: AppState,mut y:f64) {
             paragraph(mut f,.Overlay,mut y,"元の作品と下書きには変更を加えず、読み取れる版を別の作品として保存します。")
             button(mut f,.Overlay,mut y,"別の作品として復旧して開く","rescue_copy",true)
         }
+    } else if kind == "backup_confirm" {
+        if s.backup_target is .Some(target) {
+            paragraph(mut f,.Overlay,mut y,"対象作品: ${s.project.title}（${s.project.chapters.len()}章）")
+            paragraph(mut f,.Overlay,mut y,"現在の原稿・設定・素材・生成履歴のコピーを保存します。")
+            paragraph(mut f,.Overlay,mut y,target.base)
+            if target.same_device {paragraph(mut f,.Overlay,mut y,"原作品と同じファイルシステムです。媒体の故障への備えには別の媒体を選んでください。")}
+            button(mut f,.Overlay,mut y,"検査してバックアップを保存","backup_external_confirm",true)
+        }
     } else if kind == "archive" {
         paragraph(mut f,.Overlay,mut y,s.backup_path)
         button(mut f,.Overlay,mut y,"この保存先から復元…","restore_last",false)
     } else if kind == "snapshots" {
         button(mut f,.Overlay,mut y,"バックアップのパスを指定","restore_path",true)
+        button(mut f,.Overlay,mut y,"保存先フォルダーから探す…","restore_folder",false)
         if !s.backup_path.is_empty() {
             button(mut f,.Overlay,mut y,"前回の保存先から復元…","restore_last",false)
         }
@@ -30,6 +46,9 @@ priv fn archive_view(mut f: app.ui.Frame,s: AppState,mut y:f64) {
     } else if kind == "restore" {
         paragraph(mut f,.Overlay,mut y,"復元元")
         paragraph(mut f,.Overlay,mut y,s.backup_path)
+        if s.backup_info is .Some(info) {
+            paragraph(mut f,.Overlay,mut y,"${info.title}　${info.chapters}章　${library_full_date(info.created)}")
+        }
         paragraph(mut f,.Overlay,mut y,"新しい作品の保存先")
         if s.recovery_root.is_empty() { paragraph(mut f,.Overlay,mut y,s.settings.projects) }
         else {
@@ -43,8 +62,9 @@ priv fn archive_view(mut f: app.ui.Frame,s: AppState,mut y:f64) {
         }
     } else if kind == "prefs_confirm" {
         if s.backup_prefs is .Some(prefs) {
-            paragraph(mut f,.Overlay,mut y,"現在の環境設定をバックアップ内の設定に変更します。")
-            paragraph(mut f,.Overlay,mut y,"テーマ  ${prefs.theme}  ・  作品の保存先  ${prefs.projects}")
+            paragraph(mut f,.Overlay,mut y,"環境設定のみ変更します。次の差分を確認してください。拡張は復元後に利用可能になります。直前の設定は退避されます。")
+            paragraph(mut f,.Overlay,mut y,s.backup_warning)
+            settings_diff(mut f,mut y,s.settings,prefs)
             button(mut f,.Overlay,mut y,"環境設定を変更する","confirm_prefs",true)
         }
     }
@@ -63,9 +83,53 @@ priv fn safe_switch(mut s:AppState, viewing_worker:bool = false) -> bool {
 }
 
 priv fn recovery_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd:Action) -> bool needs { std.sys.Clock } {
-    if cmd.id == "snapshot" || cmd.id == "backup" {
+    if cmd.id == "save-recovery" {
+        if has_project(b.work) && !b.work.save_failure.is_empty() {
+            dialog(mut b,"save-recovery","保存できませんでした","",0)
+        }
+    } else if cmd.id == "save-retry" && b.work.nav.dialog == "save-recovery" {
+        if b.work.pending > 0 { notice(mut b.work,"保存処理の終了をお待ちください",true); return true }
+        let exit = b.work.save_exit
+        dismiss(mut b)
+        b.work.quitting = exit
+        write_work(mut b.work,disk,b.work.settings.backup)
+    } else if cmd.id == "save-emergency-path" && b.work.nav.dialog == "save-recovery" {
+        input(mut b,"救出先の既存フォルダー（絶対パス）","emergency-path",0,"")
+    } else if cmd.id == "apply" && b.work.nav.key == "emergency-path" {
+        let path = b.field.body.trim()
+        if path.is_empty() { notice(mut b.work,"救出先を指定してください",true); return true }
+        let project = persistent_project(b.work)
+        let history = [g.clone() for g in b.work.history if !b.work.history_deferred.contains(g.id)]
+        if app.disk.submit(disk,.EmergencyExport {project:move project,history:move history,destination:path,original:b.work.directory.clone()}) {
+            b.work.pending += 1
+            b.work.opening = true
+            notice(mut b.work,"救出資料を保存中…",false)
+        } else { notice(mut b.work,"救出処理を開始できません。編集中の原稿を保持しています",true) }
+    } else if cmd.id == "save-discard-exit" && b.work.nav.dialog == "save-recovery" {
+        dialog(mut b,"confirm","未保存の編集を破棄して終了","save-discard-exit",0)
+        b.work.confirm_text = "いまメモリにある未保存の編集を破棄して終了しますか？これまでに保存できた原稿・下書き・救出資料は保持されます。"
+    } else if cmd.id == "confirm" && b.work.nav.key == "save-discard-exit" {
+        dismiss(mut b)
+        b.work.save_exit = false
+        b.work.dirty = false
+        b.work.due = 0
+        b.work.quitting = true
+    } else if cmd.id == "snapshot" || cmd.id == "backup" {
         if !has_project(b.work) || b.work.directory.is_empty() { return true }
         write_work(mut b.work,disk,cmd.id == "backup",true)
+    } else if cmd.id == "backup_external" {
+        input(mut b,"別のバックアップ保存先フォルダー","backup_destination",0,"")
+    } else if cmd.id == "apply" && b.work.nav.key=="backup_destination" {
+        let base=b.field.body.trim()
+        dismiss(mut b)
+        send_disk(mut b.work,disk,.PrepareBackup {id:b.work.project.id.clone(),base})
+    } else if cmd.id=="backup_external_confirm" && b.work.nav.dialog=="backup_confirm" {
+        if b.work.backup_target is .Some(target) {
+            let copy=persistent_project(b.work)
+            let selected=target.clone()
+            dismiss(mut b)
+            send_disk(mut b.work,disk,.ExternalBackup {project:move copy,target:move selected})
+        }
     } else if cmd.id == "restore_menu" {
         if has_project(b.work) {
             let id = b.work.project.id.clone()
@@ -74,6 +138,12 @@ priv fn recovery_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd
             b.work.snapshots.clear()
             dialog(mut b,"snapshots","作品を復元","",0)
         }
+    } else if cmd.id=="restore_folder" {
+        input(mut b,"バックアップ保存先フォルダー","restore_folder",0,"")
+    } else if cmd.id=="apply" && b.work.nav.key=="restore_folder" {
+        let base=b.field.body.trim()
+        dismiss(mut b)
+        send_disk(mut b.work,disk,.ListBackups(move base))
     } else if cmd.id == "restore_path" {
         input(mut b,"復元元のディレクトリ","restore_path",0,"")
     } else if cmd.id == "restore_last" || cmd.id == "restore_at" || (cmd.id == "apply" && b.work.nav.key == "restore_path") {
@@ -89,14 +159,19 @@ priv fn recovery_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd
         dismiss(mut b)
         b.work.opening = true
         send_disk(mut b.work,disk,.Restore(move path))
+    } else if cmd.id=="restore_previous_prefs" {
+        send_disk(mut b.work,disk,.PreviousPreferences)
     } else if cmd.id == "restore_settings" {
         dialog(mut b,"prefs_confirm","環境設定の復元","",0)
     } else if cmd.id == "confirm_prefs" {
+        if !safe_switch(mut b.work) {return true}
         if b.work.backup_prefs is .Some(prefs) {
-            let value = prefs.clone()
-            send_disk(mut b.work,disk,.Settings(move value))
+            if app.disk.submit(disk,.RestorePreferences(prefs.clone())) {
+                b.work.pending+=1
+                dismiss(mut b)
+                b.work.opening=true
+            } else {notice(mut b.work,"設定の復元を開始できません",true)}
         }
-        dismiss(mut b)
     } else if cmd.id == "rescue_copy" && b.work.nav.dialog == "rescue" {
         if !safe_switch(mut b.work) { return true }
         let .Some(p) = std.mem.replace(mut b.work.recovery,.None) else { return true }

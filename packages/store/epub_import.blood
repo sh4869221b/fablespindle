@@ -121,7 +121,7 @@ priv fn epub_epub3_toc(nodes:[EpubNode],at:u64,base:str,mut result:Vec<EpubToc>)
         if node.name == "a" {
             let href = epub_attr(node,"href")
             if href.is_empty() || href.contains("://") || href.starts_with("//") { continue }
-            let title = epub_node_text(nodes,i).trim()
+            let title = epub_heading_text(nodes,i).trim()
             if title.is_empty() { continue }
             result.push(EpubToc {title,target:epub_ref(base,href)?})
         } else { epub_epub3_toc(nodes,i,base,mut result)? }
@@ -132,7 +132,7 @@ priv fn epub_ncx_toc(nodes:[EpubNode],at:u64,base:str,mut result:Vec<EpubToc>) f
     for i in nodes[at].children {
         if nodes[i].name != "navPoint" { continue }
         if epub_child(nodes,i,"navLabel") is .Some(label) && epub_child(nodes,i,"content") is .Some(content) {
-            let title = epub_node_text(nodes,label).trim()
+            let title = epub_heading_text(nodes,label).trim()
             let src = epub_attr(nodes[content],"src")
             if !title.is_empty() && !src.is_empty() && !src.contains("://") && !src.starts_with("//") {
                 result.push(EpubToc {title,target:epub_ref(base,src)?})
@@ -340,6 +340,7 @@ pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
         }
         for chapter in move chapters {
             chapter.id = new_id()?
+            for i in 0..chapter.marks.len() { chapter.marks[i].id="${chapter.id}/ruby$i" }
             chapter.created = now
             chapter.updated = now
             p.chapters.push(move chapter)

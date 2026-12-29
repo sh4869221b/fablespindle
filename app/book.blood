@@ -23,6 +23,11 @@ pub struct Book {
     pub notice: str = ""
     pub choices: Vec<str> = []
     pub choice: u64 = 0
+    pub browse_serial:u64 = 0
+    pub browse_loading:bool = false
+    pub browse_hidden:bool = false
+    pub browse_offset:u64 = 0
+    pub browse_error:str = ""
     pub browse_dir: str = ""
     pub browse_dirs: Vec<str> = []
     pub browse_files: Vec<str> = []
@@ -40,7 +45,7 @@ priv fn pending_form(b:Book) -> bool {
     if b.mode != .Form { return false }
     if b.work.nav.key is "library_search" | "library_tag" | "library_genre" |
         "chronology-filter" | "relations-filter" | "relations-chapter" |
-        "semantic-query" | "find" | "find_replace" | "import_text" | "restore_path" { return false }
+        "semantic-query" | "find" | "find_replace" | "import_text" | "restore_path" | "emergency-path" { return false }
     b.field.body != b.field_initial || app.editor.composing(b.field)
 }
 

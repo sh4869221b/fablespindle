@@ -240,6 +240,12 @@ priv fn item_paint(cr: u64, r: app.ui.Rect, item: app.ui.Item, p: Palette, hover
             let ink = if primary && enabled { p.primary_ink } else if selected { p.accent } else { foreground }
             let boundary = if focused || hover && primary && enabled { p.focus } else if primary && enabled { tint } else { outline }
             outlined(cr,r,7.0,tint,boundary)
+            if focused && enabled {
+                // This inner three-pixel outline stays inside the clipped
+                // button and uses the contrasting text color of its fill.
+                rounded(cr,inset(r,1.0),6.0,ink)
+                rounded(cr,inset(r,4.0),3.0,tint)
+            }
             font_ui(cr,13.0,primary || selected)
             center_label(cr,r,item.name,ink)?
         },
@@ -374,12 +380,14 @@ pub fn workspace(b: app.wire.Buffer, w: app.wire.Window, f: app.ui.Frame, book: 
     defer Cairo.drop_surface(surface)
     let cr = Cairo.create(surface)
     defer Cairo.destroy(cr)
-    Cairo.scale(cr,b.width.to_f64()/w.width.to_f64(),b.height.to_f64()/w.height.to_f64())
+    let zoom=app.interface_scale(book.work.settings)
+    let scale=b.width.to_f64()/w.width.to_f64()*zoom
+    Cairo.scale(cr,scale,b.height.to_f64()/w.height.to_f64()*zoom)
     let p = palette(f.light)
     chrome_workspace(cr,f,p)
     let point = app.layout.Point { x: 0.0, y: 0.0 }
     for area in [app.ui.Region.Left,app.ui.Region.Center,app.ui.Region.Right,app.ui.Region.Window] {
-        draw_region(cr,f,area,book,mut l,ctl,p,mut point,b.width.to_f64()/w.width.to_f64())?
+        draw_region(cr,f,area,book,mut l,ctl,p,mut point,scale)?
     }
     if f.modal {
         Cairo.alpha(cr,0.025,0.045,0.065,if f.light { 0.42 } else { 0.65 })
@@ -388,9 +396,9 @@ pub fn workspace(b: app.wire.Buffer, w: app.wire.Window, f: app.ui.Frame, book: 
         let r = app.ui.pane(f,.Overlay).clip
         rounded(cr,app.ui.rect(r.x-3.0,r.y+4.0,r.w+6.0,r.h+7.0),13.0,0x1b2530)
         outlined(cr,r,11.0,p.panel,p.border)
-        draw_region(cr,f,.Overlay,book,mut l,ctl,p,mut point,b.width.to_f64()/w.width.to_f64())?
+        draw_region(cr,f,.Overlay,book,mut l,ctl,p,mut point,scale)?
     }
     Cairo.flush(surface)
     if Cairo.status(cr) != 0 { fail app.wire.Protocol { reason: "Cairo drawing failed" } }
-    point
+    app.layout.Point {x:point.x*zoom,y:point.y*zoom}
 }

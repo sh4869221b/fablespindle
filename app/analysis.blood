@@ -280,7 +280,11 @@ priv fn analysis_evidence(mut f:app.ui.Frame,s:AppState,mut side:f64) {
         for record in s.history {
             if record.id != fact.source_generation || record.job_id != fact.run_id { continue }
             caption(mut f,.Right,mut side,"生成時の入力  ·  章ごとの要点")
-            paragraph(mut f,.Right,mut side,record.context)
+            if s.history_deferred.contains(record.id) {
+                if s.history_failed.get_view(record.id) is .Some(message) {
+                    paragraph(mut f,.Right,mut side,message)
+                } else { paragraph(mut f,.Right,mut side,"生成時の入力を読み込んでいます…") }
+            } else {paragraph(mut f,.Right,mut side,record.context)}
             break
         }
     } else if fact.category == "Metadata" && fact.chapter_id.is_empty() {

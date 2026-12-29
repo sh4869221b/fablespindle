@@ -327,3 +327,129 @@ pub fn rescue_copy(s:ProjectStore,p:studio.Project) -> studio.Project needs {std
     copy.updated = copy.created
     import_copy(s,copy,history(s,p.id)?,project_dir(s,p.id)?,false)?
 }
+
+pub struct BackupInfo {
+    pub title:str
+    pub chapters:u64
+    pub created:i64
+    pub settings:studio.Settings
+    pub warning:str = ""
+}
+
+pub fn inspect_backup(path:str) -> BackupInfo needs {std.sys.Fs} fails {Error} {
+    let archive=read_archive(path)?
+    let time=try {std.sys.Fs.stat(std.path.join(path,"project.json"))?.modified.ns} catch {
+        _=>fail Error {message:"バックアップの日時を取得できません"}
+    }
+    BackupInfo {title:archive.project.title.clone(),chapters:archive.project.chapters.len(),created:time,
+        settings:archive.settings.clone(),warning:settings_restore_warning(archive.settings)}
+}
+
+pub struct BackupTarget {
+    pub source:str
+    pub base:str
+    pub same_device:bool
+    pub device:u64
+    pub inode:u64
+}
+
+pub fn backup_target(s:ProjectStore,id:str,base:str) -> BackupTarget needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    try {
+        let source=std.sys.Fs.resolve(project_dir(s,id)?)?
+        let destination=std.sys.Fs.resolve(base)?
+        expect_kind(destination,.Dir)?
+        if destination==source || std.path.is_under_in(std.path.host_flavor(),destination,source) {
+            fail Error {message:"作品の内側に別媒体用のバックアップを作成できません"}
+        }
+        let info=std.sys.Fs.stat(destination)?
+        BackupTarget {source:source.clone(),base:destination.clone(),
+            same_device:std.sys.Fs.stat(source)?.dev==info.dev,device:info.dev,inode:info.inode}
+    } catch {
+        Error {message}=>fail Error {message},
+        _=>fail Error {message:"バックアップ先のフォルダーを確認してください"}
+    }
+}
+
+pub fn external_backup(s:ProjectStore,p:studio.Project,expected:BackupTarget) -> str
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {Error} {
+    let target=backup_target(s,p.id,expected.base)?
+    if target.source!=expected.source || target.base!=expected.base || target.device!=expected.device || target.inode!=expected.inode {
+        fail Error {message:"確認した保存先が変わりました。媒体を接続し直して再度選んでください"}
+    }
+    let full=complete_project(s,p)?
+    let name=new_id()?
+    let final_path=std.path.join(target.base,name)
+    let stage=std.path.join(target.base,".$name.tmp")
+    try {
+        if std.sys.Fs.exists(final_path)? || std.sys.Fs.exists(stage)? {fail Error {message:"バックアップ先が既に存在します"}}
+        materialize_archive(s,full,target.source,stage)?
+        let validated=read_archive(stage)?
+        if validated.project.id!=full.id || validated.project.chapters.len()!=full.chapters.len() {
+            fail Error {message:"バックアップに保存した作品を検査できませんでした"}
+        }
+        for i in 0..full.chapters.len() {
+            if validated.project.chapters[i].id!=full.chapters[i].id || validated.project.chapters[i].body!=full.chapters[i].body {
+                fail Error {message:"バックアップに保存した原稿が一致しません"}
+            }
+        }
+        std.sys.Fs.rename(stage,final_path)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(target.base))?
+    } catch {
+        Error {message}=>fail Error {message},
+        std.sys.IoError {kind,path}=>fail Error {message:"バックアップ先を書き込めませんでした: $path（$kind）"}
+    }
+    final_path
+}
+
+pub fn backup_entries(base:str) -> Vec<str> needs {std.sys.Fs} fails {Error} {
+    try {
+        let dir=std.sys.Fs.resolve(base)?
+        let result=Vec.new<str>()
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.kind!=.Dir || entry.name.starts_with(".") {continue}
+            let path=std.path.join(dir,entry.name)
+            if std.sys.Fs.exists(std.path.join(path,"project.json"))? {result.push(move path)}
+        }
+        result
+    } catch {
+        _=>fail Error {message:"復元元のフォルダーを一覧できません"}
+    }
+}
+
+test "external project backup remains usable after the original and cover are unavailable" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("spindle-external-backup")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(std.path.join(tmp.path(),"library"))?
+        let png=std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?
+        let cover=std.path.join(tmp.path(),"表紙.png")
+        std.sys.Fs.write(cover,png)?
+        let p=studio.Project {id:new_id()?,title:"外部退避",meta:[studio.Field {key:"EPUB 表紙",value:cover.clone()}],
+            chapters:[studio.Chapter {id:"a",title:"章",body:"保存稿"}]}
+        save(s,p)?
+        let base=std.path.join(tmp.path(),"external")
+        std.sys.Fs.create_dir(base)?
+        let target=backup_target(s,p.id,base)?
+        assert target.same_device && target.base==base
+        p.chapters[0].body="編集稿"
+        let unavailable=std.path.join(tmp.path(),"moved-medium")
+        std.sys.Fs.rename(base,unavailable)?
+        std.sys.Fs.create_dir(base)?
+        assert (try external_backup(s,p,target)).is_err()
+        assert std.sys.Fs.list(base)?.is_empty()
+        let current=backup_target(s,p.id,base)?
+        let archive=external_backup(s,p,current)?
+        assert backup_entries(base)?==[archive.clone()]
+        let info=inspect_backup(archive)?
+        assert info.title==p.title && info.chapters==1
+        assert load(s,p.id)?.chapters[0].body=="保存稿"
+        assert (try backup_target(s,p.id,project_dir(s,p.id)?)).is_err()
+        std.sys.Fs.rename(project_dir(s,p.id)?,std.path.join(tmp.path(),"unavailable"))?
+        std.sys.Fs.rename(cover,std.path.join(tmp.path(),"unavailable-cover.png"))?
+        let restored=open(std.path.join(tmp.path(),"restored"))?
+        let copy=restore(restored,archive)?
+        assert copy.id!=p.id && copy.chapters[0].body=="編集稿"
+        assert std.bytes.eq(std.sys.Fs.read(studio.get(copy.meta,"EPUB 表紙"))?,png)
+        assert backup_entries(base)?.len()==1
+    }
+}

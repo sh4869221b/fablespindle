@@ -101,6 +101,9 @@ test "quit form validation or failed persistence preserves input and cancels exi
         app.editor.insert(mut b.field,"海")
         assert !pending_form(b)
         request_quit(mut b)
+        assert !b.work.quitting && b.work.action.id=="save-recovery"
+        b.work.save_failure.clear()
+        request_quit(mut b)
         assert b.work.quitting
     }
 }
@@ -138,5 +141,5 @@ namespace app.disk
 pub fn test_quit_failure(b: Bus) {
     let .Ok(request)=b.commands.try_recv() else {assert false;return}
     assert request is .Settings(_)
-    assert b.replies.send(.Failed {message:"保存に失敗しました",saving:false}).is_ok()
+    assert b.replies.send(.SettingsFailed("保存に失敗しました")).is_ok()
 }

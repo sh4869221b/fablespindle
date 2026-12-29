@@ -35,6 +35,66 @@ pub struct GenerationManager {
     pub alternatives: Vec<Run> = []
 }
 
+priv fn install_history(mut s:AppState,move catalogue:store.HistoryCatalogue) {
+    s.history=move catalogue.rows
+    s.history_deferred=move catalogue.deferred
+    s.history_pending.clear()
+    s.history_loaded.clear()
+    s.history_failed.clear()
+}
+
+// Keep the latest optional detail resident. Rows needed for current
+// jobs and proposal recovery are unaffected by viewing older records.
+priv fn install_history_detail(mut s:AppState,move record:studio.Generation) {
+    if s.project.id!=record.project_id {return}
+    let _=s.history_pending.remove(record.id)
+    if !s.history_deferred.contains(record.id) {return}
+    let .Some(index)=s.history.find_index({g=>g.id==record.id}) else {return}
+    if !s.history_loaded.is_empty() && s.history_loaded!=record.id {
+        if s.history.find_index({g=>g.id==s.history_loaded}) is .Some(old) {
+            let _=s.history_deferred.insert(s.history[old].id.clone())
+            s.history[old].prompt=""
+            s.history[old].context=""
+            s.history[old].parameters=""
+            s.history[old].before=""
+            s.history[old].output=""
+            s.history[old].applied=""
+            s.history[old].proposal=.None
+        }
+    }
+    s.history_loaded=record.id.clone()
+    let _=s.history_deferred.remove(record.id)
+    s.history[index]=move record
+}
+
+priv fn request_history(mut s:AppState,disk:app.disk.Bus,id:str) -> bool {
+    if !s.history_deferred.contains(id) || s.history_pending.contains(id) || s.history_failed.contains(id) {return false}
+    if app.disk.submit(disk,.ReadHistory {project_id:s.project.id.clone(),id:id.clone()}) {
+        s.pending+=1
+        let _=s.history_pending.insert(id.clone())
+        return true
+    }
+    false
+}
+
+priv fn request_visible_history(mut s:AppState,disk:app.disk.Bus) -> bool {
+    if s.opening || s.quitting || s.project.id.is_empty() {return false}
+    if s.nav.page==.History && !s.history.is_empty() {
+        let index=std.num.min(s.generation.history_index,s.history.len()-1)
+        return request_history(mut s,disk,s.history[index].id.clone())
+    }
+    if s.nav.page is .Analyze | .Review {
+        let i=analysis_selected(s)
+        if i<s.project.facts.len() {
+            let fact=s.project.facts[i]
+            if !fact.source_chapters.is_empty() && !fact.source_generation.is_empty() {
+                return request_history(mut s,disk,fact.source_generation.clone())
+            }
+        }
+    }
+    false
+}
+
 priv fn draft_decisions(s:AppState) -> Vec<studio.Generation> {
     let records = Vec.new<studio.Generation>()
     for g in s.history { if g.in_draft && g.project_id == s.project.id { records.push(g.clone()) } }
@@ -50,8 +110,15 @@ priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         paragraph(mut f,.Center,mut y,"この作品ではまだ生成を行っていません。")
         return
     }
-    let i = s.history.len()
-    while i > 0 {
+    let selected=std.num.min(s.generation.history_index,s.history.len()-1)
+    // Keep the selected record in a page of 100 rows, ordered newest first.
+    let upper=s.history.len()-((s.history.len()-1-selected)/100)*100
+    let lower=if upper>100 {upper-100} else {0u64}
+    if upper<s.history.len() {
+        row(mut f,.Center,mut y,36.0,card_item(.Button,"新しい履歴","","history",upper))
+    }
+    let i = upper
+    while i > lower {
         i -= 1
         let run = s.history[i]
         let item = card_item(.Item,"${run.operation}    ·    ${history_status(run)}",
@@ -59,7 +126,10 @@ priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
         item.selected = i == s.generation.history_index
         row(mut f,.Center,mut y,58.0,move item)
     }
-    let current = s.history[std.num.min(s.generation.history_index,s.history.len()-1)]
+    if lower>0 {
+        row(mut f,.Center,mut y,36.0,card_item(.Button,"古い履歴","","history",lower-1))
+    }
+    let current = s.history[selected]
     heading(mut f,.Right,mut side,current.operation)
     if s.generation.review is .Some(active) && (active.record.id == current.id ||
         (!s.generation.alternatives.is_empty() && active.record.job_id == current.job_id && current.status == "生成完了")) {
@@ -68,6 +138,13 @@ priv fn history_view(mut f: app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     paragraph(mut f,.Right,mut side,"${history_status(current)}    ·    ${current.tokens} tokens")
     paragraph(mut f,.Right,mut side,"${current.model}   ${current.quantization}")
     paragraph(mut f,.Right,mut side,"${current.duration_us/1000} ms   ·   ${current.tokens_sec.to_u64()} tok/s   ·   seed ${current.seed}")
+    if s.history_deferred.contains(current.id) {
+        if s.history_failed.get_view(current.id) is .Some(message) {
+            paragraph(mut f,.Right,mut side,message)
+            row(mut f,.Right,mut side,36.0,card_item(.Button,"詳細を再試行","","history-retry",std.num.min(s.generation.history_index,s.history.len()-1)))
+        } else {paragraph(mut f,.Right,mut side,"詳細を読み込んでいます…")}
+        return
+    }
     caption(mut f,.Right,mut side,"出力")
     paragraph(mut f,.Right,mut side,current.output)
     let chapter_info = current.operation == "章要約" || current.operation == "物語状態の更新"
@@ -97,14 +174,17 @@ priv fn record_run(mut s:AppState,disk:app.disk.Bus,run:studio.Generation) {
 }
 
 priv fn show_history(mut s:AppState,run:studio.Generation) {
+    if s.history_loaded==run.id {s.history_loaded.clear()}
+    let _=s.history_deferred.remove(run.id)
+    let _=s.history_failed.remove(run.id)
     for i in 0..s.history.len() {
         if s.history[i].id == run.id {
             s.history[i] = run.clone()
-            s.generation.history_index = i
+            if s.nav.page!=.History {s.generation.history_index = i}
             return
         }
     }
-    s.generation.history_index = s.history.len()
+    if s.nav.page!=.History || s.history.is_empty() {s.generation.history_index = s.history.len()}
     s.history.push(run.clone())
 }
 

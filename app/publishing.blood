@@ -1,7 +1,7 @@
 namespace app
 
 priv fn epub_fields() -> Vec<str> {
-    ["タイトル","サブタイトル","著者","言語","説明","出版社","表紙","口絵","奥付"]
+    ["タイトル","サブタイトル","著者","言語","説明","出版社","表紙","口絵","奥付","表紙代替文","口絵代替文"]
 }
 
 priv fn epub_setting(p:studio.Project, key:str) -> str {
@@ -18,10 +18,23 @@ pub fn publishing_view(mut f:app.ui.Frame, s:AppState, mut y:f64, mut side:f64) 
         let chapter = s.project.chapters[i]
         let count = if chapter.deferred_revision.is_empty() { "${std.text.grapheme_count(chapter.body)} 文字" } else { "本文未取得" }
         caption(mut f,.Center,mut y,"${i+1}   ${chapter.title}     ·     $count")
+        if chapter.title_ruby is .Some(title) {
+            let readings=""
+            for mark in title.marks {
+                if !readings.is_empty() { readings.push("、") }
+                readings.push("${mark.source}（${mark.text}）")
+            }
+            caption(mut f,.Center,mut y,if title.source==chapter.title { "章題ルビ：$readings" } else { "章題ルビ（変更済み・出版しない）：$readings" })
+        }
     }
     if s.dirty { button(mut f,.Center,mut y,"変更を保存","save",true) }
     else if !s.project.chapters.is_empty() {
-        pair(mut f,.Center,mut y,("TXT を書き出す","txt"),("Markdown を書き出す","markdown"))
+        pair(mut f,.Center,mut y,("TXT（再取り込み）","txt"),("Markdown（作品内）","markdown"))
+        paragraph(mut f,.Center,mut y,"再取り込み用の TXT は章の区切りを保持し、必要に応じて改ページ文字とタイトルのエスケープを使います。")
+        pair(mut f,.Center,mut y,("TXT（閲覧・提出）","txt-reading"),("Markdown（挿絵付き ZIP）","markdown-portable"))
+        paragraph(mut f,.Center,mut y,"閲覧・提出用 TXT は章題の改行と本文の見出し記号・字下げを保ち、実際の挿絵を代替文に置き換えます。再取り込み用の区切りは追加しません。")
+        paragraph(mut f,.Center,mut y,"挿絵付き Markdown は原稿と参照する PNG・JPEG・GIF だけを ZIP に同梱します。展開した manuscript.md と images フォルダーを一緒に移動してください。章題の改行は空白になります。")
+        caption(mut f,.Center,mut y,"TXT / Markdown はルビの親文字のみを出力します。ルビを保持するには EPUB または Project Package を利用してください。")
         button(mut f,.Center,mut y,"EPUB3 を書き出す","epub",true)
     }
     if !s.dirty {
@@ -34,6 +47,13 @@ pub fn publishing_view(mut f:app.ui.Frame, s:AppState, mut y:f64, mut side:f64) 
     if !s.published.is_empty() {
         caption(mut f,.Right,mut side,"最後に書き出したファイル")
         paragraph(mut f,.Right,mut side,s.published)
+        button(mut f,.Right,mut side,"別のフォルダーへコピー…","publication-copy",true)
+        button(mut f,.Right,mut side,"出力ファイルのパスをコピー…","publication-path",false)
+    }
+    if !s.publication_copy_result.is_empty() {
+        caption(mut f,.Right,mut side,"最後にコピーしたファイル")
+        paragraph(mut f,.Right,mut side,s.publication_copy_result)
+        button(mut f,.Right,mut side,"コピー先のパスをコピー…","publication-copy-path",false)
     }
     heading(mut f,.Center,mut y,"EPUB 出版設定")
     let direction = studio.get(s.project.meta,"EPUB 文字組み")
@@ -41,7 +61,13 @@ pub fn publishing_view(mut f:app.ui.Frame, s:AppState, mut y:f64, mut side:f64) 
     let mode = match direction { "縦書き" => "縦書き", "判別不能" => "判別不能（出力時は横書き）", _ => "横書き" }
     row(mut f,.Center,mut y,48.0,card_item(.Item,"文字組み",mode,"publish-direction",0))
     row(mut f,.Center,mut y,48.0,card_item(.Item,"本文内の目次ページ",if toc { "有効" } else { "無効" },"publish-toc",0))
-    caption(mut f,.Center,mut y,"表紙・口絵は PNG / JPEG のパスを指定します。")
+    caption(mut f,.Center,mut y,"ルビは原稿の目印から編集できます。親文字が変わったルビ、章題の変更で対応が外れたルビは出力しません。対応外の複雑なルビは取り込み時に括弧書きになります。")
+    caption(mut f,.Center,mut y,"表紙・口絵は PNG / JPEG のパスを指定します。代替文を空欄にすると「表紙」「口絵」と読み上げます。装飾画像は代替文なしで出力します。")
+    for i in 0u64..2u64 {
+        let label=["表紙","口絵"][i]
+        let decorative=studio.get(s.project.meta,"EPUB ${label}装飾")=="On"
+        row(mut f,.Center,mut y,48.0,card_item(.Item,"$label の読み上げ",if decorative { "装飾画像（読み上げない）" } else { "代替文または種類名" },"publish-decoration",i))
+    }
     let fields = epub_fields()
     for i in 0..fields.len() {
         let name = if fields[i] == "言語" { "言語（主言語を先頭に「、」区切り）" } else { fields[i].clone() }
@@ -64,9 +90,23 @@ pub fn publishing_action(mut b:Book,cmd:Action) -> bool needs {std.sys.Clock} fa
         if key == "表紙" || key == "口絵" {
             if !value.is_empty() && !std.path.is_abs(value) { fail store.Error { message:"画像の絶対パスを指定してください" } }
         }
+        let image_changed=(key == "表紙" || key == "口絵") && studio.get(b.work.project.meta,"EPUB $key")!=value
         studio.set(mut b.work.project.meta,"EPUB $key",value)
+        if !value.is_empty() && (key=="表紙代替文" || key=="口絵代替文") {
+            let label=if key=="表紙代替文" { "表紙" } else { "口絵" }
+            studio.set(mut b.work.project.meta,"EPUB ${label}装飾","Off")
+        }
         modified(mut b.work)
         dismiss(mut b)
+        if image_changed { notice(mut b.work,"画像を変更しました。保存前に代替文と装飾設定を確認してください。",false) }
+        return true
+    }
+    if cmd.id=="publish-decoration" && cmd.index<2 {
+        let label=["表紙","口絵"][cmd.index]
+        let key="EPUB ${label}装飾"
+        let decorative=studio.get(b.work.project.meta,key)=="On"
+        studio.set(mut b.work.project.meta,key,if decorative { "Off" } else { "On" })
+        modified(mut b.work)
         return true
     }
     if cmd.id == "publish-direction" {
@@ -79,6 +119,35 @@ pub fn publishing_action(mut b:Book,cmd:Action) -> bool needs {std.sys.Clock} fa
         let toc = studio.get(b.work.project.meta,"EPUB 目次") != "Off"
         studio.set(mut b.work.project.meta,"EPUB 目次",if toc { "Off" } else { "On" })
         modified(mut b.work)
+        return true
+    }
+    false
+}
+
+
+priv fn publication_transfer_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool fails {store.Error} {
+    if cmd.id=="publication-copy" {
+        if b.work.published.is_empty() { fail store.Error {message:"先に書き出しを行ってください"} }
+        b.work.publication_copy_source=b.work.published.clone()
+        let previous=if b.work.publication_copy_result.is_empty() { b.work.published.clone() } else { b.work.publication_copy_result.clone() }
+        let parent=std.path.parent_in(std.path.host_flavor(),previous) ?? ""
+        input(mut b,"完成品のコピー先フォルダー","export-folder",0,parent)
+        return true
+    }
+    if cmd.id=="apply" && b.work.nav.key=="export-folder" {
+        let destination=b.field.body.trim()
+        if !std.path.is_abs(destination) { fail store.Error {message:"コピー先のフォルダーの絶対パスを指定してください"} }
+        if b.work.publication_copy_source.is_empty() { fail store.Error {message:"コピーする出力ファイルを選択してください"} }
+        let source=std.mem.replace(mut b.work.publication_copy_source,"")
+        send_disk(mut b.work,disk,.CopyPublication {project_id:b.work.project.id.clone(),source:move source,destination})
+        dismiss(mut b)
+        return true
+    }
+    if cmd.id=="publication-path" || cmd.id=="publication-copy-path" {
+        let path=if cmd.id=="publication-path" { b.work.published.clone() } else { b.work.publication_copy_result.clone() }
+        if path.is_empty() { fail store.Error {message:"表示する出力ファイルがありません"} }
+        b.work.confirm_text=move path
+        dialog(mut b,"publication-path","出力ファイルのパス","",0)
         return true
     }
     false

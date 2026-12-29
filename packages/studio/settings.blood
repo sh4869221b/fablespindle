@@ -32,6 +32,7 @@ pub struct Settings {
     pub backup: bool = true
     pub font: str = "Noto Serif CJK JP"
     pub size: u32 = 19
+    pub ui_scale: u32 = 100
     pub line_height: u32 = 180
     pub wrap: bool = true
     pub projects: str = ""

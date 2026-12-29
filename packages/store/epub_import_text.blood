@@ -10,19 +10,27 @@ priv struct EpubText {
     title_only:bool = false
     chapter_boundary:bool = false
     chapters:Vec<studio.Chapter> = []
+    marks:Vec<studio.Mark> = []
+    title_ruby:Option<studio.RubyTitle> = .None
+    preserve_ruby:bool = true
     images:Set<str> = Set.new<str>()
     excluded:Set<u64> = Set.new<u64>()
     navigation_headings:Set<u64> = Set.new<u64>()
 }
 
-priv fn epub_trim(text:str,literal_start:bool=false,literal_end:u64=0) -> str {
-    let start = 0u64
-    let end = text.len()
-    while !literal_start && start < end {
+priv fn epub_trim_start(text:str,literal_start:bool) -> u64 {
+    let start=0u64
+    while !literal_start && start < text.len() {
         let b = text.byte(start)
         if b != 32 && b != 9 && b != 13 && b != 10 { break }
         start += 1
     }
+    start
+}
+
+priv fn epub_trim(text:str,literal_start:bool=false,literal_end:u64=0) -> str {
+    let start=epub_trim_start(text,literal_start)
+    let end=text.len()
     while end > start && end > literal_end {
         let b = text.byte(end-1)
         if b != 32 && b != 9 && b != 13 && b != 10 { break }
@@ -36,13 +44,30 @@ priv fn epub_blank(text:str) -> bool {
     true
 }
 
+priv fn epub_trimmed_rubies(out:EpubText,text:str) -> Vec<studio.Mark> {
+    let first=epub_trim_start(out.body,out.literal_start)
+    let marks=Vec.new<studio.Mark>()
+    for prior in out.marks {
+        if prior.start<first || prior.end<first { continue }
+        let mark=prior.clone()
+        mark.start-=first
+        mark.end-=first
+        if studio.ruby_valid(mark,text) { marks.push(move mark) }
+    }
+    marks
+}
+
 priv fn epub_flush(mut out:EpubText) {
     let text = epub_trim(out.body,out.literal_start,out.literal_end)
     let text = if epub_blank(text) { "" } else { move text }
     if !text.is_empty() || out.title_only {
-        out.chapters.push(studio.Chapter {id:"",title:out.chapter_title.clone(),body:text,status:"Draft"})
+        let marks=epub_trimmed_rubies(out,text)
+        out.chapters.push(studio.Chapter {id:"",title:out.chapter_title.clone(),body:text,status:"Draft",marks,title_ruby:move out.title_ruby})
+        out.title_ruby=.None
     }
     out.body.clear()
+    out.marks.clear()
+    out.title_ruby=.None
     out.literal_start = false
     out.literal_end = 0
     out.title_only = false
@@ -87,6 +112,78 @@ priv fn epub_chars(mut out:EpubText,text:str,verbatim:bool) {
             if out.pending_space && !out.body.ends_with(" ") && !out.body.ends_with("\n") { out.body.push(" ") }
             out.body.push_scalar(ch)
             out.pending_space = false
+        }
+    }
+}
+
+priv struct EpubRubyPart {base:str,reading:str}
+
+// Keep only simple, sequential parent/reading pairs. Unsupported grouped
+// annotations and nested structures continue through the legacy text walk.
+priv fn epub_ruby_text(nodes:[EpubNode],i:u64,root:bool=true) -> Option<str> {
+    let node=nodes[i]
+    if node.name.is_empty() { return .Some(node.value.clone()) }
+    if !root && (node.name=="rb" || node.name=="rt") { return .None }
+    if !(node.name is "rb" | "rt" | "span" | "b" | "i" | "em" | "strong" | "small" | "a") { return .None }
+    let text=""
+    for child in node.children {
+        let .Some(part)=epub_ruby_text(nodes,child,false) else { return .None }
+        text.push(part)
+    }
+    .Some(text)
+}
+
+priv fn epub_ruby_parts(nodes:[EpubNode],i:u64) -> Option<Vec<EpubRubyPart>> {
+    let parts=Vec.new<EpubRubyPart>()
+    let base=""
+    for child in nodes[i].children {
+        let node=nodes[child]
+        if node.name=="rp" { continue }
+        let .Some(text)=epub_ruby_text(nodes,child) else { return .None }
+        if node.name=="rt" {
+            let parent=epub_trim(base)
+            let reading=text.trim()
+            if parent.is_empty() || reading.is_empty() || parent.contains("\n") || parent.contains("\r") ||
+                reading.contains("\n") || reading.contains("\r") { return .None }
+            parts.push(EpubRubyPart {base:move base,reading})
+            base=""
+        } else { base.push(text) }
+    }
+    if parts.is_empty() || !epub_trim(base).is_empty() { return .None }
+    if !base.is_empty() { parts[parts.len()-1].base.push(base) }
+    .Some(parts)
+}
+
+priv fn epub_heading_text(nodes:[EpubNode],i:u64) -> str {
+    let node=nodes[i]
+    if node.name=="rp" { return "" }
+    if node.name=="ruby" {
+        if epub_ruby_parts(nodes,i) is .Some(parts) {
+            let text=""
+            for part in parts { text.push(part.base) }
+            return text
+        }
+    }
+    let text=node.value.clone()
+    for child in node.children { text.push(epub_heading_text(nodes,child)) }
+    if node.name=="rt" { "（$text）" } else { text }
+}
+
+priv fn epub_add_ruby(mut out:EpubText,parts:[EpubRubyPart]) {
+    for part in parts {
+        // Collapse edge whitespace as body text, outside the annotated range.
+        let first=epub_trim_start(part.base,false)
+        epub_chars(mut out,part.base[..first],false)
+        if out.pending_space && !out.body.is_empty() && !out.body.ends_with(" ") && !out.body.ends_with("\n") {
+            out.body.push(" ")
+        }
+        out.pending_space=false
+        let start=out.body.len()
+        epub_chars(mut out,part.base[first..],false)
+        let end=out.body.len()
+        if end>start {
+            out.marks.push(studio.Mark {id:"ruby${out.marks.len()}",kind:"Ruby",text:part.reading.clone(),
+                source:out.body[start..end].clone(),start,end})
         }
     }
 }
@@ -177,6 +274,9 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
         if literal { out.literal_end = out.body.len() }
         return
     }
+    if node.name=="ruby" && out.preserve_ruby && !verbatim && !code {
+        if epub_ruby_parts(nodes,i) is .Some(parts) { epub_add_ruby(mut out,parts); return }
+    }
     if epub_heading(node.name) {
         // Some EPUB2 documents put the destination anchor on an <a>
         // nested inside the heading, rather than on the heading itself.
@@ -187,14 +287,23 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
                 out.chapter_boundary = true
             }
         }
-        let label = epub_node_text(nodes,i).trim()
+        let label = epub_heading_text(nodes,i).trim()
         let repeated_title = !out.title_only && !epub_blank(label) && epub_blank(out.body) && label == out.chapter_title
         if repeated_title && out.chapter_boundary && !out.navigation_headings.contains(i) {
             out.title_only = true
         }
         epub_break(mut out,true)
         let start = out.body.len()
+        let mark_start=out.marks.len()
         let inline = Map.new<u64,str>()
+        if repeated_title && out.preserve_ruby {
+            let title=EpubText {chapter_title:""}
+            for child in node.children { epub_text_walk(nodes,child,base,inline,mut title,verbatim,code,in_chapter)? }
+            let text=epub_trim(title.body,title.literal_start,title.literal_end)
+            if text==out.chapter_title && !title.marks.is_empty() {
+                out.title_ruby=.Some(studio.RubyTitle {source:text.clone(),marks:epub_trimmed_rubies(title,text)})
+            }
+        }
         for child in node.children {
             if repeated_title { epub_heading_images(nodes,child,base,mut out)? }
             else { epub_text_walk(nodes,child,base,inline,mut out,verbatim,code,in_chapter)? }
@@ -208,6 +317,10 @@ priv fn epub_text_walk(nodes:[EpubNode],i:u64,base:str,boundaries:Map<u64,str>,m
             }
             let markers = ["#","##","###","####","#####","######"]
             out.body = "${out.body[..start]}${markers[level]} ${out.body[start..]}"
+            for m in mark_start..out.marks.len() {
+                out.marks[m].start+=markers[level].len()+1
+                out.marks[m].end+=markers[level].len()+1
+            }
         }
         epub_break(mut out,true)
         return
@@ -254,7 +367,7 @@ priv fn epub_anchor(nodes:[EpubNode],anchor:str) -> Option<u64> {
 
 // Publishing uses the first supported image, but the entire section will
 // be excluded from the manuscript walk. Check every local image here.
-priv fn epub_illustrations(document:[EpubNode],at:u64,base:str,mut images:Set<str>,mut selected:str) fails {Error} {
+priv fn epub_illustrations(document:[EpubNode],at:u64,base:str,mut images:Set<str>,mut selected:str,mut description:Option<str>) fails {Error} {
     let node = document[at]
     if node.name == "img" || node.name == "image" {
         let src = epub_image_source(node)
@@ -262,10 +375,20 @@ priv fn epub_illustrations(document:[EpubNode],at:u64,base:str,mut images:Set<st
         let target = epub_ref(base,src)?.path
         let _ = images.insert(target.clone())
         let ext = std.text.lower((try std.path.extension(target)).ok() ?? "")
-        if selected.is_empty() && (ext == "jpg" || ext == "jpeg" || ext == "png") { selected = move target }
+        if selected.is_empty() && (ext == "jpg" || ext == "jpeg" || ext == "png") {
+            selected = move target
+            // Empty alt is an explicit decorative choice; a missing
+            // attribute leaves the application's existing role label.
+            for attr in node.attrs {
+                if attr.key == "alt" || (node.name == "image" && attr.key == "aria-label") {
+                    description = .Some(attr.value.clone())
+                    break
+                }
+            }
+        }
     }
     for child in node.children {
-        epub_illustrations(document,child,base,mut images,mut selected)?
+        epub_illustrations(document,child,base,mut images,mut selected,mut description)?
     }
 }
 
@@ -322,7 +445,7 @@ priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,
         return
     }
     if colophon {
-        let part = EpubText {chapter_title:"奥付"}
+        let part = EpubText {chapter_title:"奥付",preserve_ruby:false}
         epub_text_walk(nodes,i,base,Map.new<u64,str>(),mut part,false)?
         for image in part.images.items_view() { let _ = sections.images.insert(image.clone()) }
         let value = epub_trim(part.body)
@@ -338,10 +461,13 @@ priv fn epub_sections(nodes:[EpubNode],i:u64,mut sections:EpubSections,base:str,
     }
     if cover || front {
         let image = ""
-        epub_illustrations(nodes,i,base,mut sections.images,mut image)?
+        let description:Option<str> = .None
+        epub_illustrations(nodes,i,base,mut sections.images,mut image,mut description)?
         if !image.is_empty() {
             let key = if cover { "EPUB 表紙" } else { "EPUB 口絵" }
             studio.set(mut meta,key,std.path.join(folder,image))
+            studio.set(mut meta,"${key}代替文",description ?? "")
+            studio.set(mut meta,"${key}装飾",if description == .Some("") { "On" } else { "Off" })
             let _ = sections.excluded.insert(i)
             return
         }
@@ -387,7 +513,7 @@ priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:stud
         let heads = if !sections.h1.is_empty() { sections.h1 } else { sections.h2 }
         if !doc_toc || heads.len()>1 {
             for i in heads {
-                let name = epub_node_text(document,i).trim()
+                let name = epub_heading_text(document,i).trim()
                 if !name.is_empty() { let _ = boundaries.insert(i,name) }
             }
         }
@@ -402,7 +528,28 @@ priv fn epub_chapters(document:[EpubNode],item:EpubItem,toc:[EpubToc],mut p:stud
     epub_flush(mut out)
     if boundaries.is_empty() && !doc_toc && out.chapters.len() == 1 {
         let (_,detected) = import_layout(out.chapters[0].body,false,out.chapter_title)
-        if detected.len()>1 { out.chapters = detected }
+        if detected.len()>1 {
+            // The text fallback can split ordinary prose into numbered
+            // chapters. Transfer annotations only to exact source slices.
+            let original=out.chapters[0]
+            let cursor=0u64
+            for chapter in mut detected {
+                if chapter.body.is_empty() { continue }
+                let offset=original.body[cursor..].find(chapter.body) ?? continue
+                let first=cursor+offset
+                let last=first+chapter.body.len()
+                for prior in original.marks {
+                    if prior.start>=first && prior.end<=last {
+                        let mark=prior.clone()
+                        mark.start-=first
+                        mark.end-=first
+                        chapter.marks.push(move mark)
+                    }
+                }
+                cursor=last
+            }
+            out.chapters = detected
+        }
     }
     for chapter in mut out.chapters {
         studio.set(mut chapter.outline,"EPUB 元ファイル",item.path)

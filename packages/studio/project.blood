@@ -56,6 +56,24 @@ pub struct Mark {
     pub start:u64
     pub end:u64
     pub color:u32 = 0
+    // Ruby annotations retain the exact parent text. A changed range
+    // never silently inherits its previous reading.
+    pub source:str = ""
+}
+
+@derive(std.Json)
+pub struct RubyTitle {
+    pub source:str
+    pub marks:Vec<Mark>
+}
+
+pub fn ruby_valid(m:Mark,body:str) -> bool {
+    m.kind=="Ruby" && !m.source.is_empty() && !m.text.is_empty() &&
+        m.start<m.end && m.end<=body.len() &&
+        body.is_char_boundary(m.start) && body.is_char_boundary(m.end) &&
+        body[m.start..m.end]==m.source &&
+        !m.source.contains("\n") && !m.source.contains("\r") &&
+        !m.text.contains("\n") && !m.text.contains("\r")
 }
 
 @derive(std.Json)
@@ -84,6 +102,7 @@ pub struct Chapter {
     // reference makes body authoritative, including a deliberately empty one.
     pub deferred_revision: str = ""
     pub marks: Vec<Mark> = []
+    pub title_ruby:Option<RubyTitle> = .None
     pub analyzed: bool = false
     pub outline: Vec<Field> = []
     pub outline_refs:Vec<PlanReference> = []

@@ -1,6 +1,20 @@
 namespace app
 
 priv fn send_disk(mut s: AppState, disk: app.disk.Bus, move task: app.disk.Request) {
+    if task is .Settings(prefs) {
+        // The single disk worker replies in submission order. Preserve the
+        // last acknowledgement while newer choices are still being saved.
+        if !app.disk.submit(disk,.Settings(prefs.clone())) {
+            notice(mut s,"設定を保存できません。保存処理が終了しています。変更は反映していません。",true)
+            return
+        }
+        if s.settings_pending==0 { s.saved_settings=.Some(move s.settings) }
+        s.settings=prefs.clone()
+        s.pending+=1
+        s.settings_pending+=1
+        notice(mut s,"環境設定を保存中…",false)
+        return
+    }
     if app.disk.submit(disk,move task) { s.pending += 1 }
     else { notice(mut s,"保存処理が終了しています",true) }
 }
@@ -55,7 +69,18 @@ priv fn persistent_project(s:AppState) -> studio.Project {
 priv fn write_draft(mut s:AppState,disk:app.disk.Bus) {
     let project = persistent_project(s)
     let decisions = draft_decisions(s)
-    send_disk(mut s,disk,.Draft {project:move project,decisions:move decisions})
+    if app.disk.submit(disk,.Draft {project:move project,decisions:move decisions}) { s.pending += 1 }
+    else { save_failure(mut s,"下書きを記録できません。保存処理が終了しています") }
+}
+
+priv fn save_failure(mut s:AppState,message:str) {
+    s.save_exit = s.save_exit || s.quitting
+    s.quitting = false
+    s.dirty = true
+    s.due = 0
+    s.save_failure = message.clone()
+    report_error(mut s,ErrorNotice {kind:.Save,target:s.project.id.clone(),operation:"「${s.project.title}」の原稿保存",
+        detail:message.clone(),guidance:"未保存の編集を保持しています。コマンドの「保存失敗からの復旧・別フォルダーへの救出」を開き、保存を再試行するか救出先を選んでください。"})
 }
 
 priv fn write_work(mut s: AppState, disk: app.disk.Bus, backup: bool, archive:bool=false) {
@@ -65,8 +90,7 @@ priv fn write_work(mut s: AppState, disk: app.disk.Bus, backup: bool, archive:bo
     let decisions = draft_decisions(s)
     s.due = 0
     if !app.disk.submit(disk,.Save { project:move copy, existing, backup, archive, decisions:move decisions }) {
-        s.quitting = false
-        notice(mut s,"保存処理が終了しています。未保存の変更を保持しています",true)
+        save_failure(mut s,"保存処理が終了しています。未保存の変更を保持しています")
         return
     }
     s.pending += 1
@@ -113,6 +137,8 @@ priv fn opened(mut b: Book, mut l: app.layout.Layout, move project: studio.Proje
     b.work.generation = GenerationManager {}
     resume_proposal(mut b.work)
     b.work.published = ""
+    b.work.publication_copy_source.clear()
+    b.work.publication_copy_result.clear()
     if !b.work.history.is_empty() { b.work.generation.history_index = b.work.history.len()-1 }
     b.work.dirty = false
     b.work.due = 0
@@ -129,6 +155,7 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
         any = true
         b.work.pending -= 1
         match move value {
+            .Listed(result) => listed(mut b,move result),
             .StyleAnalyzed {project_id,draft} => {
                 if b.work.project.id == project_id {
                     b.work.style.pending = false
@@ -184,8 +211,9 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                     j.error = message.clone()
                     unlock(mut b.work,j)
                     remember_job(mut b.work,disk,j)
+                    report_job_error(mut b.work,j,message)
                 }
-                notice(mut b.work,message,true)
+                else { notice(mut b.work,message,true) }
             },
             .RescueSaved(message) => {
                 b.work.opening = false
@@ -196,6 +224,8 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 notice(mut b.work,"元の設定を退避し、環境設定を修復しました。再起動して確認してください。",false)
             },
             .RecoveryOnly {destination,message,works,settings_damaged} => {
+                b.work.errors.retain({e => e.kind!=.Startup})
+                b.work.library_startup = .Ready
                 b.work.opening = false
                 b.work.recovery_root = move destination
                 b.work.library = move works
@@ -203,7 +233,16 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.storage_warning = message.clone()
                 notice(mut b.work,message,true)
             },
+            .StartFailed {root,locked,message} => {
+                b.work.library_startup = .Blocked {root:root.clone(),locked,message:message.clone()}
+                b.work.opening = false
+                b.work.queue_active = false
+                report_error(mut b.work,ErrorNotice {kind:.Startup,target:root.clone(),operation:"本棚を開く",
+                    detail:message.clone(),guidance:"本棚の画面で保存先を確認し、読み直してください。"})
+            },
             .Started { jobs,root,prefs,works,warning,open_id } => {
+                resolve_errors(mut b.work,.Startup,root)
+                b.work.library_startup = .Ready
                 b.work.jobs = move jobs
                 b.work.root = move root
                 b.work.recovery_root.clear()
@@ -235,7 +274,7 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                     b.quit_form = .Some(move updated)
                 }
                 b.work.directory = move directory
-                b.work.history = move history
+                install_history(mut b.work,move history)
                 b.work.library = move works
                 b.work.recovery = move recovery
                 b.work.opening = false
@@ -283,15 +322,45 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 refresh_search(mut b.work,disk)
                 b.work.library = move works
                 if b.work.project.id == id {
+                    resolve_errors(mut b.work,.Save,id)
+                    b.work.save_failure.clear()
+                    b.work.save_exit = false
                     b.work.directory = move directory
                     for g in mut b.work.history { if decisions.contains(g.id) { g.in_draft = false } }
-                    if !warning.is_empty() { notice(mut b.work,warning,true) }
+                    if !warning.is_empty() {
+                        b.work.quitting = false
+                        b.quit_form = .None
+                        notice(mut b.work,warning,true)
+                    }
                     else if !archive.is_empty() {
                         b.work.backup_path = move archive
                         dialog(mut b,"archive","保存したバックアップ","",0)
                         notice(mut b.work,"バックアップを作成しました",false)
                     } else if !b.work.dirty { notice(mut b.work,"保存済み",false) }
                 }
+            },
+            .SaveFailed {message,draft_saved,manuscript_saved} => {
+                b.quit_form = .None
+                if manuscript_saved {
+                    resolve_errors(mut b.work,.Save,b.work.project.id)
+                    b.work.save_failure.clear()
+                    b.work.save_exit = false
+                    b.work.quitting = false
+                    notice(mut b.work,message,true)
+                } else {
+                    let detail = if draft_saved { "下書きは記録済みです。保存稿の更新は完了していません。\n$message" }
+                        else { "今回の下書き・保存稿の更新は完了していません。\n$message" }
+                    save_failure(mut b.work,detail)
+                    if b.mode != .Form { dialog(mut b,"save-recovery","保存できませんでした","",0) }
+                }
+            },
+            .EmergencyExported(result) => {
+                b.work.opening = false
+                b.work.emergency_report = "救出資料を保存しました。\n${result.path}"
+                if !result.warnings.is_empty() { b.work.emergency_report.push("\n${std.text.join(result.warnings,"\n")}") }
+                b.work.emergency_report.push("\n元の作品には未保存の変更があります。")
+                dialog(mut b,"save-recovery","未保存の編集を保護","",0)
+                notice(mut b.work,"救出資料を保存しました",false)
             },
             .Removed { id,works,warning } => {
                 refresh_search(mut b.work,disk)
@@ -300,6 +369,10 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 if b.work.project.id == id {
                     b.work.project = studio.Project { id:"",title:"" }
                     b.work.history.clear()
+                    b.work.history_deferred.clear()
+                    b.work.history_pending.clear()
+                    b.work.history_loaded.clear()
+                    b.work.history_failed.clear()
                     b.work.directory.clear()
                     editor_for(mut b,mut l,0)
                 }
@@ -308,7 +381,25 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 if warning.is_empty() { notice(mut b.work,"本棚から削除しました",false) }
                 else { notice(mut b.work,"本棚から削除しました。$warning",true) }
             },
+            .SettingsFailed(message) => {
+                b.work.settings_pending-=1
+                if b.work.settings_pending==0 {
+                    let .Some(previous)=std.mem.replace(mut b.work.saved_settings,.None) else {assert false;continue}
+                    b.work.settings=move previous
+                    if b.work.nav.model>=b.work.settings.registered.len() {b.work.nav.model=0}
+                }
+                if b.quit_form.is_some() {restore_quit_form(mut b)}
+                b.work.quitting=false
+                notice(mut b.work,"設定を保存できませんでした。$message 保存済みの設定を確認し、再度変更してください。",true)
+            },
             .Preferences {prefs,warning} => {
+                b.work.settings_pending-=1
+                if b.work.settings_pending>0 {
+                    b.work.saved_settings=.Some(move prefs)
+                    if !warning.is_empty() {notice(mut b.work,warning,true)}
+                    continue
+                }
+                b.work.saved_settings=.None
                 if b.quit_form is .Some(form) {
                     let updated = form.clone()
                     updated.saved = true
@@ -329,15 +420,21 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
             .BatchPublished(job) => {
                 let i = receive_checkpoint(mut b.work,disk,job)
                 if i >= b.work.jobs.len() { continue }
-                if job.status == "Failed" { notice(mut b.work,job.error,true) }
+                if job.status == "Failed" { report_job_error(mut b.work,job,job.error) }
                 else if job.status == "Completed" {
+                    resolve_errors(mut b.work,.Job,job.id)
                     refresh_search(mut b.work,disk)
                     notice(mut b.work,"一括制作の作品が完成しました",false)
                 } else if job.status == "Paused" && !job.error.is_empty() { notice(mut b.work,job.error,false) }
                 else if b.work.jobs[i].status == "Paused" { notice(mut b.work,"出力済みのファイルを残して一時停止しました",false) }
                 else if b.work.jobs[i].status == "Cancelled" { notice(mut b.work,"残りの形式の出力を取り消しました",false) }
             },
+            .PublicationCopied {project_id,path} => {
+                if project_id==b.work.project.id { b.work.publication_copy_result=path.clone() }
+                notice(mut b.work,"出力ファイルをコピーしました：$path",false)
+            },
             .Published { job,path } => {
+                resolve_errors(mut b.work,.Job,job.id)
                 let i = studio.job_index(b.work.jobs,job.id)
                 if job.project_id == b.work.project.id { b.work.published = move path }
                 if i < b.work.jobs.len() { b.work.jobs[i] = move job }
@@ -345,10 +442,23 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 notice(mut b.work,"書き出しが完了しました",false)
             },
             .Drafted => {
+                if !b.work.save_failure.is_empty() {
+                    b.work.save_failure = "下書きは記録済みです。保存稿の更新はまだ完了していません。"
+                }
                 if b.work.dirty { notice(mut b.work,"下書きを記録しました  ·  Ctrl S で保存",false) }
             },
+            .HistoryDetail(record) => install_history_detail(mut b.work,move record),
+            .HistoryUnavailable {project_id,id,message} => {
+                if b.work.project.id==project_id {
+                    let _=b.work.history_pending.remove(id)
+                    if b.work.history_deferred.contains(id) {
+                        let _=b.work.history_failed.insert(id.clone(),message.clone())
+                        notice(mut b.work,message,true)
+                    }
+                }
+            },
             .Discarded(history) => {
-                b.work.history = move history
+                install_history(mut b.work,move history)
                 notice(mut b.work,"保存済みの作品を使用します",false)
             },
             .Protected(cmd) => {
@@ -359,8 +469,35 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.snapshots = move paths
                 dialog(mut b,"snapshots","作品を復元","",0)
             },
-            .BackupSettings(prefs) => {
-                b.work.backup_prefs = .Some(move prefs)
+            .BackupPrepared(target) => {
+                b.work.backup_target=.Some(move target)
+                dialog(mut b,"backup_confirm","別フォルダーへのバックアップ","",0)
+            },
+            .ExternalBackupDone(path) => {
+                b.work.backup_path=move path
+                notice(mut b.work,"バックアップを検査して保存しました",false)
+                dialog(mut b,"archive","保存したバックアップ","",0)
+            },
+            .BackupList(paths) => {
+                b.work.snapshots=move paths
+                notice(mut b.work,"バックアップ候補を取得しました",false)
+                dialog(mut b,"snapshots","作品を復元","",0)
+            },
+            .PreviousPreferences {prefs,warning} => {
+                b.work.backup_prefs=.Some(move prefs)
+                b.work.backup_warning=move warning
+                dialog(mut b,"prefs_confirm","直前の環境設定へ戻す","",0)
+            },
+            .RestoredPreferences {prefs,warning} => {
+                b.work.opening=false
+                b.work.settings=move prefs
+                b.work.storage_warning=warning.clone()
+                notice(mut b.work,if warning.is_empty() {"環境設定を復元しました"} else {warning.clone()},!warning.is_empty())
+            },
+            .BackupInspected(info) => {
+                b.work.backup_prefs = .Some(info.settings.clone())
+                b.work.backup_warning = info.warning.clone()
+                b.work.backup_info=.Some(move info)
                 notice(mut b.work,"復元元を確認しました",false)
                 dialog(mut b,"restore","別の作品として復元","",0)
             },
@@ -375,9 +512,9 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.importing = false
                 if b.work.opening { b.focus_changed = true }
                 b.work.opening = false
-                b.work.quitting = false
                 b.work.queue_active = false
-                if saving { b.work.dirty = true }
+                if saving { save_failure(mut b.work,message) }
+                else { b.work.quitting = false }
                 notice(mut b.work,message,true)
             }
         }
@@ -389,12 +526,33 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
     needs { std.sys.Clock, std.sys.Random, std.sys.Fs } fails { store.Error } {
     if b.work.nav.dialog == "commands" { dismiss(mut b) }
     if cmd.id == "about" { dialog(mut b,"about","FableSpindle について","",0); return }
+    if cmd.id=="window-controls" { dialog(mut b,"window-controls","ウィンドウ操作","",0); return }
+    if cmd.id=="window-close" { request_quit(mut b); return }
+    if cmd.id is "window-move" | "window-resize" {
+        notice(mut b.work,"ポインターでボタンを押したままドラッグしてください。キーボードではデスクトップの移動・サイズ変更操作を使えます。",false)
+        return
+    }
+    if cmd.id == "error-notices" { dialog(mut b,"error-notices","エラーと対処","",0); return }
+    if b.work.nav.dialog=="error-notices" {
+        if cmd.id=="error-ack" { b.work.errors.retain({e => e.id!=cmd.index}) }
+        else if cmd.id=="dismiss" { dismiss(mut b) }
+        return
+    }
     if cmd.id == "search" && b.work.nav.page == .Library {
         queue(mut b.work,"library_search",0)
         return
     }
     if b.work.opening { return }
+    if b.work.library_startup is .Blocked {..} {
+        if cmd.id == "library-retry" {
+            b.work.library_startup = .Loading
+            b.work.opening = true
+            send_disk(mut b.work,disk,.Start)
+        }
+        return
+    }
     if !b.work.recovery_root.is_empty() {
+        if (b.work.nav.key=="restore_path" || b.work.nav.key=="restore_folder") && file_picker_action(mut b,disk,cmd)? {return}
         if cmd.id == "dismiss" { dismiss(mut b); return }
         if cmd.id == "rescue_saved" || cmd.id == "rescue_draft" {
             if cmd.index >= b.work.library.len() {return}
@@ -433,8 +591,8 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
             send_disk(mut b.work,disk,.OpenRecovered)
             return
         }
-        if cmd.id == "restore_menu" || cmd.id == "restore_path" || cmd.id == "restore_last" ||
-            (cmd.id == "apply" && b.work.nav.key == "restore_path") ||
+        if cmd.id == "restore_menu" || cmd.id=="restore_folder" || cmd.id=="restore_at" || cmd.id == "restore_path" || cmd.id == "restore_last" ||
+            (cmd.id == "apply" && (b.work.nav.key == "restore_path" || b.work.nav.key=="restore_folder")) ||
             (cmd.id == "restore_copy" && b.work.nav.dialog == "restore") {
             let _ = recovery_action(mut b,mut l,disk,cmd)
             return
@@ -450,8 +608,18 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         b.work.action = Action { id:"analyze",name:mode,index:if selected { 2 } else if cmd.id == "analyze-chapter" { 1 } else { 0 } }
         return
     }
+    if cmd.id == "history-retry" {
+        if cmd.index < b.work.history.len() {
+            let id=b.work.history[cmd.index].id.clone()
+            let _=b.work.history_failed.remove(id)
+            request_history(mut b.work,disk,id)
+        }
+        return
+    }
     if cmd.id == "history" {
+        if cmd.index >= b.work.history.len() {return}
         b.work.generation.history_index = cmd.index
+        request_history(mut b.work,disk,b.work.history[cmd.index].id.clone())
         app.ui.scroll(mut b.work.frame,.Right,-1.0e9)
         if b.work.frame.width < 900.0 { b.work.frame.narrow_right = true }
         return
@@ -478,7 +646,8 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         if b.work.nav.dialog == "plan-review" { resolve_plan(mut b,disk,cmd.id)? }
         return
     }
-    if file_picker_action(mut b,cmd)? { return }
+    if file_picker_action(mut b,disk,cmd)? { return }
+    if publication_transfer_action(mut b,disk,cmd)? { return }
     if publishing_action(mut b,cmd)? { return }
     if recovery_action(mut b,mut l,disk,cmd) { return }
     if vision_accept(mut b,disk,cmd)? { return }
@@ -516,7 +685,7 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
     if launch_production(mut b,disk,cmd)? { return }
     if rewrite_action(mut b,models,disk,cmd)? { return }
     if generation_action(mut b,mut l,models,disk,cmd)? { return }
-    if cmd.id == "txt" || cmd.id == "markdown" || cmd.id == "epub" || cmd.id == "package" || cmd.id == "map-export" {
+    if cmd.id == "txt" || cmd.id == "txt-reading" || cmd.id == "markdown" || cmd.id == "markdown-portable" || cmd.id == "epub" || cmd.id == "package" || cmd.id == "map-export" {
         if b.work.pending > 0 || b.work.dirty { fail store.Error { message:"保存が完了してから書き出してください" } }
         let map = cmd.id == "map-export"
         let format = if map { ["json","markdown","svg","png"][cmd.index].clone() } else { cmd.id.clone() }
@@ -617,7 +786,7 @@ priv fn tick(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk:
             else if cmd.id == "quit-form-discard" {
                 b.quit_confirm = false
                 dismiss(mut b)
-                b.work.quitting = true
+                request_quit(mut b)
             } else if cmd.id == "quit-form-apply" {
                 if b.work.pending != 0 || b.work.opening {
                     notice(mut b.work,"処理が終了してから反映・保存してください",true)
@@ -661,6 +830,7 @@ priv fn tick(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk:
         }
         changed = true
     }
+    if request_visible_history(mut b.work,disk) {changed = true}
     if process_jobs(mut b,mut l,models,disk) { changed = true }
     if request_comparison(mut b.work,disk) { changed = true }
     if b.work.dirty && (b.work.quitting || (b.work.due != 0 && std.perf.now_ns() >= b.work.due)) {
@@ -670,6 +840,11 @@ priv fn tick(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk:
             write_draft(mut b.work,disk)
             if b.work.quitting { b.work.dirty = false }
         }
+        changed = true
+    }
+    if b.work.save_exit && !b.work.quitting && !b.work.save_failure.is_empty() &&
+        b.mode != .Form && b.work.nav.dialog.is_empty() && !b.work.opening {
+        dialog(mut b,"save-recovery","保存できませんでした","",0)
         changed = true
     }
     changed

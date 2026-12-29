@@ -91,7 +91,7 @@ priv fn migrate() needs { sql.Db } fails { sql.Error, Error } {
             let _ = tx.exec(sql.frag("CREATE INDEX generations_by_project ON generations(project_id, created, id)"))?
             let _ = tx.exec(sql.frag("PRAGMA user_version = 1"))?
         })?
-    } else if version < 1 || version > 5 {
+    } else if version < 1 || version > 6 {
         fail Error { message: "対応していないDBのバージョンです: ${version}" }
     }
     if version <= 1 {
@@ -117,6 +117,9 @@ priv fn migrate() needs { sql.Db } fails { sql.Error, Error } {
             let _ = tx.exec(sql.frag("PRAGMA user_version = 5"))?
         })?
     }
+    if version <= 5 {
+        sql.tx_write(|mut tx:sql.Tx| -> () {migrate_history_headers(mut tx)?})?
+    }
 }
 
 pub fn open(root: str) -> ProjectStore needs { std.sys.Fs, std.sys.Clock } fails { Error } {
@@ -124,6 +127,10 @@ pub fn open(root: str) -> ProjectStore needs { std.sys.Fs, std.sys.Clock } fails
     let s = ProjectStore { root: std.path.normalize(root) }
     ensure_dir(std.path.join(s.root, "batches"))?
     try {
+        if std.sys.Fs.exists(db_path(s))? {
+            let version=provide {sql.sqlite.Open(db_path(s),.{})} {sql.scalar<i64>("PRAGMA user_version",[])?}
+            backup_before_migration(s,version)?
+        }
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
             migrate()?
@@ -138,6 +145,7 @@ pub fn open(root: str) -> ProjectStore needs { std.sys.Fs, std.sys.Clock } fails
     } catch {
         Error { message } => fail Error { message: message },
         std.json.Bad { at, .. } => fail Error { message: "構造化データが不正です: ${at}" },
+        std.sys.IoError {path,kind} => fail Error {message:"データベースを開けませんでした: $path（$kind）"},
         e => fail Error { message: "データベースを開けませんでした: ${e}" }
     }
     s

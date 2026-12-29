@@ -10,10 +10,13 @@ priv fn template_list(mut f:app.ui.Frame,p:studio.Settings,mut y:f64) {
         let count = studio.get(t.fields,"作品数")
         let chapters = studio.get(t.fields,"章数")
         row(mut f,.Overlay,mut y,56.0,card_item(.Item,t.name,"$mode　$count 作品 · 各 $chapters 章","template-pick",i))
+        row(mut f,.Overlay,mut y,34.0,card_item(.Menu,"テンプレート名を変更","","rename-template",i))
+        row(mut f,.Overlay,mut y,34.0,card_item(.Menu,"テンプレートを削除","","delete-template",i))
     }
 }
 
 priv fn template_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool fails {store.Error} {
+    if manage_template(mut b,disk,cmd)? {return true}
     if cmd.id == "template-save" {
         let name = studio.get(batch_options(b.work),"一括制作名")
         input(mut b,"制作条件のテンプレート名","template-name",0,name)
@@ -52,5 +55,50 @@ priv fn template_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool fails {
     p.batch_templates.push(studio.BatchTemplate {name,fields})
     dismiss(mut b)
     send_disk(mut b.work,disk,.Settings(move p))
+    true
+}
+
+priv fn manage_template(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool fails {store.Error} {
+    let applying=cmd.id=="apply" || cmd.id=="confirm"
+    let action=if applying {b.work.nav.key.clone()} else {cmd.id.clone()}
+    if !(action is "rename-prompt" | "delete-prompt" | "rename-template" | "delete-template") {return false}
+    if b.work.settings_pending>0 {fail store.Error {message:"設定の保存完了をお待ちください"}}
+    let deleting=action.starts_with("delete-")
+    let prompt=action.ends_with("-prompt")
+    let i=if applying {b.work.nav.index} else {cmd.index}
+    let p=b.work.settings.clone()
+    if i>=(if prompt {p.prompts.len()} else {p.batch_templates.len()}) {return true}
+    let name=if prompt {p.prompts[i].name.clone()} else {p.batch_templates[i].name.clone()}
+    let purpose=if prompt {p.prompts[i].purpose.clone()} else {"一括制作"}
+    let key="Prompt / $purpose"
+    let active=prompt && studio.get_view(p.options,key)==name
+    if !applying {
+        let title="$purpose · $name"
+        if deleting {
+            let impact=if active {"選択中です。次回から標準の指示だけを使います。"} else {"現在の選択や編集中の条件は維持します。"}
+            b.work.confirm_text="「$title」を削除します。$impact 既存ジョブ・生成履歴・過去のバックアップに保存済みの内容は変わりません。"
+            dialog(mut b,"confirm","削除の確認",action,i)
+        } else {
+            input(mut b,if active {"$title（選択を維持）を改名"} else {"$title を改名"},action,i,name)
+        }
+        return true
+    }
+    if deleting!=(cmd.id=="confirm") {return true}
+    let next=if deleting {""} else {b.field.body.trim()}
+    if !deleting && next.is_empty() {fail store.Error {message:"名前を入力してください"}}
+    if prompt {
+        if deleting {let _=p.prompts.try_remove(i)}
+        else {
+            if name!=next && p.prompts.any({t=>t.purpose==purpose && t.name==next}) {fail store.Error {message:"同じ用途にその名前の指示があります"}}
+            p.prompts[i].name=next.clone()
+        }
+        if active {studio.set(mut p.options,key,next)}
+    } else if deleting {let _=p.batch_templates.try_remove(i)}
+    else {
+        if name!=next && p.batch_templates.any({t=>t.name==next}) {fail store.Error {message:"同じ名前のテンプレートがあります"}}
+        p.batch_templates[i].name=move next
+    }
+    send_disk(mut b.work,disk,.Settings(move p))
+    if b.work.settings_pending>0 {dismiss(mut b)}
     true
 }

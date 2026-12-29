@@ -40,6 +40,18 @@ priv fn access_nodes(b: Book, focus: bool) -> Vec<app.a11y.Node> {
     // manuscript cannot resolve to a background control while a dialog is open.
     let modal = !b.work.nav.dialog.is_empty()
     let group = if modal { "dialog" } else { "item" }
+    let nav=b.work.nav
+    let scope="${b.work.project.id}:${page_index(nav.page)}:${nav.dialog}:${nav.key}:${nav.title}:${nav.index}:${nav.chapter}:${nav.entity}:${nav.model}"
+    if nav.page==.Library || nav.page==.Project {
+        for project in b.work.library { scope.push(":${project.id.len()}:${project.id}") }
+    }
+    if nav.page==.Jobs {
+        for job in b.work.jobs { scope.push(":${job.id.len()}:${job.id}") }
+    }
+    for chapter in b.work.project.chapters { scope.push(":${chapter.id.len()}:${chapter.id}") }
+    for entity in b.work.project.entities { scope.push(":${entity.id.len()}:${entity.id}") }
+    let allowed=!composing(b) && !b.work.quitting && !b.work.opening && b.quit_form.is_none()
+    let zoom=interface_scale(b.work.settings)
     for i in 0..f.items.len() {
         let widget = f.items[i]
         if (widget.area == .Overlay) != modal { continue }
@@ -48,7 +60,8 @@ priv fn access_nodes(b: Book, focus: bool) -> Vec<app.a11y.Node> {
         let state = app.a11y.VISIBLE
         if app.ui.visible(f,i) { state |= app.a11y.SHOWING }
         if app.ui.selectable(f,i) {
-            state |= interactive
+            if allowed { state |= interactive }
+            else {state |= app.a11y.FOCUSABLE}
             if focus && (f.focus == i || (target && (widget.role == .Paper || (widget.role == .Entry && widget.selected)))) {
                 state |= app.a11y.FOCUSED
             }
@@ -73,11 +86,48 @@ priv fn access_nodes(b: Book, focus: bool) -> Vec<app.a11y.Node> {
                 anchor = offsets.1
             }
         }
-        nodes.push(app.a11y.Node {path,role,name:widget.name.clone(),state,value,caret,anchor})
+        let r=app.ui.bounds(f,i)
+        let c=app.ui.pane(f,widget.area).clip
+        let x=std.num.max(r.x,c.x)
+        let y=std.num.max(r.y,c.y)
+        let width=std.num.max(0.0,std.num.min(r.x+r.w,c.x+c.w)-x)
+        let height=std.num.max(0.0,std.num.min(r.y+r.h,c.y+c.h)-y)
+        let bounds=[(x*zoom).to_i32(),(y*zoom).to_i32(),(width*zoom).to_i32(),(height*zoom).to_i32()]
+        let identity=if app.ui.selectable(f,i) {
+            if widget.role==.Paper {"$scope:paper"} else {"$scope:${widget.action}:${widget.index}:${widget.name}:${i}"}
+        } else {""}
+        let actionable=!widget.action.is_empty() && widget.action!="paper" && widget.action!="window-move" && widget.action!="window-resize" &&
+            widget.role!=.Split && widget.role!=.Paper && allowed
+        nodes.push(app.a11y.Node {path,role,name:widget.name.clone(),state,value,caret,anchor,widget:i,identity,actionable,bounds})
     }
     nodes
 }
 
-priv fn accessible(mut conn: app.a11y.Connection, focus: bool, b: Book) needs { app.a11y.Native, std.sys.Stdio } {
-    if app.a11y.available(conn) { app.a11y.process(mut conn,access_nodes(b,focus),b.doc.body) }
+priv fn accessible(mut conn:app.a11y.Connection,focus:bool,mut b:Book,receive:bool) -> bool needs {app.a11y.Native,std.sys.Stdio} {
+    let request=app.a11y.process(mut conn,access_nodes(b,focus),b.doc.body,receive)
+    let status=app.a11y.status(conn)
+    let changed=b.work.a11y_status!=status
+    b.work.a11y_status=status
+    if request is .Some(r) && !b.work.quitting && !b.work.opening && b.quit_form.is_none() &&
+        app.ui.selectable(b.work.frame,r.widget) && app.ui.visible(b.work.frame,r.widget) {
+        if composing(b) { return changed }
+        let previous=text_target(b)
+        app.ui.focus(mut b.work.frame,r.widget)
+        if previous!=text_target(b) {
+            app.editor.cancel(mut b.doc)
+            app.editor.cancel(mut b.field)
+            b.focus_changed=true
+        }
+        if r.activate { activate(mut b.work,r.widget) }
+        return true
+    }
+    changed
+}
+
+priv fn a11y_status_text(status:app.a11y.Status) -> str {
+    match status {
+        .Unavailable => "未接続。読み上げサービスを起動して再接続してください。",
+        .Connected => "専用バスに接続中。位置はウィンドウ内の論理ピクセルで返します。",
+        .Disconnected => "接続が切れました。原稿は編集中のまま保持されています。読み上げサービスを確認して再接続してください。"
+    }
 }

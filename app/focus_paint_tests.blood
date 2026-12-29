@@ -1,0 +1,55 @@
+namespace app.paint
+
+priv fn focus_luminance(rgb:u32) -> f64 {
+    let values=[(rgb>>16)&255,(rgb>>8)&255,rgb&255]
+    let weights: [f64;3]=[0.2126,0.7152,0.0722]
+    let amount=0.0
+    for i in 0..3 {
+        let value=values[i].to_f64()/255.0
+        let linear_value=if value<=0.04045 {value/12.92} else {std.f64.pow((value+0.055)/1.055,2.4)}
+        amount+=weights[i]*linear_value
+    }
+    amount
+}
+
+test "primary button focus is a three pixel contrasting inner ring at one and two times scale" {
+    provide {std.sys.Host,app.wire.Unix,Cairo,std.Unsafe,std.mem.Arena} {
+        for light in [false,true] {
+            let p=palette(light)
+            let tint_l=focus_luminance(p.primary)
+            let ring_l=focus_luminance(p.primary_ink)
+            let ratio=(std.num.max(tint_l,ring_l)+0.05)/(std.num.min(tint_l,ring_l)+0.05)
+            assert ratio>=3.0
+            for factor in [1u64,2u64] {
+                let width=128*factor
+                let height=48*factor
+                let memory=app.wire.Unix.alloc(width*height*4)
+                assert memory!=0
+                defer app.wire.Unix.free(memory)
+                let surface=Cairo.surface(memory,1,width.to_i32(),height.to_i32(),(width*4).to_i32())
+                defer Cairo.drop_surface(surface)
+                let cr=Cairo.create(surface)
+                defer Cairo.destroy(cr)
+                Cairo.scale(cr,factor.to_f64(),factor.to_f64())
+                let r=app.ui.rect(8.0,8.0,112.0,32.0)
+                let item=app.ui.Item {role:.Primary,name:"保存",action:"save"}
+                let bytes=std.ffi.Ptr.from_raw<u32>(memory)
+                let x=64*factor
+                let top=8*factor
+                for hover in [false,true] {
+                    box(cr,0.0,0.0,128.0,48.0,p.panel)
+                    item_paint(cr,r,item,p,hover,false)?
+                    Cairo.flush(surface)
+                    let normal=bytes.read_at((top+2*factor)*width+x)&0xffffff
+                    assert normal==p.primary
+                    item_paint(cr,r,item,p,hover,true)?
+                    Cairo.flush(surface)
+                    for y in top+factor..top+4*factor {
+                        assert (bytes.read_at(y*width+x)&0xffffff)==p.primary_ink
+                    }
+                    assert (bytes.read_at((top+5*factor)*width+x)&0xffffff)==p.primary
+                }
+            }
+        }
+    }
+}

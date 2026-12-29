@@ -67,7 +67,7 @@ priv fn vision_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Acti
     if cmd.id == "apply" && b.work.nav.key == "vision-projector-path" {
         let full = try { std.sys.Fs.resolve(b.field.body.trim())? }
             catch { std.sys.IoError {..} => fail store.Error {message:"プロジェクターのパスを解決できません"} }
-        if !full.ends_with(".gguf") { fail store.Error {message:"GGUF ファイルを指定してください"} }
+        if !std.text.lower(full).ends_with(".gguf") { fail store.Error {message:"GGUF ファイルを指定してください"} }
         if !app.model.submit(models,mut b.work.model,.ConfigureVision(full.clone())) {
             fail store.Error {message:"モデル処理が実行中です"}
         }
