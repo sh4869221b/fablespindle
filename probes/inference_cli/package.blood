@@ -1,0 +1,7 @@
+Package {
+    name: "inference_cli"
+    entry: "inference.main"
+    deps: [Dep { name: "inference", allow_ffi: true }]
+    // Provide std.Unsafe at the entry point. All C symbols stay in inference.
+    ffi: Ffi {}
+}

@@ -82,7 +82,7 @@ pub fn read_zip_import(path:str) -> Vec<ImportedFile>
             }
             let size = ImportArchive.size(entry)
             if size > 134217728 { fail Error {message:"ZIP内のファイルが128MiBを超えています"} }
-            let bytes = std.bytes.Writer.new()
+            let bytes = Vec.new<u8>()
             loop {
                 let n = ImportArchive.data(a,mut chunk,32768)
                 if n < 0 { fail Error {message:"ZIP内のファイルを展開できませんでした"} }
@@ -95,7 +95,7 @@ pub fn read_zip_import(path:str) -> Vec<ImportedFile>
                 bytes.push_bytes(chunk[..len])
             }
             if size >= 0 && bytes.len() != size.to_u64() { fail Error {message:"ZIP内のファイルサイズが一致しません"} }
-            files.push(ImportedFile {path:move name,bytes:std.bytes.Writer.into_vec(move bytes)})
+            files.push(ImportedFile {path:move name,bytes:move bytes})
         }
         for name in names.items_view() {
             let prefix = ""

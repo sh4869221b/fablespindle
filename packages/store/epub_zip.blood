@@ -3,8 +3,8 @@ namespace store
 // EPUB OCF uses ZIP. The mimetype entry is required to be first, stored and
 // without extra fields. All entries use the stored method here.
 priv struct EpubZip {
-    bytes: std.bytes.Writer = std.bytes.Writer.new()
-    index: std.bytes.Writer = std.bytes.Writer.new()
+    bytes: Vec<u8> = Vec.new<u8>()
+    index: Vec<u8> = Vec.new<u8>()
     count: u16 = 0
 }
 
@@ -77,5 +77,5 @@ priv fn finish_epub(move zip:EpubZip) -> Vec<u8> fails {Error} {
     bytes.push_u32_le(size)
     bytes.push_u32_le(start)
     bytes.push_u16_le(0)
-    std.bytes.Writer.into_vec(move bytes)
+    bytes
 }
