@@ -1,0 +1,157 @@
+namespace store
+
+pub struct RevisionFile {
+    pub name:str
+    pub bytes:u64
+    pub device:u64
+    pub inode:u64
+    pub modified:i64
+}
+
+pub struct RevisionReport {
+    pub id:str
+    pub directory:str
+    pub current:u64 = 0
+    pub revisions:u64 = 0
+    pub protected:u64 = 0
+    pub snapshots:u64 = 0
+    pub backups:u64 = 0
+    pub incomplete:u64 = 0
+    pub other:u64 = 0
+    pub available:Option<u64> = .None
+    pub candidates:Vec<RevisionFile> = []
+}
+
+priv fn is_revision(name:str) -> bool {
+    name.ends_with(".md") && name.len()==39 && name[14..15]=="4" &&
+        (name[19..20] is "8" | "9" | "a" | "b") && (try std.Uuid.parse(name[..36])).is_ok()
+}
+
+priv fn archive_usage(mut report:RevisionReport,folder:str,snapshot:bool) needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+    if !std.sys.Fs.exists(folder)? {return}
+    expect_kind(folder,.Dir)?
+    for item in std.sys.Fs.list(folder)? {
+        let path=std.path.join(folder,item.name)
+        if item.kind!=.Dir {continue}
+        if item.name.starts_with(".") && item.name.ends_with(".tmp") {
+            report.incomplete+=library_size(path)?
+        } else if (try std.Uuid.parse(item.name)).is_ok() && std.sys.Fs.exists(std.path.join(path,"project.json"))? {
+            if snapshot {report.snapshots+=library_size(path)?}
+            else {report.backups+=library_size(path)?}
+        }
+    }
+}
+
+pub fn revision_report(s:ProjectStore,id:str,active:[str]=[]) -> RevisionReport
+    needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    try {
+        let source=project_dir(s,id)?
+        expect_kind(source,.Dir)?
+        let directory=std.path.join(source,"manuscript")
+        expect_kind(directory,.Dir)?
+        let actual=std.sys.Fs.resolve(directory)?
+        let current=Set.new<str>()
+        let protected=Set.new<str>()
+        for file in active {if !file.is_empty() {protected.insert(file.clone())}}
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            for row in sql.query_as<ProjectRow>("SELECT id,directory,data FROM projects",[])? {
+                let dir=std.path.join(row.directory,"manuscript")
+                if row.id!=id {
+                    if !std.sys.Fs.exists(dir)? {continue}
+                    if std.sys.Fs.resolve(dir)?==actual {fail Error {message:"原稿フォルダーが別の作品と共用されています"}}
+                    continue
+                }
+                for chapter in chapter_rows(row.id)? {current.insert(chapter.file.clone())}
+                if sql.scalar_opt<str>("SELECT data FROM drafts WHERE project_id=?",[sql.text(id)])? is .Some(raw) {
+                    let p=std.json.decode<studio.Project>(raw)?
+                    for ch in p.chapters {if !ch.deferred_revision.is_empty() {protected.insert(ch.deferred_revision.clone())}}
+                }
+            }
+        }
+        let report=RevisionReport {id:id.clone(),directory:directory.clone()}
+        let listing=std.sys.Fs.list_lossless(directory)?
+        for item in listing.entries {
+            let info=std.sys.Fs.lstat(std.path.join(directory,item.name))?
+            if info.kind!=.File {continue}
+            if current.contains(item.name) {report.current+=info.len}
+            else if protected.contains(item.name) {report.protected+=info.len}
+            else if is_revision(item.name) {
+                report.revisions+=info.len
+                report.candidates.push(RevisionFile {name:item.name.clone(),bytes:info.len,device:info.dev,inode:info.inode,modified:info.modified.ns})
+            } else {report.other+=info.len}
+        }
+        archive_usage(mut report,std.path.join(source,"snapshots"),true)?
+        archive_usage(mut report,std.path.join(source,"exports"),false)?
+        report
+    } catch {
+        Error {message}=>fail Error {message},
+        _=>fail Error {message:"原稿の使用量を確認できません"}
+    }
+}
+
+pub fn clean_revisions(s:ProjectStore,confirmed:RevisionReport,active:[str]=[]) -> u64
+    needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let latest=revision_report(s,confirmed.id,active)?
+    if latest.directory!=confirmed.directory {fail Error {message:"原稿の保存場所が変更されました。再確認してください"}}
+    let removed=0u64
+    try {
+        for file in confirmed.candidates {
+            let selected=latest.candidates.any({x=>x.name==file.name && x.inode==file.inode && x.device==file.device && x.bytes==file.bytes && x.modified==file.modified})
+            if !selected {continue}
+            let path=std.path.join(latest.directory,file.name)
+            let info=std.sys.Fs.lstat(path)?
+            if info.kind==.File && info.inode==file.inode && info.dev==file.device && info.len==file.bytes && info.modified.ns==file.modified {
+                std.sys.Fs.remove(path)?
+                removed+=file.bytes
+            }
+        }
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(latest.directory))?
+    } catch {e=>fail Error {message:"整理を中断しました（整理済み: ${removed} バイト）。使用量を再確認してください: $e"}}
+    removed
+}
+
+test "revision cleanup preserves draft active revisions snapshots and unknown files" {
+    provide {std.sys.Host,BackupDisk,std.mem.Arena} {
+        let tmp=std.test.TempDir.with_prefix("revision-cleanup")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(tmp.path())?
+        let p=studio.Project {id:new_id()?,title:"連載",chapters:[studio.Chapter {id:"c",title:"第一章",body:"old"}]}
+        save(s,p)?
+        let first=revision_report(s,p.id)?
+        let initial=std.sys.Fs.list(first.directory)?[0].name.clone()
+        for n in 0..20 {
+            p.chapters[0].body="原稿 $n"
+            save(s,p)?
+        }
+        let snapshot_path=snapshot(s,p.id)?
+        let backup_path=backup(s,p.id)?
+        let current=revision_report(s,p.id)?
+        let .Some(active_file)=current.candidates.find({x=>x.name!=initial}) else {assert false;return}
+        let draft_project=p.clone()
+        draft_project.chapters[0].body=""
+        draft_project.chapters[0].deferred_revision=initial.clone()
+        draft(s,draft_project)?
+        let unknown=std.path.join(first.directory,"notes.md")
+        std.sys.write_text(unknown,"保持")?
+        let partial=std.path.join(std.path.join(project_dir(s,p.id)?,"exports"),".partial.tmp")
+        std.sys.Fs.create_dir(partial)?
+        std.sys.write_text(std.path.join(partial,"part"),"不完全")?
+        let report=revision_report(s,p.id,[active_file.name.clone()])?
+        assert report.candidates.len()==18 && report.protected>0
+        assert report.snapshots>0 && report.backups>0 && report.incomplete>0 && report.other>0
+        assert library_free_bytes(first.directory)?>0
+        assert std.sys.Fs.exists(std.path.join(first.directory,report.candidates[0].name))?
+        let bytes=clean_revisions(s,report,[active_file.name.clone()])?
+        assert bytes==report.revisions
+        assert std.sys.Fs.exists(std.path.join(first.directory,initial))?
+        assert std.sys.Fs.exists(std.path.join(first.directory,active_file.name))?
+        assert std.sys.Fs.read_text(unknown)?=="保持"
+        assert load(s,p.id)?.chapters[0].body=="原稿 19"
+        let .Some(restored)=recovery(s,p.id)? else {assert false;return}
+        assert restored.chapters[0].deferred_revision==initial
+        assert read_archive(snapshot_path)?.project.chapters[0].body=="原稿 19"
+        assert read_archive(backup_path)?.project.chapters[0].body=="原稿 19"
+        assert std.sys.Fs.exists(partial)?
+        assert clean_revisions(s,report,[active_file.name])?==0
+    }
+}

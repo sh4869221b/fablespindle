@@ -2,12 +2,14 @@ namespace store
 
 pub fn restore_settings(s:ProjectStore,prefs:studio.Settings) -> str needs {std.sys.Fs,std.sys.Clock} fails {Error} {
     let current=settings(s)?
+    let old=semantic_location(current.cache)
     let next=configured_dirs(s,prefs)
     let warning=create_dirs(next,current)?
     try {
         provide {sql.sqlite.Open(db_path(s),.{})} {
             let _=sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
             sql.tx_write(|mut tx:sql.Tx| -> () {
+                retire_semantic_location(mut tx,old,next.cache)?
                 let previous=std.json.encode(current)
                 let data=std.json.encode(next)
                 let _=tx.exec(sql"INSERT INTO settings VALUES(2,$previous) ON CONFLICT(id) DO UPDATE SET data=excluded.data")?

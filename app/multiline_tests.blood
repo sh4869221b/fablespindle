@@ -2,7 +2,7 @@ namespace app
 
 test "multiline profile prompts keep the lines around a Japanese IME edit selected with the pointer or arrows" {
     provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,
-        app.paint.Cairo,app.wire.Unix,app.keys.Xkb,std.os.Libc,store.ImportArchive,store.ImportXml} {
+        app.paint.Cairo,app.wire.Unix,app.keys.Xkb,std.os.Libc,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-profile-lines")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

@@ -38,7 +38,7 @@ test "whole chapter rewrites reject cycles and collapse without blocking local e
 }
 
 test "duplicate chapter variants retry only the second seed through pause, restart and manual retry" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-retry-variants")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

@@ -1,7 +1,7 @@
 namespace app
 
 test "external backup confirmation and restoration show setting differences and allow undo" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp=std.test.TempDir.with_prefix("spindle-backup-flow")?
         defer std.test.TempDir.close(move tmp)?
         let root=std.path.join(tmp.path(),"library")
@@ -40,7 +40,9 @@ test "external backup confirmation and restoration show setting differences and 
             b.field.body=base.clone()
             action(mut b,mut l,models,disk,Action {id:"apply"})?
             idle_disk(mut b,mut l,disk)?
-            assert b.work.nav.dialog=="backup_confirm"
+            assert b.work.nav.dialog=="backup_confirm" && b.work.backup_contents.is_some()
+            let .Some(contents)=b.work.backup_contents else { assert false; return }
+            assert contents.settings && contents.project_id==p.id
             arrange(mut b,map_window(1280))
             assert b.work.frame.items.any({item=>item.name.contains("同じファイルシステム")})
             action(mut b,mut l,models,disk,Action {id:"backup_external_confirm"})?

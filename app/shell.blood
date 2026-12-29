@@ -195,6 +195,10 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
         let lines = if multiline(b) { std.num.clamp((f.height-220.0)/app.layout.FIELD_STEP,2.0,6.0).to_u64() } else { 1u64 }
         row(mut f,.Overlay,mut y,38.0+app.layout.FIELD_STEP*lines.to_f64(),move input)
         if lines > 1 { caption(mut f,.Overlay,mut y,"Shift + Enter で改行　↑ ↓ で行を移動") }
+        if nav.key=="import_text" {
+            caption(mut f,.Overlay,mut y,"TXT・Markdown は UTF-8 の原稿を指定してください。元ファイルは変更しません。")
+            caption(mut f,.Overlay,mut y,import_auto_analysis(b.work))
+        }
         if nav.key=="export-folder" {
             let name=(try std.path.file_name(b.work.publication_copy_source)).ok() ?? b.work.publication_copy_source.clone()
             paragraph(mut f,.Overlay,mut y,"コピーするファイル：$name。同名のファイルがある場合には連番を付けて保存します。元の書き出しファイルはそのまま残ります。")
@@ -204,6 +208,9 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
         }
         if !file_picker_kind(nav).is_empty() { button(mut f,.Overlay,mut y,"参照…","file-browse",false) }
         button(mut f,.Overlay,mut y,"決定    Enter","apply",true)
+        if nav.key=="import_text" {
+            button(mut f,.Overlay,mut y,"プレビューを省略して取り込む","import-skip-preview",false)
+        }
         if b.work.client_window_controls { button(mut f,.Overlay,mut y,"ウィンドウを閉じる…","window-close",false) }
     } else if nav.dialog=="window-controls" {
         button(mut f,.Overlay,mut y,"閉じる    Ctrl Q","window-close",true)
@@ -257,6 +264,10 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
             let label = if mode == "Add to Story Bible" { "世界設定への追加候補を作成" } else { studio.analysis.mode_label(mode) }
             row(mut f,.Overlay,mut y,36.0,card_item(.Menu,label,mode,"selection-analyze",i))
         }
+    } else if nav.dialog is "import-preview" | "import-preview-loading" | "import-preview-error" {
+        import_preview_view(mut f,b,mut y)
+    } else if nav.dialog is "package-preview" | "package-preview-loading" | "package-preview-error" {
+        package_share_view(mut f,b.work,mut y)
     } else if nav.dialog == "publication-path" {
         paragraph(mut f,.Overlay,mut y,b.work.confirm_text)
         caption(mut f,.Overlay,mut y,"Ctrl+C でこのパスをクリップボードへコピーできます。Esc で閉じます。")
@@ -311,11 +322,11 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
         if b.work.backup_prefs.is_some() {
             button(mut f,.Overlay,mut y,"このバックアップから環境設定だけ復元…","repair_settings_backup",false)
         }
-    } else if !map_overlay(mut f,b.work,mut y) { archive_view(mut f,b.work,mut y) }
+    } else if !revision_cleanup_view(mut f,b.work,mut y) && !removed_work_view(mut f,b.work,mut y) && !cache_cleanup_view(mut f,b.work,mut y) && !map_overlay(mut f,b.work,mut y) { archive_view(mut f,b.work,mut y) }
     if b.work.error && nav.dialog != "confirm" {
         paragraph(mut f,.Overlay,mut y,b.work.message)
     }
-    if nav.dialog != "recovery" { button(mut f,.Overlay,mut y,"戻る    Esc","dismiss",false) }
+    if nav.dialog != "recovery" && nav.dialog!="recovery-discard" { button(mut f,.Overlay,mut y,"戻る    Esc","dismiss",false) }
 }
 
 priv fn arrange(mut b: Book, w: app.wire.Window) {
@@ -408,6 +419,7 @@ priv fn commands(b:Book) -> Vec<Action> {
     let entries = Vec.new<Action>()
     if s.a11y_status!=.Connected {entries.push(Action {name:"読み上げ連携を再試行",id:"a11y-retry"})}
     if !s.errors.is_empty() { entries.push(Action {name:"エラーと対処を確認",id:"error-notices"}) }
+    if s.model.status == .Loading {entries.push(Action {name:"モデル読込を中止    Esc",id:"stop"})}
     if s.model.status == .Generating { entries.push(Action { name:"生成を停止    Esc", id:"stop" }) }
     if s.generation.review.is_some() { entries.push(Action { name:"生成候補を確認", id:"review" }) }
     entries.push(Action { name:"新規作品", id:"new" })

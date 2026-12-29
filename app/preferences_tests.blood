@@ -99,7 +99,7 @@ test "Phase 2 preference entries validate ranges and expose model and GPU select
 }
 
 test "a broken model or cache folder can be repaired after opening the saved manuscript" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         for (key,label) in [("prefs-models","モデル"),("prefs-cache","キャッシュ")] {
             let tmp = std.test.TempDir.with_prefix("spindle-storage")?
             defer std.test.TempDir.close(move tmp)?
@@ -137,6 +137,10 @@ test "a broken model or cache folder can be repaired after opening the saved man
                 assert settings_action(mut b,disk,Action {id:key.clone()})?
                 b.field.body = fixed.clone()
                 assert settings_action(mut b,disk,Action {id:"apply"})?
+                if key=="prefs-cache" {
+                    assert b.work.nav.dialog=="cache-change"
+                    assert cache_cleanup_action(mut b,disk,Action {id:"cache-change-keep"})?
+                }
                 idle_disk(mut b,mut l,disk)?
                 assert b.work.storage_warning.is_empty()
             }
@@ -151,7 +155,7 @@ test "a broken model or cache folder can be repaired after opening the saved man
 }
 
 test "Phase 2 settings actions use the disk worker and reopen with selected generation analysis batch and GPU preferences" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk } {
         let tmp=std.test.TempDir.with_prefix("fablespindle-prefs-phase2")?
         defer std.test.TempDir.close(move tmp)?
         let root=tmp.path()

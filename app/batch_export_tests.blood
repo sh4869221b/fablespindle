@@ -1,7 +1,7 @@
 namespace app
 
 test "batch and individual controls stop at the first output checkpoint and resume only missing formats" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         for cmd in ["batch-pause","job-pause","batch-cancel","job-cancel"] {
             let tmp = std.test.TempDir.with_prefix("spindle-export-pause")?
             defer std.test.TempDir.close(move tmp)?

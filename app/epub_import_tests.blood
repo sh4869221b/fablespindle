@@ -1,7 +1,7 @@
 namespace app
 
 test "library EPUB import opens the recovered outline and runs the normal project reconstruction job" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("fablespindle-epub-app")?
         defer std.test.TempDir.close(move tmp)?
         let source = store.open(std.path.join(tmp.path(),"source"))?
@@ -36,6 +36,9 @@ test "library EPUB import opens the recovered outline and runs the normal projec
             action(mut b,mut l,models,disk,Action {id:"file-pick"})?
             assert b.field.body == epub
             action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="import-preview"
+            action(mut b,mut l,models,disk,Action {id:"import-confirm"})?
             idle_disk(mut b,mut l,disk)?
             assert b.work.nav.page == .Outline
             let project_id = b.work.project.id.clone()

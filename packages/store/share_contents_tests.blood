@@ -1,0 +1,76 @@
+namespace store
+
+test "package and backup content previews identify unused assets and private notes without leaking restore settings into sharing" {
+    provide {std.sys.Host,ImportArchive,std.mem.Arena} {
+        let tmp=std.test.TempDir.with_prefix("spindle-share-content")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(std.path.join(tmp.path(),"source"))?
+        let image=std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?
+        let external=std.path.join(tmp.path(),"外部表紙.png")
+        std.sys.Fs.write(external,image)?
+        let prefs=settings(s)?
+        prefs.default_model="/private/model.gguf"
+        let _=set_settings(s,prefs)?
+        let p=studio.Project {id:new_id()?,title:"共有用の旅",chapters:[
+            studio.Chapter {id:"b",title:"朝",body:"海![港](<assets/epub/港.png>)。",marks:[
+                studio.Mark {id:"note",kind:"Note",text:"非公開の制作メモ",start:0,end:0}]},
+            studio.Chapter {id:"a",title:"夜",body:"灯台が見える。"}],
+            meta:[studio.Field {key:"モデル",value:"private-model"},studio.Field {key:"EPUB 表紙",value:external.clone()}]}
+        save(s,p)?
+        let directory=project_dir(s,p.id)?
+        let assets=std.path.join(directory,"assets/epub")
+        std.sys.Fs.make_dir_all(assets)?
+        std.sys.Fs.write(std.path.join(assets,"港.png"),image)?
+        std.sys.Fs.write(std.path.join(assets,"未使用.png"),image)?
+        std.sys.write_text(std.path.join(assets,"元の付属資料.txt"),"原本の付属資料")?
+        record(s,studio.Generation {id:new_id()?,project_id:p.id.clone(),operation:"生成",status:"生成完了",prompt:"秘密の指示",output:"本文"})?
+        let summary=package_contents(s,p.id)?
+        assert summary.materials.len()==4 && summary.history==0 && !summary.settings
+        assert summary.notes.len()==1 && summary.notes[0].value=="非公開の制作メモ"
+        assert !summary.metadata_keys.contains("モデル")
+        for file in summary.materials {
+            if file.path.ends_with("/港.png") { assert file.usage=="本文・奥付" }
+            else if file.path.ends_with("/未使用.png") || file.path.ends_with("/元の付属資料.txt") { assert file.usage.is_empty() }
+            else { assert file.external && file.usage=="表紙" && file.path=="images/package-cover.png" }
+        }
+        let exports=std.path.join(directory,"exports")
+        assert std.sys.Fs.list(exports)?.is_empty()
+        std.sys.write_text(std.path.join(assets,"後から追加.txt"),"未確認の資料")?
+        assert (try export_package(s,p.id,.Some(summary.clone()))).is_err()
+        assert std.sys.Fs.list(exports)?.is_empty()
+        let confirmed=package_contents(s,p.id)?
+        let archive=export_package(s,p.id,.Some(confirmed.clone()))?
+        let files=read_zip_import(archive)?
+        let names=Set.new<str>()
+        for file in files { let _=names.insert(file.path.clone()) }
+        assert files.len()==confirmed.materials.len()+p.chapters.len()+2
+        for file in confirmed.materials {
+            assert names.contains(file.path)
+            let actual=for entry in files { if entry.path==file.path { break entry.bytes.len() } } else { 0u64 }
+            assert actual==file.size
+        }
+        let json=for file in files { if file.path=="project.json" { break std.text.from_utf8_slice(file.bytes)? } } else { "" }
+        assert json.len()==confirmed.metadata_bytes && !json.contains("/private/model.gguf") && !json.contains("秘密の指示") && !json.contains(external)
+        assert json.contains("非公開の制作メモ")
+        let destination=open(std.path.join(tmp.path(),"destination"))?
+        let restored=import_package(destination,archive)?
+        assert restored.chapters.len()==2 && restored.chapters[0].id=="b" && restored.chapters[1].id=="a"
+        assert restored.chapters[0].body==p.chapters[0].body
+        assert std.sys.Fs.read(std.path.join(project_dir(destination,restored.id)?,"assets/epub/港.png"))?==image
+
+        let backup=backup_contents(s,p)?
+        assert backup.settings && backup.history==1 && backup.metadata_keys.contains("モデル")
+        assert backup.materials.len()==confirmed.materials.len()
+        assert backup.notes[0].value=="非公開の制作メモ"
+        let base=std.path.join(tmp.path(),"backup")
+        std.sys.Fs.create_dir(base)?
+        let target=backup_target(s,p.id,base)?
+        let path=external_backup(s,p,target,.Some(backup.clone()))?
+        for file in backup.materials {
+            assert std.sys.Fs.lstat(std.path.join(path,file.path))?.len==file.size
+        }
+        let meta=std.sys.Fs.read_text(std.path.join(path,"project.json"))?
+        assert meta.len()==backup.metadata_bytes && meta.contains("/private/model.gguf") && meta.contains("秘密の指示")
+        assert load(s,p.id)?.chapters[0].body==p.chapters[0].body
+    }
+}

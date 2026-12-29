@@ -95,7 +95,7 @@ priv fn reconstruct_steps(mut b:Book,mut job:studio.Job) -> studio.Generation
 }
 
 test "writing style and advanced reconstruction import review and reanalyze only a changed chapter of a hundred-chapter novel" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let temp = std.test.TempDir.with_prefix("fablespindle-style-reconstruction")?
         defer std.test.TempDir.close(move temp)?
         let path = std.path.join(temp.path(),"旅.md")

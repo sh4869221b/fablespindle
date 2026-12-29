@@ -176,7 +176,7 @@ pub fn main() -> u8 fails { std.Malformed } {
                         provide { inference.Llama, std.mem.Arena } { app.model.run(models) }
                     }
                     let files = fork {
-                        provide { store.ImportArchive,store.ImportXml,std.mem.Arena } { app.disk.run(disk,root) }
+                        provide { store.ImportArchive,store.ImportXml,store.BackupDisk,std.mem.Arena } { app.disk.run(disk,root) }
                     }
                     defer std.tasks.Task.join_ok(move engine)
                     defer std.tasks.Task.join_ok(move files)

@@ -87,7 +87,7 @@ test "unchanged chapter merge preserves the earlier endpoint despite obsolete fi
 }
 
 test "unchanged chapter in serial and batch production pauses through restart, then either resumes or requests fresh state" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         for kind in ["Series","Batch"] {
             let tmp = std.test.TempDir.with_prefix("spindle-quiet-production")?
             defer std.test.TempDir.close(move tmp)?

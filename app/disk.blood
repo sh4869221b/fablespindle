@@ -1,6 +1,6 @@
 namespace app.disk
 
-pub bundle DiskIO = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, std.mem.Arena }
+pub bundle DiskIO = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, store.BackupDisk, std.mem.Arena }
 
 pub enum Request {
     Browse(app.Browse),
@@ -11,6 +11,8 @@ pub enum Request {
     Create(studio.Project),
     Search { query:str,project_id:str },
     Import(str),
+    PreviewImport(str),
+    ConfirmImport {path:str,revision:store.ImportRevision},
     AnalyzeStyle {project_id:str,chapter_id:str},
     AnalyzeResult {project:studio.Project,job:studio.Job,run:app.Run,prefs:studio.Settings},
     AnalyzeEmpty {project:studio.Project,job:studio.Job,chapter:u64,prefs:studio.Settings},
@@ -26,22 +28,32 @@ pub enum Request {
     Save { project: studio.Project, existing: bool, backup: bool, archive:bool, decisions:Vec<studio.Generation> },
     Draft {project:studio.Project,decisions:Vec<studio.Generation>},
     Discard(str),
+    PreserveDraft(str),
     Protect { project:studio.Project, action:app.Action },
     ListSnapshots(str),
     Restore(str),
     InspectBackup(str),
-    PrepareBackup {id:str,base:str},
-    ExternalBackup {project:studio.Project,target:store.BackupTarget},
+    PrepareBackup {project:studio.Project,base:str},
+    ExternalBackup {project:studio.Project,target:store.BackupTarget,contents:store.ShareContents},
     ListBackups(str),
     RestorePreferences(studio.Settings),
     PreviousPreferences,
     Duplicate(str),
     Derive {parent:str,relation:str,plot:Vec<studio.Field>,refs:Vec<studio.PlanReference>,state:Vec<studio.Field>,record:studio.Generation},
     Publish(studio.Job),
+    PackageContents(str),
     CopyPublication {project_id:str,source:str,destination:str},
     BatchExport(studio.Job),
     Remove(str),
+    PrepareRemoval(str),
+    RevisionUsage {id:str,active:Vec<str>},
+    CleanRevisions {confirmed:store.RevisionReport,active:Vec<str>},
+    RemovedBackups,
+    ArchiveWork(str),
     Settings(studio.Settings),
+    RetiredCaches,
+    RegisterRetiredCache(str),
+    CleanOldCache(str),
     ReadHistory {project_id:str,id:str},
     History(studio.Generation)
 }
@@ -61,24 +73,33 @@ pub enum Reply {
     RescueSaved(str),
     SettingsRepaired,
     Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project>, warning:str, open_id:str },
-    Opened { project: studio.Project, directory: str, history: store.HistoryCatalogue, recovery: Option<studio.Project>, works: Vec<studio.Project> },
+    ImportPreview(store.ImportPreview),
+    Opened { project: studio.Project, directory: str, history: store.HistoryCatalogue, recovery: Option<studio.Project>, preview:Option<store.DraftPreview>, works: Vec<studio.Project> },
     Rescue { project:studio.Project, message:str },
     ChapterBodies {project_id:str,texts:Vec<store.ChapterText>,action:app.Action},
     Saved { id: str, directory: str, works: Vec<studio.Project>, archive:str, decisions:Vec<str>, warning:str },
     SaveFailed {message:str,draft_saved:bool=false,manuscript_saved:bool=false},
     EmergencyExported(store.EmergencyCopy),
+    RemovalPrepared(store.RemovalPreview),
+    RevisionUsage(store.RevisionReport),
+    RevisionsCleaned(u64),
+    RemovedBackups(Vec<store.RemovedBackup>),
+    ArchivedWorks(Vec<studio.Project>),
     Removed { id:str, works:Vec<studio.Project>, warning:str },
     Preferences {prefs:studio.Settings,warning:str},
     SettingsFailed(str),
+    RetiredCaches(Vec<store.RetiredCache>),
     Recorded,
     Drafted,
     Discarded(store.HistoryCatalogue),
+    DraftPreserved(str),
     HistoryDetail(studio.Generation),
     HistoryUnavailable {project_id:str,id:str,message:str},
     Protected(app.Action),
     Snapshots(Vec<str>),
     BackupInspected(store.BackupInfo),
-    BackupPrepared(store.BackupTarget),
+    BackupPrepared {target:store.BackupTarget,contents:store.ShareContents},
+    PackageContents(store.ShareContents),
     ExternalBackupDone(str),
     BackupList(Vec<str>),
     PreviousPreferences {prefs:studio.Settings,warning:str},
@@ -120,10 +141,20 @@ priv fn open_work(s: store.ProjectStore, move project: studio.Project) -> Reply
     let recovery = try { store.recovery(s,id)? } catch {
         store.Error {message} => return .Rescue {project:move active,message:"下書きを読み込めません。保存稿を復旧できます。\n$message"}
     }
+    let preview:Option<store.DraftPreview> = .None
+    if recovery is .Some(draft) {
+        let saved=try {store.preview_chapters(s,active,draft)?} catch {
+            store.Error {message}=>return .Rescue {project:draft.clone(),message:"保存稿を読み込めません。下書きを復旧できます。\n$message"}
+        }
+        let full=try {store.preview_chapters(s,draft,active)?} catch {
+            store.Error {message}=>return .Rescue {project:move saved,message:"下書きを読み込めません。保存稿を復旧できます。\n$message"}
+        }
+        preview=.Some(store.draft_preview(saved,full))
+    }
     let history=store.history_catalogue(s,id)?
     active.opened = store.visit(s,id)?
     .Opened { project:move active, directory:store.project_dir(s,id)?, history:move history,
-        recovery:move recovery, works:store.list(s)? }
+        recovery:move recovery,preview:move preview,works:store.list(s)? }
 }
 
 priv fn start_library(s:store.ProjectStore,root:str,open_id:str) -> Reply
@@ -171,6 +202,8 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             .StyleAnalyzed {project_id:project_id.clone(),draft:studio.style.analyze(p,chapter_id)}
         },
         .Import(path) => open_work(s,store.import_source(s,path)?)?,
+        .PreviewImport(path) => .ImportPreview(store.preview_import(s,path)?),
+        .ConfirmImport {path,revision} => open_work(s,store.import_source(s,path,.Some(revision.clone()))?)?,
         .UpdateJobs { changed,removed } => { store.update_jobs(s,changed,removed)?; .Recorded },
         .CreateBatch(plan) => {
             let id = store.create_batch(s,plan)?
@@ -267,6 +300,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         .Draft {project,decisions} => try { store.draft(s,project,decisions)?; .Drafted } catch {
             store.Error {message} => .SaveFailed {message:"下書きを保存できませんでした。$message"}
         },
+        .PreserveDraft(id) => .DraftPreserved(store.preserve_draft(s,id)?),
         .Discard(id) => { store.discard_draft(s,id)?; .Discarded(store.history_catalogue(s,id)?) },
         .Protect { project, action } => {
             let _ = store.snapshot_current(s,project)?
@@ -275,8 +309,9 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         .ListSnapshots(id) => .Snapshots(store.snapshots(s,id)?),
         .Restore(path) => open_work(s,store.restore(s,path)?)?,
         .InspectBackup(path) => .BackupInspected(store.inspect_backup(path)?),
-        .PrepareBackup {id,base} => .BackupPrepared(store.backup_target(s,id,base)?),
-        .ExternalBackup {project,target} => .ExternalBackupDone(store.external_backup(s,project,target)?),
+        .PrepareBackup {project,base} => .BackupPrepared {
+            target:store.backup_target(s,project.id,base)?,contents:store.backup_contents(s,project)?},
+        .ExternalBackup {project,target,contents} => .ExternalBackupDone(store.external_backup(s,project,target,.Some(contents.clone()))?),
         .ListBackups(base) => .BackupList(store.backup_entries(base)?),
         .RestorePreferences(prefs) => {
             let warning=store.restore_settings(s,prefs)?
@@ -289,13 +324,22 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         .BatchExport(job) => .BatchPublished(store.publish_batch(s,job,true)?),
         .CopyPublication {project_id,source,destination} => .PublicationCopied {
             project_id:project_id.clone(),path:store.copy_publication(s,project_id,source,destination)?},
+        .PackageContents(id) => .PackageContents(store.package_contents(s,id)?),
         .Publish(job) => {
             store.update_jobs(s,[job.clone()],[])?
             let path = if job.kind == "MapExport" {
                 let p = store.load(s,job.project_id)?
                 let directory = std.path.join(store.project_dir(s,job.project_id)?,"exports")
                 provide { std.mem.Arena } { app.map_export(p,directory,job.stage)? }
-            } else if job.stage == "package" { store.export_package(s,job.project_id)? }
+            } else if job.stage == "package" {
+                let contents=studio.get_view(job.options,"確認した共有内容")
+                let expected:Option<store.ShareContents>=if contents.is_empty() { .None } else {
+                    try { .Some(std.json.decode<store.ShareContents>(contents)?) } catch {
+                        std.json.Bad {..} => fail store.Error {message:"確認した作品パッケージ内容を読み込めません。共有内容を再確認してください"}
+                    }
+                }
+                store.export_package(s,job.project_id,expected)?
+            }
             else { store.publish_named(s,job.project_id,job.stage,studio.get(job.options,"接頭辞"))? }
             let done = job.clone()
             done.status = "Completed"
@@ -312,9 +356,29 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             store.save(s,copy)?
             open_work(s,move copy)?
         },
+        .RevisionUsage {id,active} => {
+            let report=store.revision_report(s,id,active)?
+            report.available=(try store.library_free_bytes(report.directory)).ok()
+            .RevisionUsage(move report)
+        },
+        .CleanRevisions {confirmed,active} => .RevisionsCleaned(store.clean_revisions(s,confirmed,active)?),
+        .PrepareRemoval(id) => .RemovalPrepared(store.removal_preview(s,id)?),
+        .RemovedBackups => .RemovedBackups(store.removed_backups(s)?),
+        .ArchiveWork(id) => {
+            let p=store.load(s,id)?
+            p.status="Archived"
+            store.save(s,p)?
+            .ArchivedWorks(store.list(s)?)
+        },
         .Remove(id) => {
-            let warning = store.remove(s,id)?
+            let warning = store.remove_with_backup(s,id)?
             .Removed { id:id.clone(), works:store.list(s)?, warning }
+        },
+        .RetiredCaches => .RetiredCaches(store.retired_semantic_caches(s)?),
+        .RegisterRetiredCache(path) => .RetiredCaches(store.register_retired_cache(s,path)?),
+        .CleanOldCache(path) => {
+            store.clean_retired_cache(s,path)?
+            .RetiredCaches(store.retired_semantic_caches(s)?)
         },
         .Settings(prefs) => {
             let warning = store.set_settings(s,prefs)?

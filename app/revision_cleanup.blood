@@ -1,0 +1,43 @@
+namespace app
+
+priv fn revision_cleanup_view(mut f:app.ui.Frame,s:AppState,mut y:f64) -> bool {
+    if s.nav.dialog!="revision-usage" {return false}
+    if s.revision_report is .Some(report) {
+        paragraph(mut f,.Overlay,mut y,report.directory)
+        paragraph(mut f,.Overlay,mut y,"現行原稿: ${report.current} バイト\n整理候補の旧版: ${report.revisions} バイト\n参照されている旧版: ${report.protected} バイト\nスナップショット: ${report.snapshots} バイト\nバックアップ: ${report.backups} バイト\n未完了の退避物: ${report.incomplete} バイト\nその他の原稿ファイル: ${report.other} バイト")
+        if report.available is .Some(bytes) {
+            paragraph(mut f,.Overlay,mut y,"空き容量: ${bytes} バイト")
+            if bytes<100_000_000 || bytes<report.current {paragraph(mut f,.Overlay,mut y,"空き容量が少なくなっています。")}
+        } else {paragraph(mut f,.Overlay,mut y,"空き容量を取得できませんでした。")}
+        paragraph(mut f,.Overlay,mut y,"以下の参照されていない旧版のみを整理します。未完了の退避物や明示的に保存した複製は保持されます。")
+        for file in report.candidates {paragraph(mut f,.Overlay,mut y,"${file.name} · ${file.bytes} バイト")}
+        if !report.candidates.is_empty() {
+            button(mut f,.Overlay,mut y,"${report.candidates.len()} 件（${report.revisions} バイト）を整理","revision-clean",true)
+        }
+    }
+    true
+}
+
+priv fn active_revisions(s:AppState,id:str) -> Vec<str> {
+    if s.project.id!=id {return []}
+    [chapter.deferred_revision.clone() for chapter in s.project.chapters if !chapter.deferred_revision.is_empty()]
+}
+
+priv fn revision_cleanup_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool {
+    if cmd.id=="revision-preview" {
+        if safe_switch(mut b.work) && cmd.index<b.work.library.len() {
+            let id=b.work.library[cmd.index].id.clone()
+            if b.work.locked.contains(id) {notice(mut b.work,"処理中の作品です",true);return true}
+            send_disk(mut b.work,disk,.RevisionUsage {id:id.clone(),active:active_revisions(b.work,id)})
+        }
+    } else if cmd.id=="revision-clean" {
+        if safe_switch(mut b.work) && b.work.revision_report is .Some(report) {
+            if b.work.locked.contains(report.id) {notice(mut b.work,"処理中の作品です",true);return true}
+            let confirmed=report.clone()
+            let active=active_revisions(b.work,report.id)
+            dismiss(mut b)
+            send_disk(mut b.work,disk,.CleanRevisions {confirmed,active})
+        }
+    } else {return false}
+    true
+}

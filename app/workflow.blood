@@ -137,6 +137,8 @@ priv fn opened(mut b: Book, mut l: app.layout.Layout, move project: studio.Proje
     b.work.generation = GenerationManager {}
     resume_proposal(mut b.work)
     b.work.published = ""
+    b.work.import_preview=.None
+    b.work.import_preview_path.clear()
     b.work.publication_copy_source.clear()
     b.work.publication_copy_result.clear()
     if !b.work.history.is_empty() { b.work.generation.history_index = b.work.history.len()-1 }
@@ -267,7 +269,14 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.recovery = .Some(move project)
                 dialog(mut b,"rescue","読み取れる原稿を復旧","",0)
             },
-            .Opened { project,directory,history,recovery,works } => {
+            .ImportPreview(preview) => {
+                if b.work.nav.dialog=="import-preview-loading" && b.work.import_preview_path==preview.path {
+                    b.work.import_preview=.Some(move preview)
+                    dialog(mut b,"import-preview","取り込む内容を確認","",0)
+                    notice(mut b.work,"章の区切りと本文の抜粋を確認してください",false)
+                }
+            },
+            .Opened { project,directory,history,recovery,preview,works } => {
                 if b.quit_form is .Some(form) {
                     let updated = form.clone()
                     updated.saved = true
@@ -277,6 +286,8 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 install_history(mut b.work,move history)
                 b.work.library = move works
                 b.work.recovery = move recovery
+                b.work.draft_preview=move preview
+                b.work.draft_preserved_path.clear()
                 b.work.opening = false
                 opened(mut b,mut l,move project)
                 let plan = std.mem.replace(mut b.work.opening_plan,"")
@@ -362,6 +373,28 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 dialog(mut b,"save-recovery","未保存の編集を保護","",0)
                 notice(mut b.work,"救出資料を保存しました",false)
             },
+            .RevisionUsage(report) => {
+                b.work.revision_report=.Some(move report)
+                dialog(mut b,"revision-usage","原稿の使用量と旧版整理","",0)
+            },
+            .RevisionsCleaned(bytes) => {
+                notice(mut b.work,"${bytes} バイトの原稿の旧版を整理しました",false)
+            },
+            .RemovalPrepared(preview) => {
+                b.work.removal_preview=.Some(move preview)
+                dialog(mut b,"remove-preview","作品を本棚から削除","",0)
+            },
+            .RemovedBackups(entries) => {
+                b.work.removed_backups=move entries
+                dialog(mut b,"removed-works","削除した作品を復元","",0)
+            },
+            .ArchivedWorks(works) => {
+                b.work.library=move works
+                for item in b.work.library {
+                    if item.id==b.work.project.id {b.work.project.status=item.status.clone();break}
+                }
+                notice(mut b.work,"作品をアーカイブしました",false)
+            },
             .Removed { id,works,warning } => {
                 refresh_search(mut b.work,disk)
                 b.work.jobs.retain(|j:studio.Job| { j.project_id != id })
@@ -380,6 +413,10 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.library = move works
                 if warning.is_empty() { notice(mut b.work,"本棚から削除しました",false) }
                 else { notice(mut b.work,"本棚から削除しました。$warning",true) }
+            },
+            .RetiredCaches(rows) => {
+                b.work.retired_caches=move rows
+                dialog(mut b,"cache-old","旧意味検索索引の確認","",0)
             },
             .SettingsFailed(message) => {
                 b.work.settings_pending-=1
@@ -457,7 +494,17 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                     }
                 }
             },
+            .DraftPreserved(path) => {
+                b.work.opening=false
+                b.work.draft_preserved_path=path.clone()
+                notice(mut b.work,"下書きの複製を保全しました: $path",false)
+                dialog(mut b,"recovery","未保存の下書きがあります","",0)
+            },
             .Discarded(history) => {
+                b.work.opening=false
+                b.work.recovery=.None
+                b.work.draft_preview=.None
+                dismiss(mut b)
                 install_history(mut b.work,move history)
                 notice(mut b.work,"保存済みの作品を使用します",false)
             },
@@ -469,9 +516,18 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.snapshots = move paths
                 dialog(mut b,"snapshots","作品を復元","",0)
             },
-            .BackupPrepared(target) => {
-                b.work.backup_target=.Some(move target)
-                dialog(mut b,"backup_confirm","別フォルダーへのバックアップ","",0)
+            .BackupPrepared {target,contents} => {
+                if contents.project_id==b.work.project.id {
+                    b.work.backup_target=.Some(move target)
+                    b.work.backup_contents=.Some(move contents)
+                    dialog(mut b,"backup_confirm","別フォルダーへのバックアップ","",0)
+                }
+            },
+            .PackageContents(contents) => {
+                if b.work.nav.dialog=="package-preview-loading" && contents.project_id==b.work.project.id {
+                    b.work.package_contents=.Some(move contents)
+                    dialog(mut b,"package-preview","作品パッケージの共有内容","",0)
+                }
             },
             .ExternalBackupDone(path) => {
                 b.work.backup_path=move path
@@ -510,6 +566,12 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.opening_plan = ""
                 b.work.search_jump = .None
                 b.work.importing = false
+                if b.work.nav.dialog=="import-preview-loading" {
+                    dialog(mut b,"import-preview-error","取り込み内容を確認できません","",0)
+                }
+                if b.work.nav.dialog=="package-preview-loading" {
+                    dialog(mut b,"package-preview-error","共有内容を確認できません","",0)
+                }
                 if b.work.opening { b.focus_changed = true }
                 b.work.opening = false
                 b.work.queue_active = false
@@ -543,6 +605,10 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         return
     }
     if b.work.opening { return }
+    if b.work.nav.dialog is "recovery" | "recovery-discard" {
+        let _=recovery_action(mut b,mut l,disk,cmd)
+        return
+    }
     if b.work.library_startup is .Blocked {..} {
         if cmd.id == "library-retry" {
             b.work.library_startup = .Loading
@@ -647,6 +713,7 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         return
     }
     if file_picker_action(mut b,disk,cmd)? { return }
+    if package_share_action(mut b,disk,cmd)? { return }
     if publication_transfer_action(mut b,disk,cmd)? { return }
     if publishing_action(mut b,cmd)? { return }
     if recovery_action(mut b,mut l,disk,cmd) { return }
@@ -655,20 +722,19 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
     if models_action(mut b,models,disk,cmd)? { return }
     if extension_action(mut b,disk,cmd)? { return }
     if profiles_action(mut b,disk,cmd)? { return }
+    if revision_cleanup_action(mut b,disk,cmd) { return }
+    if removed_work_action(mut b,disk,cmd) { return }
+    if cache_cleanup_action(mut b,disk,cmd)? { return }
     if settings_action(mut b,disk,cmd)? { return }
     if cmd.id == "import_text" {
-        if safe_switch(mut b.work) { input(mut b,"TXT・Markdown・EPUB・Project Package のファイルパス","import_text",0,"") }
+        if safe_switch(mut b.work) {
+            b.work.import_preview=.None
+            b.work.import_preview_path.clear()
+            input(mut b,"TXT・Markdown・EPUB・Project Package のファイルパス","import_text",0,"")
+        }
         return
     }
-    if cmd.id == "apply" && b.work.nav.key == "import_text" {
-        let path = b.field.body.trim()
-        if path.is_empty() { fail store.Error { message:"取り込み元のファイルを指定してください" } }
-        dismiss(mut b)
-        b.work.opening = true
-        b.work.importing = true
-        send_disk(mut b.work,disk,.Import(move path))
-        return
-    }
+    if import_preview_action(mut b,disk,cmd)? { return }
     if semantic_action(mut b,mut l,models,disk,cmd)? { return }
     if search_action(mut b,mut l,disk,cmd)? { return }
     if derivative_action(mut b,mut l,models,disk,cmd)? { return }

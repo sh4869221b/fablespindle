@@ -58,7 +58,7 @@ priv fn response(kind:studio.ai.Kind,form:str="三幕構成") -> str {
 }
 
 test "scroll and autosave between Mozc deletion and preedit leave a cancelled completed chapter intact" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,app.wire.Unix,app.keys.Xkb,inference.Llama} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk,app.wire.Unix,app.keys.Xkb,inference.Llama} {
         let tmp = std.test.TempDir.with_prefix("spindle-reconvert")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -125,7 +125,7 @@ test "scroll and autosave between Mozc deletion and preedit leave a cancelled co
 }
 
 test "a missing saved chapter can be rescued from a draft without overwriting the original" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-rescue")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -175,7 +175,7 @@ test "a missing saved chapter can be rescued from a draft without overwriting th
 }
 
 test "offline novel from idea to a reviewed draft, durable reopen and two exports" {
-    provide { std.sys.Host, std.tasks.PoolTasks, inference.Llama, std.Unsafe, std.mem.Arena, app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
+    provide { std.sys.Host, std.tasks.PoolTasks, inference.Llama, std.Unsafe, std.mem.Arena, app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk } {
         let tmp = std.test.TempDir.with_prefix("fablespindle-novel")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

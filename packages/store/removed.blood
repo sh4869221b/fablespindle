@@ -1,0 +1,108 @@
+namespace store
+
+@derive(sql.Row)
+pub struct RemovedBackup {
+    pub title:str
+    pub source:str
+    pub archive:str
+}
+
+pub struct RemovalPreview {
+    pub id:str
+    pub title:str
+    pub source:str
+    pub histories:i64
+    pub jobs:i64
+}
+
+pub fn removal_preview(s:ProjectStore,id:str) -> RemovalPreview needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let p=load(s,id)?
+    let source=project_dir(s,id)?
+    try {
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            RemovalPreview {id:id.clone(),title:p.title.clone(),source,
+                histories:sql.scalar<i64>("SELECT count(*) FROM generations WHERE project_id=?",[sql.text(id)])?,
+                jobs:sql.scalar<i64>("SELECT count(*) FROM jobs WHERE project_id=?",[sql.text(id)])?}
+        }
+    } catch {e=>fail Error {message:"削除対象を確認できません: $e"}}
+}
+
+pub fn remove_with_backup(s:ProjectStore,id:str) -> str needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {Error} {
+    let preview=removal_preview(s,id)?
+    if recovery(s,id)?.is_some() {fail Error {message:"削除前に未保存の下書きを復旧または破棄してください"}}
+    let path=backup(s,id)?
+    let _=inspect_backup(path)?
+    try {
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            sql.tx_write(|mut tx:sql.Tx| -> () {
+                if tx.scalar<i64>(sql"SELECT count(*) FROM drafts WHERE project_id=$id")?>0 {
+                    fail Error {message:"削除前に未保存の下書きを復旧または破棄してください"}
+                }
+                let _=tx.exec(sql.frag("CREATE TABLE IF NOT EXISTS removed_backups(title TEXT NOT NULL,source TEXT NOT NULL,archive TEXT PRIMARY KEY NOT NULL)"))?
+                let title=preview.title.clone()
+                let source=preview.source.clone()
+                let _=tx.exec(sql"INSERT INTO removed_backups VALUES($title,$source,$path)")?
+                let _=tx.exec(sql"DELETE FROM projects WHERE id=$id")?
+            })?
+        }
+    } catch {
+        Error {message}=>fail Error {message},
+        e=>fail Error {message:"削除できませんでした。バックアップ: $path ($e)"}
+    }
+    semantic_remove(s,id)
+}
+
+pub fn removed_backups(s:ProjectStore) -> Vec<RemovedBackup> needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    try {
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            if sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE name='removed_backups'",[])?==0 {return []}
+            sql.query_as<RemovedBackup>("SELECT title,source,archive FROM removed_backups ORDER BY rowid DESC",[])?
+        }
+    } catch {e=>fail Error {message:"削除済み作品の一覧を取得できません: $e"}}
+}
+
+test "verified removal archive restores selected work with its ordered manuscript and history" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("removed-works")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(tmp.path())?
+        let first=studio.Project {id:new_id()?,title:"同名",chapters:[
+            studio.Chapter {id:"a",title:"二章",body:"二番目"},
+            studio.Chapter {id:"b",title:"一章",body:"一番目"}]}
+        let second=studio.Project {id:new_id()?,title:"同名",chapters:[studio.Chapter {id:"c",title:"他作品",body:"他作品の本文"}]}
+        save(s,first)?
+        save(s,second)?
+        let rec=studio.Generation {id:new_id()?,project_id:first.id.clone(),operation:"本文",status:"Completed"}
+        record(s,rec)?
+        let job=studio.Job {id:new_id()?,project_id:first.id.clone(),operation:"本文",status:"Paused"}
+        update_jobs(s,[job],[])?
+        let source=project_dir(s,first.id)?
+        let preview=removal_preview(s,first.id)?
+        assert preview.source==source && preview.histories==1 && preview.jobs==1
+        draft(s,first)?
+        assert (try remove_with_backup(s,first.id)).is_err()
+        assert list(s)?.len()==2 && removed_backups(s)?.is_empty()
+        discard_draft(s,first.id)?
+        let invalid=first.clone()
+        studio.set(mut invalid.meta,"EPUB 表紙","/missing-synthetic-cover.png")
+        save(s,invalid)?
+        assert (try remove_with_backup(s,first.id)).is_err()
+        assert list(s)?.len()==2 && removed_backups(s)?.is_empty()
+        save(s,first)?
+        let archived=first.clone()
+        archived.status="Archived"
+        save(s,archived)?
+        assert load(s,first.id)?.status=="Archived"
+        let _=remove_with_backup(s,first.id)?
+        assert list(s)?.len()==1 && std.sys.Fs.exists(source)?
+        let s=open(tmp.path())?
+        let entries=removed_backups(s)?
+        assert entries.len()==1 && entries[0].source==source
+        let restored=restore(s,entries[0].archive)?
+        assert restored.id!=first.id && restored.id!=second.id
+        assert restored.chapters[0].body=="二番目" && restored.chapters[1].body=="一番目"
+        assert history(s,restored.id)?.len()==1
+        assert load(s,second.id)?.chapters[0].body=="他作品の本文"
+    }
+}

@@ -1,7 +1,7 @@
 namespace app
 
 test "a damaged database offers a confirmed separate restore without writing on cancel invalid input or lock conflict" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-startup-restore")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -87,7 +87,7 @@ test "a damaged database offers a confirmed separate restore without writing on 
 }
 
 test "a broken new project directory leaves the current work open and can be repaired in settings" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-project-path")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

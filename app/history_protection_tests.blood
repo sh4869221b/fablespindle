@@ -80,7 +80,7 @@ test "replacement uses the selected match and same chapter navigation preserves 
 }
 
 test "automatic snapshots preserve chapter status and substantial adopted rewrites" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-protect-edit")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -157,7 +157,7 @@ test "automatic snapshots preserve chapter status and substantial adopted rewrit
 }
 
 test "large appends and map registration wait for a restorable snapshot and abort on failure" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-protect-append")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

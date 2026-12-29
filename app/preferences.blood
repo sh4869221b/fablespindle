@@ -68,6 +68,7 @@ priv fn settings_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f6
     entry(mut f,.Center,mut y,pref_text(p,"新規作品の保存先","New Projects Directory"),p.projects,"prefs-projects",0)
     entry(mut f,.Center,mut y,pref_text(p,"モデルフォルダー","Model Directory"),p.models,"prefs-models",0)
     entry(mut f,.Center,mut y,pref_text(p,"キャッシュフォルダー","Cache Directory"),p.cache,"prefs-cache",0)
+    button(mut f,.Center,mut y,"旧キャッシュを確認・整理…","cache-old-list",false)
     device_view(mut f,s,mut y)
 
     heading(mut f,.Right,mut side,pref_text(p,"設定の適用範囲","Settings Scope"))
@@ -126,7 +127,14 @@ priv fn settings_action(mut b: Book, disk: app.disk.Bus, cmd: Action) -> bool fa
             "prefs-line-height" => { p.line_height = pref_number(value,145,240,pref_text(p,"行間は145〜240です","Line height must be 145–240"))? },
             "prefs-projects" => { p.projects = directory_value(value,p)? },
             "prefs-models" => { p.models = directory_value(value,p)? },
-            "prefs-cache" => { p.cache = directory_value(value,p)? },
+            "prefs-cache" => {
+                let next=directory_value(value,p)?
+                if next!=p.cache {
+                    b.work.cache_next=next
+                    dialog(mut b,"cache-change","キャッシュフォルダーの変更","",0)
+                    return true
+                }
+            },
             "prefs-option-number" => { update_number_option(mut p,b.work.nav.index,value)? },
             _ => { return false }
         }

@@ -103,7 +103,8 @@ priv fn library_preview(mut f: app.ui.Frame, s: AppState, mut side: f64, index: 
         }
     }
     row(mut f,.Right,mut side,36.0,card_item(.Button,"複製する","","library_duplicate",index))
-    row(mut f,.Right,mut side,36.0,card_item(.Button,"作品を削除…","","library_delete",index))
+    row(mut f,.Right,mut side,36.0,card_item(.Button,"容量と原稿の旧版を整理…","","revision-preview",index))
+    row(mut f,.Right,mut side,36.0,card_item(.Button,"作品を削除…","","remove-preview",index))
     if f.width < 900.0 { button(mut f,.Right,mut side,"本棚に戻る","inspector",false) }
 }
 
@@ -147,6 +148,7 @@ priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64
             button(mut f,.Center,mut y,"前に復旧した本棚を開く","open_recovered",false)
             return
         }
+        button(mut f,.Center,mut y,"削除した作品を復元…","removed-works",false)
         button(mut f,.Center,mut y,"TXT・Markdown・EPUB を取り込む…","import_text",false)
         button(mut f,.Center,mut y,"Project Package を取り込む…","import_text",false)
         if s.library.is_empty() {

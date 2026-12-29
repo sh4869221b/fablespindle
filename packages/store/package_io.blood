@@ -32,26 +32,6 @@ priv fn package_add(mut zip:EpubZip,name:str,data:[u8]) fails {Error} {
     add_epub_entry(mut zip,name,data)?
 }
 
-priv fn package_assets(mut zip:EpubZip,mut names:Set<str>,directory:str,relative:str)
-    needs {std.sys.Fs} fails {Error,std.sys.IoError} {
-    let current = std.path.join(directory,relative)
-    expect_kind(current,.Dir)?
-    let listing = std.sys.Fs.list_lossless(current)?
-    if !listing.invalid.is_empty() { fail Error {message:"Project Package に保存できない素材ファイル名があります"} }
-    for entry in listing.entries {
-        let file = "$relative/${entry.name}"
-        if !package_material(file) { fail Error {message:"Project Package に保存できない素材パスがあります"} }
-        let path = std.path.join(directory,file)
-        let info = std.sys.Fs.lstat(path)?
-        if info.kind == .Dir {
-            package_assets(mut zip,mut names,directory,file)?
-        } else if info.kind == .File {
-            if info.len>134217728 { fail Error {message:"Project Package の素材が128MiBを超えています"} }
-            package_add(mut zip,file,std.sys.Fs.read(path)?)?
-            let _ = names.insert(file)
-        } else { fail Error {message:"Project Package の素材には通常のファイルとディレクトリのみ使用できます"} }
-    }
-}
 
 priv fn package_image_extension(bytes:[u8]) -> str {
     if bytes.len()>=8 && std.bytes.eq(bytes[..8],[137u8,80u8,78u8,71u8,13u8,10u8,26u8,10u8]) { return "png" }
@@ -66,63 +46,119 @@ priv fn package_name_taken(names:Set<str>,name:str) -> bool {
     false
 }
 
-priv fn package_image(mut zip:EpubZip,mut names:Set<str>,directory:str,path:str,tag:str) -> str
-    needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+priv struct ShareImageRequest {path:str,label:str,tag:str}
+
+priv fn share_image_plan(mut files:Vec<ShareMaterial>,mut names:Set<str>,directory:str,request:ShareImageRequest,package:bool)
+    -> str needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+    let path=request.path
+    let label=request.label
+    let tag=request.tag
     if path.is_empty() { return "" }
-    let source = if package_material(path) { std.path.join(directory,path) } else {
+    let source=if package_material(path) { std.path.join(directory,path) } else {
         if !std.path.is_abs(path) { fail Error {message:"表紙・口絵の画像パスが不正です"} }
         path.clone()
     }
     expect_kind(source,.File)?
-    if std.sys.Fs.lstat(source)?.len>134217728 { fail Error {message:"Project Package の画像が128MiBを超えています"} }
-    let data = std.sys.Fs.read(source)?
-    let ext = package_image_extension(data)
-    if ext.is_empty() { fail Error {message:"Project Package の表紙・口絵には PNG または JPEG を指定してください"} }
-    let root = std.sys.Fs.resolve(directory)?
-    let actual = std.sys.Fs.resolve(source)?
-    let prefix = "$root/"
-    if actual.starts_with(prefix) {
-        let relative = actual[prefix.len()..].clone()
-        if package_material(relative) && names.contains(relative) { return relative }
+    let info=std.sys.Fs.lstat(source)?
+    if package && info.len>134217728 { fail Error {message:"Project Package の画像が128MiBを超えています"} }
+    let root=std.sys.Fs.resolve(directory)?
+    let actual=std.sys.Fs.resolve(source)?
+    let prefix="$root/"
+    let relative=if package && actual.starts_with(prefix) { actual[prefix.len()..].clone() }
+        else if !package { material_relative(directory,path) } else { "" }
+    if !package && !relative.is_empty() && names.contains(relative) {
+        share_mark_usage(mut files,relative,label)
+        return relative
     }
-    // The user explicitly selected an external cover or frontispiece.
-    // Include its image data under a package-relative name, not its
-    // previous machine's path.
-    let i = 1u64
-    let relative = "images/package-$tag.$ext"
-    while package_name_taken(names,relative) {
-        i += 1
-        relative = "images/package-$tag-$i.$ext"
+    let fd=std.sys.Fs.open(source,.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let header=std.sys.Fs.read_exact_at(fd,0,std.num.min(8u64,info.len))?
+    let ext=package_image_extension(header)
+    if ext.is_empty() { fail Error {message:"表紙・口絵には PNG または JPEG を指定してください: $path"} }
+    if package_material(relative) && names.contains(relative) {
+        share_mark_usage(mut files,relative,label)
+        return relative
     }
-    package_add(mut zip,relative,data)?
-    let _ = names.insert(relative.clone())
+    let i=1u64
+    let relative="images/$tag.$ext"
+    while package_name_taken(names,relative) || (!package && std.sys.Fs.exists(std.path.join(directory,relative))?) {
+        i+=1
+        relative="images/$tag-$i.$ext"
+    }
+    let file=share_material(relative,source,info,true)
+    file.usage=label.clone()
+    files.push(move file)
+    let _=names.insert(relative.clone())
     relative
 }
 
-pub fn export_package(s:ProjectStore,id:str) -> str
+priv struct PackageExportPlan {
+    project:studio.Project
+    metadata:str
+    contents:ShareContents
+}
+
+priv fn package_export_plan(s:ProjectStore,id:str) -> PackageExportPlan
     needs {std.sys.Fs,std.sys.Clock} fails {Error} {
-    let p = load(s,id)?
-    let directory = project_dir(s,id)?
-    let zip = EpubZip {}
-    let names = Set.new<str>()
+    let p=load(s,id)?
+    let directory=project_dir(s,id)?
     try {
-        package_add(mut zip,"mimetype",std.bytes.of_str(PACKAGE_MIME))?
-        for folder in ["assets","images"] { package_assets(mut zip,mut names,directory,folder)? }
-        let cover = package_image(mut zip,mut names,directory,studio.get(p.meta,"EPUB 表紙"),"cover")?
-        let front = package_image(mut zip,mut names,directory,studio.get(p.meta,"EPUB 口絵"),"frontispiece")?
+        let files=Vec.new<ShareMaterial>()
+        for folder in ["assets","images"] { share_inventory(directory,folder,true,mut files)? }
+        share_references(p,mut files)
+        let names=Set.new<str>()
+        for file in files { let _=names.insert(file.path.clone()) }
+        let cover=share_image_plan(mut files,mut names,directory,.{path:studio.get(p.meta,"EPUB 表紙"),label:"表紙",tag:"package-cover"},true)?
+        let front=share_image_plan(mut files,mut names,directory,.{path:studio.get(p.meta,"EPUB 口絵"),label:"口絵",tag:"package-frontispiece"},true)?
         package_reference(mut p,"EPUB 表紙",cover)
         package_reference(mut p,"EPUB 口絵",front)
         package_clean_fields(mut p)
         for path in manuscript_images(p).items_view() {
             if !names.contains(path) { fail Error {message:"Project Package の本文画像が見つかりません: $path"} }
         }
-        for i in 0..p.chapters.len() {
-            package_add(mut zip,"manuscript/${i+1}.md",std.bytes.of_str(p.chapters[i].body))?
-            p.chapters[i].body = ""
+        let meta=p.clone()
+        for chapter in mut meta.chapters { chapter.body.clear() }
+        let metadata=std.json.encode(ProjectPackage {version:1,project:move meta})
+        let contents=share_contents(p,move files,metadata.len(),0,false)
+        PackageExportPlan {project:move p,metadata,contents}
+    } catch {
+        Error {message} => fail Error {message},
+        std.sys.IoError {path,kind} => fail Error {message:"Project Package の共有内容を確認できません: $path $kind"}
+    }
+}
+
+pub fn package_contents(s:ProjectStore,id:str) -> ShareContents needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let plan=package_export_plan(s,id)?
+    move plan.contents
+}
+
+pub fn export_package(s:ProjectStore,id:str,expected:Option<ShareContents>=.None) -> str
+    needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let plan=package_export_plan(s,id)?
+    if expected is .Some(contents) && contents!=plan.contents {
+        fail Error {message:"確認後に共有内容が変更されました。作品パッケージの内容を再確認してください"}
+    }
+    let zip=EpubZip {}
+    try {
+        package_add(mut zip,"mimetype",std.bytes.of_str(PACKAGE_MIME))?
+        // Only confirmed inventory paths are read. New files added after
+        // the confirmation cannot slip into the shared archive.
+        for file in plan.contents.materials {
+            if !share_material_matches(file,std.sys.Fs.lstat(file.source)?) {
+                fail Error {message:"確認後に素材が変更されました: ${file.path}"}
+            }
+            let bytes=std.sys.Fs.read(file.source)?
+            if !share_material_matches(file,std.sys.Fs.lstat(file.source)?) {
+                fail Error {message:"確認後に素材が変更されました: ${file.path}"}
+            }
+            package_add(mut zip,file.path,bytes)?
         }
-        package_add(mut zip,"project.json",std.bytes.of_str(std.json.encode(ProjectPackage {version:1,project:p.clone()})))?
-        let bytes = finish_epub(move zip)?
-        let destination = export_destination(s,p,"fspkg","")?
+        for i in 0..plan.project.chapters.len() {
+            package_add(mut zip,"manuscript/${i+1}.md",std.bytes.of_str(plan.project.chapters[i].body))?
+        }
+        package_add(mut zip,"project.json",std.bytes.of_str(plan.metadata))?
+        let bytes=finish_epub(move zip)?
+        let destination=export_destination(s,plan.project,"fspkg","")?
         std.sys.Fs.write_durable(destination,bytes,.Stable)?
         destination
     } catch {
@@ -221,8 +257,8 @@ priv fn package_id_used(s:ProjectStore,id:str) -> bool needs {std.sys.Fs,std.sys
     }
 }
 
-pub fn import_package(s:ProjectStore,path:str) -> studio.Project
-    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,ImportArchive,std.mem.Arena} fails {Error} {
+priv fn prepare_package(path:str) -> PreparedArchive
+    needs {ImportArchive,std.mem.Arena} fails {Error} {
     let files = read_zip_import(path)?
     let index = Map.new<str,u64>()
     for i in 0..files.len() { let _ = index.insert(files[i].path.clone(),i) }
@@ -238,6 +274,16 @@ pub fn import_package(s:ProjectStore,path:str) -> studio.Project
     package_load_chapters(mut p,index,files)?
     package_validate(p,index,files)?
     package_clean_fields(mut p)
+    PreparedArchive {project:move p,files:move files}
+}
+
+pub fn import_package(s:ProjectStore,path:str,expected:Option<ImportRevision>=.None) -> studio.Project
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,ImportArchive,std.mem.Arena} fails {Error} {
+    verify_import_revision(path,expected)?
+    let prepared=prepare_package(path)?
+    verify_import_revision(path,expected)?
+    let p=move prepared.project
+    let files=move prepared.files
     let original = p.id.clone()
     let projects = settings(s)?.projects
     try {

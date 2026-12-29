@@ -1,7 +1,7 @@
 namespace app
 
 test "closing a changed creation form offers resume discard or durable save" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-form-quit")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

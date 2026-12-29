@@ -11,8 +11,39 @@ priv fn archive_view(mut f: app.ui.Frame,s: AppState,mut y:f64) {
         button(mut f,.Overlay,mut y,"未保存の編集を破棄して終了…","save-discard-exit",false)
     } else if kind == "recovery" {
         paragraph(mut f,.Overlay,mut y,"保存済みの原稿とは別に、前回の下書きが残っています。復旧した下書きは編集後に保存できます。")
+        paragraph(mut f,.Overlay,mut y,s.project.title)
+        if s.draft_preview is .Some(preview) {
+            paragraph(mut f,.Overlay,mut y,"保存稿: ${library_full_date(preview.saved_at)}\n下書き: ${library_full_date(preview.draft_at)}")
+            if preview.chapters.is_empty() && preview.settings.is_empty() {paragraph(mut f,.Overlay,mut y,"本文・作品設定の差分はありません。")}
+            for change in preview.chapters {
+                caption(mut f,.Overlay,mut y,change.chapter)
+                paragraph(mut f,.Overlay,mut y,change.detail)
+                if !change.saved.is_empty() {paragraph(mut f,.Overlay,mut y,"保存稿の差分付近: ${change.saved}")}
+                if !change.draft.is_empty() {paragraph(mut f,.Overlay,mut y,"下書きの差分付近: ${change.draft}")}
+            }
+            for setting in preview.settings {paragraph(mut f,.Overlay,mut y,"変更: $setting")}
+        }
+        for record in s.history {
+            if record.in_draft {
+                paragraph(mut f,.Overlay,mut y,"下書きに含まれる生成案の採否: ${record.operation} · ${record.status} · ${library_full_date(record.created)}")
+            }
+        }
         button(mut f,.Overlay,mut y,"下書きを復旧する","recover",true)
-        button(mut f,.Overlay,mut y,"下書きを破棄して保存済みの版を開く","discard_draft",false)
+        if !s.draft_preserved_path.is_empty() {paragraph(mut f,.Overlay,mut y,"保全した下書きの複製: ${s.draft_preserved_path}")}
+        button(mut f,.Overlay,mut y,"下書きの複製を保全する","recovery-preserve",false)
+        button(mut f,.Overlay,mut y,"判断を保留して本棚に戻る","recovery-postpone",false)
+        button(mut f,.Overlay,mut y,"下書きを破棄…","discard_draft",false)
+    } else if kind=="recovery-discard" {
+        paragraph(mut f,.Overlay,mut y,"「${s.project.title}」の下書きを破棄します。保存稿は残ります。")
+        if s.draft_preview is .Some(preview) {
+            for change in preview.chapters {paragraph(mut f,.Overlay,mut y,"${change.chapter}: ${change.detail}")}
+            for setting in preview.settings {paragraph(mut f,.Overlay,mut y,"変更: $setting")}
+        }
+        for record in s.history {
+            if record.in_draft {paragraph(mut f,.Overlay,mut y,"下書きの採否を破棄: ${record.operation} · ${record.status}")}
+        }
+        button(mut f,.Overlay,mut y,"下書きを破棄し、保存稿を開く","recovery-discard-confirm",true)
+        button(mut f,.Overlay,mut y,"取消・差分確認に戻る","recovery-cancel",false)
     } else if kind == "rescue" {
         if s.recovery is .Some(p) {
             paragraph(mut f,.Overlay,mut y,"${p.title}  ·  ${p.chapters.len()}章\n${s.confirm_text}")
@@ -22,9 +53,10 @@ priv fn archive_view(mut f: app.ui.Frame,s: AppState,mut y:f64) {
     } else if kind == "backup_confirm" {
         if s.backup_target is .Some(target) {
             paragraph(mut f,.Overlay,mut y,"対象作品: ${s.project.title}（${s.project.chapters.len()}章）")
-            paragraph(mut f,.Overlay,mut y,"現在の原稿・設定・素材・生成履歴のコピーを保存します。")
+            paragraph(mut f,.Overlay,mut y,"現在の原稿・設定・素材・生成履歴のコピーを保存します。復旧専用です。個人の保存先や生成指示などを含むため、共同編集や提出には作品パッケージを利用してください。")
             paragraph(mut f,.Overlay,mut y,target.base)
             if target.same_device {paragraph(mut f,.Overlay,mut y,"原作品と同じファイルシステムです。媒体の故障への備えには別の媒体を選んでください。")}
+            if s.backup_contents is .Some(contents) { share_contents_view(mut f,mut y,contents) }
             button(mut f,.Overlay,mut y,"検査してバックアップを保存","backup_external_confirm",true)
         }
     } else if kind == "archive" {
@@ -122,13 +154,14 @@ priv fn recovery_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd
     } else if cmd.id == "apply" && b.work.nav.key=="backup_destination" {
         let base=b.field.body.trim()
         dismiss(mut b)
-        send_disk(mut b.work,disk,.PrepareBackup {id:b.work.project.id.clone(),base})
+        send_disk(mut b.work,disk,.PrepareBackup {project:persistent_project(b.work),base})
     } else if cmd.id=="backup_external_confirm" && b.work.nav.dialog=="backup_confirm" {
-        if b.work.backup_target is .Some(target) {
+        if b.work.backup_target is .Some(target) && b.work.backup_contents is .Some(contents) {
             let copy=persistent_project(b.work)
             let selected=target.clone()
+            let summary=contents.clone()
             dismiss(mut b)
-            send_disk(mut b.work,disk,.ExternalBackup {project:move copy,target:move selected})
+            send_disk(mut b.work,disk,.ExternalBackup {project:move copy,target:move selected,contents:move summary})
         }
     } else if cmd.id == "restore_menu" {
         if has_project(b.work) {
@@ -178,17 +211,40 @@ priv fn recovery_action(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus,cmd
         dismiss(mut b)
         b.work.opening = true
         send_disk(mut b.work,disk,.RescueCopy(move p))
-    } else if cmd.id == "recover" {
+    } else if cmd.id == "recover" && b.work.nav.dialog=="recovery" {
         let .Some(p) = std.mem.replace(mut b.work.recovery,.None) else { return true }
+        b.work.draft_preview=.None
         dismiss(mut b)
         opened(mut b,mut l,move p)
         modified(mut b.work)
         notice(mut b.work,"下書きを復旧しました",false)
-    } else if cmd.id == "discard_draft" {
-        let id = b.work.project.id.clone()
-        b.work.recovery = .None
-        dismiss(mut b)
-        send_disk(mut b.work,disk,.Discard(move id))
+    } else if cmd.id=="recovery-preserve" && b.work.nav.dialog=="recovery" {
+        if b.work.pending==0 {
+            b.work.opening=true
+            send_disk(mut b.work,disk,.PreserveDraft(b.work.project.id.clone()))
+        }
+    } else if (cmd.id=="recovery-postpone" || cmd.id=="dismiss") && b.work.nav.dialog=="recovery" {
+        b.work.recovery=.None
+        b.work.draft_preview=.None
+        b.work.project=studio.Project {id:"",title:""}
+        b.work.directory.clear()
+        b.work.history.clear()
+        b.work.history_deferred.clear()
+        b.work.history_pending.clear()
+        b.work.history_loaded.clear()
+        b.work.history_failed.clear()
+        editor_for(mut b,mut l,0)
+        go(mut b,.Library)
+        notice(mut b.work,"下書きを保留しました。作品を開くと再び確認できます。",false)
+    } else if cmd.id == "discard_draft" && b.work.nav.dialog=="recovery" {
+        dialog(mut b,"recovery-discard","未保存の下書きを破棄しますか？","",0)
+    } else if (cmd.id=="recovery-cancel" || cmd.id=="dismiss") && b.work.nav.dialog=="recovery-discard" {
+        dialog(mut b,"recovery","未保存の下書きがあります","",0)
+    } else if cmd.id=="recovery-discard-confirm" && b.work.nav.dialog=="recovery-discard" {
+        if b.work.pending==0 && b.work.recovery.is_some() {
+            b.work.opening=true
+            send_disk(mut b.work,disk,.Discard(b.work.project.id.clone()))
+        }
     } else { return false }
     true
 }

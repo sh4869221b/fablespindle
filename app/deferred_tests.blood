@@ -1,7 +1,7 @@
 namespace app
 
 test "the library opens one chapter of a million character work and protects unread revisions across saves and recovery" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-chapter-load")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

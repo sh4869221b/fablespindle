@@ -43,7 +43,7 @@ priv fn long_work() -> studio.Project needs {std.sys.Random} fails {store.Error}
 
 test "long analysis responds to input during checkpoint and result list redraws" {
     provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,app.paint.Cairo,
-        app.wire.Unix,store.ImportArchive,store.ImportXml} {
+        app.wire.Unix,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-analysis-scale")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -207,7 +207,7 @@ test "large production corpus preserves a million Japanese characters, settings 
 }
 
 test "large production batch queues one hundred novels, pauses after a checkpoint and exports each completed work" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk } {
         let tmp = std.test.TempDir.with_prefix("spindle-hundred")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -234,6 +234,7 @@ test "large production batch queues one hundred novels, pauses after a checkpoin
             for (key,value) in [("作品数","100"),("章数","1"),("並行度","4"),("完了後 TXT","On"),("完了後 Markdown","On"),("完了後 EPUB","On")] {
                 studio.set(mut b.work.batch_fields,key,value)
             }
+            let batch_initial=performance_status()?
             let begin = std.perf.now_ns()
             action(mut b,mut l,models,disk,Action {id:"batch-start"})?
             action(mut b,mut l,models,disk,Action {id:"confirm"})?
@@ -289,6 +290,10 @@ test "large production batch queues one hundred novels, pauses after a checkpoin
             store.save(s,first)?
             assert store.load(s,b.work.jobs[99].project_id)?.chapters[0].body==content
             std.sys.Stdio.eprintln("works=$writes peak=$peak files=$outputs ms create=${(created-begin)/1000000} produce_and_export=${(done-created)/1000000}")
+            let active=performance_status()?
+            b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+            let released=performance_status()?
+            std.sys.Stdio.eprintln("batch resources rss_initial_kib=${batch_initial.0} rss_active_kib=${active.0} rss_released_kib=${released.0} peak_rss_kib=${released.1} cpu_ticks=${released.2-batch_initial.2} disk_bytes=${performance_disk(root)?} vram=${performance_vram()}")
         }
     }
 }

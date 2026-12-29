@@ -100,7 +100,7 @@ test "manual repair of failed image output is validated as a new draft with inde
 }
 
 test "image appearance drafts require checked fields and persist only the selected values" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("fablespindle-vision")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

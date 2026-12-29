@@ -1,7 +1,7 @@
 namespace app
 
 test "old generation details are loaded by identifier across history pages and switching works" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp=std.test.TempDir.with_prefix("spindle-history-ui")?
         defer std.test.TempDir.close(move tmp)?
         let root=tmp.path().clone()

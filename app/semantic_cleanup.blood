@@ -1,0 +1,72 @@
+namespace app
+
+priv fn cache_cleanup_view(mut f:app.ui.Frame,s:AppState,mut y:f64) -> bool {
+    match s.nav.dialog {
+        "cache-change" => {
+            paragraph(mut f,.Overlay,mut y,"旧保存先: ${s.settings.cache}\n新保存先: ${s.cache_next}")
+            paragraph(mut f,.Overlay,mut y,"旧索引には本文の断片と数値ベクトルが含まれます。索引は再作成できます。旧保存先を保持するか、この本棚の索引だけを整理できます。")
+            button(mut f,.Overlay,mut y,"旧索引を保持して変更","cache-change-keep",true)
+            button(mut f,.Overlay,mut y,"変更後に旧索引を整理","cache-change-clean",false)
+        },
+        "cache-old" => {
+            paragraph(mut f,.Overlay,mut y,"本文の断片と数値ベクトルを含む再作成可能な索引です。この本棚の行だけを整理します。")
+            if s.retired_caches.is_empty() {paragraph(mut f,.Overlay,mut y,"記録された旧保存先はありません。")}
+            for i in 0..s.retired_caches.len() {
+                let item=s.retired_caches[i]
+                paragraph(mut f,.Overlay,mut y,item.path)
+                if item.available {
+                    paragraph(mut f,.Overlay,mut y,"${item.entries} 件、本文 ${item.source_bytes} バイト")
+                    row(mut f,.Overlay,mut y,36.0,card_item(.Button,"この本棚の旧索引を整理…","","cache-old-select",i))
+                } else {paragraph(mut f,.Overlay,mut y,item.warning)}
+            }
+            button(mut f,.Overlay,mut y,"再接続後に確認","cache-old-list",false)
+            button(mut f,.Overlay,mut y,"別の旧保存先を指定…","cache-old-register",false)
+        },
+        "cache-old-confirm" => {
+            if s.nav.index<s.retired_caches.len() {
+                paragraph(mut f,.Overlay,mut y,s.retired_caches[s.nav.index].path)
+                paragraph(mut f,.Overlay,mut y,"この本棚の旧索引のみ削除します。作品の本文ファイルと他の本棚の索引は保持されます。")
+                button(mut f,.Overlay,mut y,"旧索引を整理する","cache-old-clean",true)
+            }
+        },
+        _=>return false
+    }
+    true
+}
+
+priv fn cache_cleanup_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool fails {store.Error} {
+    if !cmd.id.starts_with("cache-") && !(cmd.id=="apply" && b.work.nav.key=="cache-old-path") {return false}
+    if b.work.pending>0 || b.work.opening {return true}
+    match cmd.id {
+        "cache-change-keep" | "cache-change-clean" => {
+            let old=b.work.settings.cache.clone()
+            let prefs=b.work.settings.clone()
+            prefs.cache=b.work.cache_next.clone()
+            dismiss(mut b)
+            send_disk(mut b.work,disk,.Settings(move prefs))
+            if cmd.id=="cache-change-clean" {send_disk(mut b.work,disk,.CleanOldCache(old))}
+        },
+        "cache-old-list" => send_disk(mut b.work,disk,.RetiredCaches),
+        "cache-old-register" => input(mut b,"旧キャッシュフォルダー","cache-old-path",0,""),
+        "apply" => {
+            let path=b.field.body.trim()
+            if !std.path.is_abs(path) {fail store.Error {message:"旧保存先の絶対パスを入力してください"}}
+            dismiss(mut b)
+            send_disk(mut b.work,disk,.RegisterRetiredCache(path.clone()))
+        },
+        "cache-old-select" => {
+            if cmd.index<b.work.retired_caches.len() && b.work.retired_caches[cmd.index].available {
+                dialog(mut b,"cache-old-confirm","旧索引の整理","",cmd.index)
+            }
+        },
+        "cache-old-clean" => {
+            if b.work.nav.index<b.work.retired_caches.len() {
+                let path=b.work.retired_caches[b.work.nav.index].path.clone()
+                dismiss(mut b)
+                send_disk(mut b.work,disk,.CleanOldCache(path))
+            }
+        },
+        _=>return false
+    }
+    true
+}

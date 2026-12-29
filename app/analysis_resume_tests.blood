@@ -21,7 +21,7 @@ test "selection analysis keeps the selected source when full chapter resume snap
 }
 
 test "analysis and detailed review resume only against identical checkpointed chapter sources" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         for detailed in [false,true] {
             for long in [false,true] {
                 let tmp = std.test.TempDir.with_prefix("spindle-analysis-resume")?

@@ -1,0 +1,43 @@
+namespace store
+
+test "EPUB preflight identifies chapter and field locations and preserves earlier publications on retry" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("spindle-epub-preflight")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(tmp.path())?
+        let p=studio.Project {id:new_id()?,title:"旅",chapters:[
+            studio.Chapter {id:"a",title:"朝",body:"港に着いた。"},
+            studio.Chapter {id:"b",title:"夜",body:"船が戻った。"}]}
+        save(s,p)?
+        let previous=publish_epub(s,p.id)?
+        let bytes=std.sys.Fs.read(previous)?
+        let directory=project_dir(s,p.id)?
+        let exports=std.path.join(directory,"exports")
+        p.chapters[1].body="一行目\n　海\u{1}へ。"
+        save(s,p)?
+        let error=try { let _=publish_epub(s,p.id)?; "" } catch { Error {message} => message }
+        if !error.contains("作品「旅」 第2章「夜」") || !error.contains("2行3文字目") { std.test.fail_msg(error) }
+        assert std.sys.Fs.list(exports)?.len()==1 && std.sys.Fs.read(previous)?==bytes
+        assert load(s,p.id)?.chapters[1].body==p.chapters[1].body
+        let job=studio.Job {id:new_id()?,project_id:p.id.clone(),kind:"Batch",operation:"一括制作",status:"Running",stage:"一括出力",
+            chapters:["a","b"],total:2,options:[studio.Field {key:"完了後 EPUB",value:"On"}]}
+        let failed=publish_batch(s,job)?
+        assert failed.status=="Failed" && failed.error.contains("第2章「夜」") && studio.get(failed.options,"出力済み EPUB").is_empty()
+        p.chapters[1].body="海へ。"
+        studio.set(mut p.meta,"EPUB 出版社","出版社\u{3}")
+        save(s,p)?
+        let error=try { let _=publish_epub(s,p.id)?; "" } catch { Error {message} => message }
+        assert error.contains("出版設定：出版社") && error.contains("4文字目")
+        studio.set(mut p.meta,"EPUB 出版社","出版社")
+        p.chapters[1].body="一行目\n　![灯台](<assets/epub/欠落.png>)"
+        save(s,p)?
+        let error=try { let _=publish_epub(s,p.id)?; "" } catch { Error {message} => message }
+        assert error.contains("第2章「夜」") && error.contains("2行目の挿絵") && error.contains("欠落.png")
+        assert std.sys.Fs.list(exports)?.len()==1 && std.sys.Fs.read(previous)?==bytes
+        p.chapters[1].body="海へ。"
+        save(s,p)?
+        let fixed=publish_epub(s,p.id)?
+        assert fixed!=previous && std.sys.Fs.read(previous)?==bytes
+        assert load(s,p.id)?.chapters[1].body=="海へ。"
+    }
+}

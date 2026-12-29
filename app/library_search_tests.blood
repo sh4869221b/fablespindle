@@ -8,7 +8,7 @@ priv fn find_saved_hit(s:AppState,project_id:str,kind:str) -> u64 {
 }
 
 test "a missing manuscript leaves earlier and later search hits navigable and retry removes the warning" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-missing-chapter-search")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -118,7 +118,7 @@ test "search focuses the template choices and still edits a hidden plot stage wi
 }
 
 test "interrupted series and batch refresh only committed search hits and leave other works searchable" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         for batch in [false,true] {
             let tmp = std.test.TempDir.with_prefix("spindle-search-progress")?
             defer std.test.TempDir.close(move tmp)?

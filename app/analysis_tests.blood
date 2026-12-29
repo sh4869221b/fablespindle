@@ -7,7 +7,7 @@ priv fn fact_for_test(category:str,name:str,key:str,value:str,class:str) -> stud
 }
 
 test "analysis comparison rejects late replies after edits and switching works" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-compare")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
