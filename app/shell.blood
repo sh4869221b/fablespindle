@@ -57,6 +57,7 @@ priv fn navigation(mut f: app.ui.Frame, s: AppState) {
     let current = s.nav.page
     nav_link(mut f,mut y,.Library,current)
     if !(s.library_startup is .Ready) || !s.recovery_root.is_empty() { return }
+    if f.width <= 540.0 { button(mut f,.Left,mut y,"使い方と操作キー","guide",false) }
     if has_project(s) {
         y += 10.0
         caption(mut f,.Left,mut y,s.project.title)
