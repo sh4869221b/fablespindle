@@ -1,0 +1,35 @@
+namespace app
+
+priv fn check_device(s:AppState,backend:str,index:u64) fails {store.Error} {
+    if backend=="fake" || s.model.devices.is_empty() { return }
+    for item in s.model.devices {
+        if item.backend!=backend { continue }
+        if !item.error.is_empty() { fail store.Error {message:item.error.clone()} }
+        if item.index==index { return }
+    }
+    fail store.Error {message:"$backend #$index は利用できません。実行先を再確認し、モデルの選択と環境設定の GPU 番号を確認してください。"}
+}
+
+priv fn device_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    button(mut f,.Center,mut y,"CPU・Vulkan・HIP の実行先を確認","model-devices",false)
+    if s.model.status==.Discovering { caption(mut f,.Center,mut y,"実行先を確認中…"); return }
+    if s.model.devices.is_empty() { caption(mut f,.Center,mut y,"実行先は未確認です。モデルを読み込まずに調べられます。") }
+    for item in s.model.devices {
+        let detail=if item.error.is_empty() { "#${item.index}  ${item.name}" } else { item.error.clone() }
+        paragraph(mut f,.Center,mut y,"${item.backend}  $detail")
+    }
+}
+
+test "device choices distinguish an unavailable driver and a changed GPU index" {
+    let s=AppState {}
+    s.model.devices=[inference.DeviceChoice {backend:"cpu",name:"CPU"},
+        inference.DeviceChoice {backend:"hip",error:"ドライバーを確認してください"},
+        inference.DeviceChoice {backend:"vulkan",index:0,name:"GPU A"},
+        inference.DeviceChoice {backend:"vulkan",index:1,name:"GPU B"}]
+    check_device(s,"cpu",0)?
+    check_device(s,"vulkan",1)?
+    assert (try check_device(s,"hip",0)).is_err()
+    assert (try check_device(s,"vulkan",2)).is_err()
+    s.model.devices.truncate(1)
+    assert (try check_device(s,"vulkan",0)).is_err()
+}

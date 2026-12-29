@@ -12,31 +12,69 @@ fn progress(value: f32, _data: u64) -> bool {
     true
 }
 
-fn backend(name: str, index:u64, report: bool) -> Device needs { Llama, std.sys.Stdio } fails { ProbeError, std.Malformed } {
-    // ggml keeps a process-wide registry. Reuse it when changing or reloading models.
+// A relocated distribution supplies its own loader search path. A system
+// installation keeps optional ggml modules under /usr/lib/ggml.
+fn registry_for(name:str) -> Registry needs {Llama} fails {ProbeError} {
     let existing = Llama.registry(c"CPU")
-    let optimized = if existing.is_some() { existing } else if std.cpu.has_avx512_vnni() {
-        Llama.load_backend(c"/usr/lib/ggml/libggml-cpu-zen4.so")
-    } else { Option<Registry>.None }
-    let engine = if optimized.is_some() { optimized } else {
-        Llama.load_backend(c"/usr/lib/ggml/libggml-cpu-x64.so")
+    let cpu = if existing.is_some() { existing } else {
+        Llama.load_backend(c"libggml-cpu-x64.so")
     }
-    let .Some(cpu) = engine else {
-        fail ProbeError { message: "CPU バックエンドを読み込めません" }
+    if cpu.is_none() && std.cpu.has_avx512_vnni() {
+        cpu = Llama.load_backend(c"/usr/lib/ggml/libggml-cpu-zen4.so")
     }
-    let reg: Option<Registry> = match name {
-        "cpu" => .Some(cpu),
+    if cpu.is_none() { cpu = Llama.load_backend(c"/usr/lib/ggml/libggml-cpu-x64.so") }
+    let .Some(host) = cpu else {
+        fail ProbeError {message:"CPU 部品 libggml-cpu-x64.so が必要です。配布物を再展開するか ggml を導入してください。"}
+    }
+    if name == "cpu" { return host }
+    let reg = match name {
         "hip" => {
-            let loaded = Llama.registry(c"ROCm")
-            if loaded.is_some() { loaded } else { Llama.load_backend(c"/usr/lib/ggml/libggml-hip.so") }
+            if Llama.registry(c"ROCm") is .Some(r) { return r }
+            let module = Llama.load_backend(c"libggml-hip.so")
+            if module.is_some() { module } else { Llama.load_backend(c"/usr/lib/ggml/libggml-hip.so") }
         },
         "vulkan" => {
-            let loaded = Llama.registry(c"Vulkan")
-            if loaded.is_some() { loaded } else { Llama.load_backend(c"/usr/lib/ggml/libggml-vulkan.so") }
+            if Llama.registry(c"Vulkan") is .Some(r) { return r }
+            let module = Llama.load_backend(c"libggml-vulkan.so")
+            if module.is_some() { module } else { Llama.load_backend(c"/usr/lib/ggml/libggml-vulkan.so") }
         },
-        _ => fail ProbeError { message: "cpu / hip / vulkan を指定してください" },
+        _ => fail ProbeError {message:"cpu / hip / vulkan を指定してください"}
     }
-    let .Some(selected) = reg else { fail ProbeError { message: "$name を読み込めません" } }
+    reg ?? fail ProbeError {message:"$name を読み込めません。ggml-$name と AMD ドライバーを確認してください。"}
+}
+
+pub struct DeviceChoice {
+    pub backend:str
+    pub index:u64 = 0
+    pub name:str = ""
+    pub error:str = ""
+}
+
+pub fn devices() -> Vec<DeviceChoice> needs {Llama,std.sys.Fs} {
+    let result=Vec.new<DeviceChoice>()
+    for name in ["cpu","vulkan","hip"] {
+        let reg=try { registry_for(name)? } catch {
+            ProbeError {message,..} => {
+                let missing=name!="cpu" && !(std.sys.Fs.exists("/usr/lib/ggml/libggml-$name.so") ?? false)
+                let reason=if missing && Llama.registry(c"CPU").is_some() { "追加部品 ggml-$name を確認できません。パッケージを確認してください。" } else {message}
+                result.push(DeviceChoice {backend:name.clone(),error:reason})
+                continue
+            }
+        }
+        let start=result.len()
+        for index in 0..Llama.device_count(reg) {
+            let dev=Llama.device(reg,index)
+            if Llama.device_type(dev)!=(if name=="cpu" {0} else {1}) {continue}
+            let label=Llama.device_description(dev).to_str() ?? Llama.device_name(dev).to_str() ?? "名称不明"
+            result.push(DeviceChoice {backend:name.clone(),index,name:label})
+        }
+        if result.len()==start {result.push(DeviceChoice {backend:name.clone(),error:"該当デバイスなし。ドライバーと利用権限を確認してください。"})}
+    }
+    result
+}
+
+fn backend(name: str, index:u64, report: bool) -> Device needs { Llama, std.sys.Stdio } fails { ProbeError, std.Malformed } {
+    let selected=registry_for(name)?
     let count = Llama.device_count(selected)
     if index >= count { fail ProbeError { message:"$name のデバイス番号 $index は選べません（検出数 $count）" } }
     let dev = Llama.device(selected,index)
@@ -57,7 +95,12 @@ fn check_vram(available: u64, file_size: u64) fails { ProbeError } {
 
 pub fn run_probe(args: [str]) -> u8 needs { Native, std.sys.Stdio, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     try {
-        if args.len() == 3 && args[2] == "--structured" { structured_probe(args[0],args[1])? }
+        if args.len()==1 && args[0]=="--devices" {
+            for item in devices() {
+                let detail=if item.error.is_empty() { "#${item.index} ${item.name}" } else { item.error.clone() }
+                std.sys.Stdio.write_out("${item.backend} $detail\n")?
+            }
+        } else if args.len() == 3 && args[2] == "--structured" { structured_probe(args[0],args[1])? }
         else if args.len() == 3 && args[2] == "--group" { group_probe(args[0],args[1])? }
         else if args.len() == 5 && args[2] == "--vision" { vision_probe(args)? }
         else if args.len() == 4 && args[2] == "--embed" { embedding_probe(args)? }
