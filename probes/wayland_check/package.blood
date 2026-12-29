@@ -1,0 +1,4 @@
+Package {
+    name: "wayland_check"
+    entry: "wayland_check.main"
+}

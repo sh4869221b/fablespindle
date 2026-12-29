@@ -69,3 +69,26 @@ jobs:
             unzip -tq "$book"
             test "$(unzip -p "$book" mimetype)" = "application/epub+zip"
           done < "$books/exports"
+  wayland:
+    runs-on: ubuntu-24.04
+    env:
+      BLOOD_TOOLCHAIN_AUTO: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install native dependencies and headless Wayland
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libcairo2-dev libxkbcommon-dev libsystemd-dev libegl-dev libgles-dev libarchive-dev libxml2-dev sway wtype grim fcitx5 fcitx5-mozc at-spi2-core dbus-daemon fonts-noto-cjk
+      - name: Build native application
+        run: |
+          packaging/fetch.sh "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/blood:$PATH"
+          export LIBRARY_PATH="$RUNNER_TEMP/llama"
+          sudo ldconfig "$RUNNER_TEMP/llama"
+          blood pkg fetch
+          blood --frozen build app.main -o "$RUNNER_TEMP/fablespindle"
+          blood --frozen build wayland_check.main -o "$RUNNER_TEMP/wayland-check"
+      - name: Test the virtual Wayland desktop twice
+        run: |
+          packaging/check-wayland.sh "$RUNNER_TEMP/fablespindle" "$RUNNER_TEMP/wayland-check"
+          packaging/check-wayland.sh "$RUNNER_TEMP/fablespindle" "$RUNNER_TEMP/wayland-check"

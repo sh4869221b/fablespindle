@@ -150,6 +150,11 @@ pub fn main() -> u8 fails { std.Malformed } {
         try {
             let start=launch(std.os.args())?
             if start is .Info(text) { std.sys.Stdio.write_out("$text\n")?; return 0 }
+            if start is .Fonts {
+                if !check_fonts() {return 1}
+                std.sys.Stdio.write_out("Japanese UI and manuscript glyphs: OK\n")?
+                return 0
+            }
             if start is .BackupLibrary {source,base} {
                 let path=provide {store.BackupDisk,std.mem.Arena} {store.backup_library(source,base)?}
                 std.sys.Stdio.write_out("$path\n")?
@@ -213,6 +218,8 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
     let c = app.wire.open(socket.borrow().raw_fd())?
     defer app.wire.close(move c)
     let w = app.wire.window(mut c)?
+    let fonts_ok=check_fonts()
+    let checked_font="Noto Serif CJK JP"
     let ctl = Controls {}
     defer cleanup(ctl)
     let board = app.wire.clipboard()
@@ -221,6 +228,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
     defer app.a11y.close(move a11y)
     let b = Book { doc:app.editor.new(""), field:app.editor.new("") }
     b.work.enabled = true
+    if !fonts_ok {notice(mut b.work,"Japanese fonts missing. Install noto-fonts-cjk / fonts-noto-cjk, then restart. See README.md",true)}
     b.work.a11y_status=app.a11y.status(a11y)
     let renderer = app.mapgfx.open()
     defer app.mapgfx.close(renderer)
@@ -332,6 +340,13 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
         }
         if b.work.quitting && b.work.pending == 0 && b.work.generation.current.is_none() && b.work.workers.is_empty() { break }
         if changed { w.dirty = true }
+        if b.work.settings.font!=checked_font {
+            checked_font=b.work.settings.font.clone()
+            let supported=provide {std.mem.Arena} {app.paint.japanese(std.ffi.CStr.from_str(checked_font)?)}
+            if !supported {
+                notice(mut b.work,"本文フォントに日本語の字形がありません。環境設定で Noto Serif CJK JP などを指定してください。",true)
+            }
+        }
         let drawing = w.configured && w.dirty && w.frame == 0
         if drawing && b.work.enabled { arrange(mut b,w) }
         let editable = text_target(b)
@@ -351,12 +366,14 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
             ctl.ime.hidden = false
         }
         // Don't coalesce two text edits or a brief selection into one frame.
+        let access_changed=false
         if drawing || edits != b.doc.edits || field_edits != b.field.edits || selection(b) != range {
-            let _=accessible(mut a11y,ctl.focus,mut b,false)
+            access_changed=accessible(mut a11y,ctl.focus,mut b,false)
         }
         if drawing {
             provide { std.mem.Arena } { redraw(mut c,mut w,mut ctl,b,mut l)? }
         }
+        if access_changed {w.dirty=true; a11y_pending=true}
     }
     app.wire.destroy(c,w)?
 }
