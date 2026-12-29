@@ -34,7 +34,7 @@ test "narrow status keeps generation, measured VRAM, device and queue visible du
 }
 
 test "parallel work progress and saved histories follow each project" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-parallel-progress")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -213,7 +213,7 @@ test "work progress resets the single series clock and the footer chooses a live
 }
 
 test "mixed retry contexts reserve only fitting groups in either order and preserve all four jobs" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let mb = 1048576u64
         let gpu = inference.Capabilities {backend:"vulkan",device:"GPU",model_name:"sample",architecture:"gemma4",
             quantization:"Q4",context:32768,vram_total:16384*mb,vram_free:12288*mb,

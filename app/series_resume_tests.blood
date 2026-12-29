@@ -20,7 +20,7 @@ test "legacy full series resumes by stored target IDs even when the goal was bel
 }
 
 test "manual writing during a pause produces unapproved chapter context before the next series or batch manuscript" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         for batch in [false,true] {
             let tmp = std.test.TempDir.with_prefix("spindle-manual-series")?
             defer std.test.TempDir.close(move tmp)?
@@ -113,7 +113,7 @@ test "manual chapter review keeps accepted materials and restarts only missing o
 }
 
 test "manual chapters fill remaining outline slots before batch or full series writing across restart" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         for batch in [true,false] {
             let tmp = std.test.TempDir.with_prefix("spindle-plan-resume")?
             defer std.test.TempDir.close(move tmp)?

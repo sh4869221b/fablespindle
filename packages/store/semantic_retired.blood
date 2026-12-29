@@ -1,0 +1,149 @@
+namespace store
+
+@derive(sql.Row)
+priv struct RetiredCacheRow {path:str,device:str,inode:str}
+
+pub struct RetiredCache {
+    pub path:str
+    pub available:bool = false
+    pub entries:u64 = 0
+    pub source_bytes:u64 = 0
+    pub warning:str = ""
+}
+
+priv fn semantic_location(path:str) -> RetiredCacheRow needs {std.sys.Fs} {
+    if (try std.sys.Fs.stat(path)).ok() is .Some(info) && info.kind==.Dir {
+        let index=std.path.join(path,"semantic-index.db")
+        let recorded_path=if (try std.sys.Fs.exists(index)).ok() is .Some(false) {""} else {path.clone()}
+        RetiredCacheRow {path:recorded_path,device:"${info.dev}",inode:"${info.inode}"}
+    } else {RetiredCacheRow {path:path.clone(),device:"",inode:""}}
+}
+
+priv fn retired_table(mut tx:sql.Tx) needs {sql.Db} fails {sql.Error} {
+    let _=tx.exec(sql.frag("CREATE TABLE IF NOT EXISTS retired_semantic_cache(path TEXT PRIMARY KEY NOT NULL,device TEXT NOT NULL,inode TEXT NOT NULL)"))?
+}
+
+priv fn retire_semantic_location(mut tx:sql.Tx,old:RetiredCacheRow,new:str) needs {sql.Db} fails {sql.Error} {
+    if old.path==new {return}
+    retired_table(mut tx)?
+    let path=old.path.clone()
+    let device=old.device.clone()
+    let inode=old.inode.clone()
+    if !path.is_empty() {
+        let _=tx.exec(sql"INSERT INTO retired_semantic_cache VALUES($path,$device,$inode) ON CONFLICT(path) DO NOTHING")?
+    }
+    let _=tx.exec(sql"DELETE FROM retired_semantic_cache WHERE path=$new")?
+}
+
+priv fn retired_locations(s:ProjectStore) -> Vec<RetiredCacheRow> needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    try {
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            if sql.scalar<i64>("SELECT count(*) FROM sqlite_master WHERE name='retired_semantic_cache'",[])?==0 {return []}
+            sql.query_as<RetiredCacheRow>("SELECT path,device,inode FROM retired_semantic_cache ORDER BY path",[])?
+        }
+    } catch {_=>fail Error {message:"旧意味検索の保存先を取得できません"}}
+}
+
+priv fn retired_access(row:RetiredCacheRow) -> str needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+    if !std.sys.Fs.exists(row.path)? {fail Error {message:"旧媒体を接続してから再試行してください"}}
+    let actual=std.sys.Fs.lstat(row.path)?
+    if actual.kind!=.Dir {fail Error {message:"旧キャッシュ保存先がフォルダーではありません"}}
+    if (!row.device.is_empty() && row.device!="${actual.dev}") ||
+        (!row.inode.is_empty() && row.inode!="${actual.inode}") {
+        fail Error {message:"保存先の媒体またはフォルダーが変わっています。元の媒体を接続してください"}
+    }
+    let path=std.path.join(row.path,"semantic-index.db")
+    if !std.sys.Fs.exists(path)? {
+        fail Error {message:"旧索引が見つかりません。元の媒体を接続してから再試行してください"}
+    }
+    if std.sys.Fs.lstat(path)?.kind!=.File {
+        fail Error {message:"旧索引が通常ファイルではありません"}
+    }
+    path
+}
+
+priv fn inspect_retired(s:ProjectStore,row:RetiredCacheRow) -> RetiredCache needs {std.sys.Fs} {
+    let result=RetiredCache {path:row.path.clone()}
+    try {
+        let path=retired_access(row)?
+        let db=bsqlite.Database.open(path)?
+        defer bsqlite.Database.close(move db)
+        let rows=db.query_params("SELECT count(*),coalesce(sum(length(CAST(source_text AS BLOB))),0) FROM semantic_index WHERE library_root=?",
+            [bsqlite.OwnedVal.Text([b for b in std.bytes.of_str(s.root)])])?
+        if rows.rows.len()!=1 || rows.rows[0].vals.len()!=2 {fail Error {message:"旧索引の件数を確認できません"}}
+        let .Int(count)=rows.rows[0].vals[0] else {fail Error {message:"旧索引の件数が不正です"}}
+        let .Int(bytes)=rows.rows[0].vals[1] else {fail Error {message:"旧索引の文章量が不正です"}}
+        if count<0 || bytes<0 {fail Error {message:"旧索引の件数が不正です"}}
+        result.available=true
+        result.entries=count.to_u64()
+        result.source_bytes=bytes.to_u64()
+    } catch {
+        Error {message}=>result.warning=message.clone(),
+        std.sys.IoError {kind,..}=>result.warning="旧索引を読み取れません: $kind。旧媒体とファイルを確認して再試行してください",
+        e=>result.warning="旧索引を読み取れません: $e。旧媒体とファイルを確認して再試行してください"
+    }
+    result
+}
+
+pub fn retired_semantic_caches(s:ProjectStore) -> Vec<RetiredCache> needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    [inspect_retired(s,row) for row in retired_locations(s)?]
+}
+
+// An old installation may have changed the directory before it was tracked.
+// Explicitly selected paths are registered without deleting any index rows.
+pub fn register_retired_cache(s:ProjectStore,path:str) -> Vec<RetiredCache> needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    try {
+        let old=std.sys.Fs.resolve(path)?
+        let current=std.sys.Fs.resolve(settings(s)?.cache)?
+        if old==current {fail Error {message:"現在の索引の保存先です。旧保存先を選んでください"}}
+        let location=semantic_location(old)
+        if location.path.is_empty() {fail Error {message:"旧索引が見つかりません"}}
+        let _=retired_access(location)?
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            sql.tx_write(|mut tx:sql.Tx| -> () {retire_semantic_location(mut tx,location,current)?})?
+        }
+        retired_semantic_caches(s)?
+    } catch {
+        Error {message}=>fail Error {message},
+        _=>fail Error {message:"旧キャッシュの保存場所を確認してください"}
+    }
+}
+
+pub fn clean_retired_cache(s:ProjectStore,path:str) needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let rows=retired_locations(s)?
+    let .Some(index)=rows.find_index({r=>r.path==path}) else {fail Error {message:"確認した旧索引の保存先ではありません"}}
+    try {
+        let current=std.sys.Fs.resolve(settings(s)?.cache)?
+        if std.sys.Fs.resolve(path)?==current {fail Error {message:"現在の索引は旧索引として整理できません"}}
+        let db=retired_access(rows[index])?
+        provide {sql.sqlite.Open(db,.{})} {
+            let _=sql.exec("DELETE FROM semantic_index WHERE library_root=?",[sql.text(s.root)])?
+        }
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            let _=sql.exec("DELETE FROM retired_semantic_cache WHERE path=?",[sql.text(path)])?
+        }
+    } catch {
+        Error {message}=>fail Error {message},
+        _=>fail Error {message:"旧索引を整理できませんでした。元の媒体を接続して再試行してください"}
+    }
+}
+
+priv fn semantic_remove_retired(s:ProjectStore,project:str) -> str needs {std.sys.Fs,std.sys.Clock} {
+    let warning=""
+    let locations=try {retired_locations(s)?} catch {
+        Error {message}=>return message.clone()
+    }
+    for row in locations {
+        try {
+            let path=retired_access(row)?
+            provide {sql.sqlite.Open(path,.{})} {
+                let _=sql.exec("DELETE FROM semantic_index WHERE library_root=? AND project_id=?",[sql.text(s.root),sql.text(project)])?
+            }
+        } catch {
+            Error {message}=>warning.push("旧索引 ${row.path} は未整理です: $message。環境設定から再試行してください。\n"),
+            std.sys.IoError {kind,..}=>warning.push("旧索引 ${row.path} は未整理です: $kind。環境設定から再試行してください。\n"),
+            e=>warning.push("旧索引 ${row.path} は未整理です: $e。環境設定から再試行してください。\n")
+        }
+    }
+    warning
+}

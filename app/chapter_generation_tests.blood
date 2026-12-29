@@ -48,7 +48,7 @@ priv fn passage_reply(run:Run,body:str) -> str {
 }
 
 test "chapter generation reviews full Japanese passages once and uses only accepted results in the next chapter" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-chapter-sections")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -295,7 +295,7 @@ test "serial and batch chapter sections resume from a checkpoint and remain draf
 }
 
 test "resuming story state after an edit rebuilds the summary without redoing the saved manuscript" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-edited-summary")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

@@ -1,7 +1,7 @@
 namespace app
 
 test "adopted text summary and state each reopen with their own draft before the save deadline" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-accept")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -79,7 +79,7 @@ test "adopted text summary and state each reopen with their own draft before the
 }
 
 test "manual snapshot and backup refresh the library filter and both old and new manuscript searches" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-refresh")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

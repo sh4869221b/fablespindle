@@ -1,0 +1,187 @@
+namespace app
+
+priv fn performance_status() -> (u64,u64,u64) needs {std.sys.Fs} fails {std.sys.IoError,std.Malformed} {
+    let rss=0u64
+    let high=0u64
+    for line in std.text.lines(std.sys.Fs.read_text("/proc/self/status")?) {
+        if line.starts_with("VmRSS:") || line.starts_with("VmHWM:") {
+            let words=std.text.split(line[6..].trim()," ")
+            let value=(try std.num.parse_u64(words[0])).ok() ?? 0u64
+            if line.starts_with("VmRSS:") {rss=value} else {high=value}
+        }
+    }
+    let stat=std.sys.Fs.read_text("/proc/self/stat")?
+    let fields=std.text.split(stat[(stat.find(") ") ?? 0)+2..].trim()," ")
+    let ticks=((try std.num.parse_u64(fields[11])).ok() ?? 0u64)+((try std.num.parse_u64(fields[12])).ok() ?? 0u64)
+    assert rss>0 && high>=rss
+    (rss,high,ticks)
+}
+
+priv fn performance_disk(path:str) -> u64 needs {std.sys.Fs} fails {std.sys.IoError} {
+    let info=std.sys.Fs.lstat(path)?
+    if info.kind==.File {return info.len}
+    if info.kind!=.Dir {return 0}
+    let total=0u64
+    for item in std.sys.Fs.list(path)? {total+=performance_disk(std.path.join(path,item.name))?}
+    total
+}
+
+priv fn performance_vram() -> str needs {std.sys.Fs} {
+    let result=""
+    if (try std.sys.Fs.list("/sys/class/drm")).ok() is .Some(items) {
+        for item in items {
+            if item.name.starts_with("card") && !item.name.contains("-") {
+                let base=std.path.join("/sys/class/drm",item.name)
+                if (try std.sys.Fs.read_text(std.path.join(base,"device/mem_info_vram_used"))).ok() is .Some(used) {
+                    let capacity=(try std.sys.Fs.read_text(std.path.join(base,"device/mem_info_vram_total"))).ok() ?? "unknown"
+                    result.push("${item.name}=${used.trim()}/${capacity.trim()} ")
+                }
+            }
+        }
+    }
+    if result.is_empty() {"unavailable"} else {result.trim()}
+}
+
+// Default run covers all formats. Additional local rounds expose trends
+// after repeatedly closing the loaded work, then releasing the renderer at shutdown.
+test "repeated long work measures startup input storage recovery rendering and publication resources" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,app.paint.Cairo,
+        app.wire.Unix,store.ImportArchive,store.ImportXml,store.BackupDisk} {
+        let tmp=std.test.TempDir.with_prefix("spindle-perf-repeat")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=tmp.path().clone()
+        let s=store.open(root)?
+        let id={
+            let p=long_work()?
+            store.save(s,p)?
+            p.id.clone()
+        }
+        let prefs=store.settings(s)?
+        prefs.autosave=false
+        prefs.backup=false
+        let _=store.set_settings(s,prefs)?
+        let rounds=std.num.max(3u64,std.num.min(100u64,(try std.num.parse_u64(std.sys.Env.var_non_empty("FABLESPINDLE_PERF_ROUNDS") ?? "3")).ok() ?? 3u64))
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let window=app.wire.Window {base:0,shm:0,surface:0,shell:0,top:0,seat:0,cursor_manager:0,
+            input:0,data:0,manager:0,viewport:0,fractional:0,width:1280,height:800}
+        let pixels=app.wire.buffer(window)?
+        defer app.wire.release(pixels)
+        let initial=performance_status()?
+        std.sys.Stdio.eprintln("perf initial rss_kib=${initial.0} hwm_kib=${initial.1} cpu_ticks=${initial.2} disk_bytes=${performance_disk(root)?} vram=${performance_vram()}")
+        let renderer_begin=std.perf.now_ns()
+        let renderer=app.mapgfx.open()
+        let gpu_init=std.perf.now_ns()-renderer_begin
+        let device=if app.mapgfx.available(renderer) {renderer.name.clone()} else {"CPU fallback"}
+        let hardware=renderer.hardware
+        std.sys.Stdio.eprintln("perf renderer_init_us=${gpu_init/1000} device=$device hardware=$hardware")
+        scope {
+            let files=fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            for n in 0..rounds {
+                let vram_before=performance_vram()
+                let begin=std.perf.now_ns()
+                let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+                b.work.enabled=true
+                let l=app.layout.Layout {}
+                send_disk(mut b.work,disk,.Start)
+                idle_disk(mut b,mut l,disk)?
+                let startup=std.perf.now_ns()
+                assert b.work.library.len()==1
+                action(mut b,mut l,models,disk,Action {id:"open_project"})?
+                idle_disk(mut b,mut l,disk)?
+                let opened_at=std.perf.now_ns()
+                assert b.work.project.chapters.len()==100
+                go(mut b,.Manuscript)
+                action(mut b,mut l,models,disk,Action {id:"jump",index:0})?
+                pump(mut b,mut l,models,disk)?
+                assert b.work.nav.chapter==0
+                action(mut b,mut l,models,disk,Action {id:"jump",index:99})?
+                pump(mut b,mut l,models,disk)?
+                let jumped=std.perf.now_ns()
+                assert b.work.nav.chapter==99
+                app.editor.navigate(mut b.doc,.Finish,false)
+                let phrase="計測記録${n+1}。"
+                app.editor.insert(mut b.doc,phrase)
+                edited_chapter(mut b)
+                arrange(mut b,window)
+                let _=provide {std.mem.Arena} {app.paint.workspace(pixels,window,b.work.frame,b,mut l,app.Controls {})?}
+                let input_at=std.perf.now_ns()
+                write_draft(mut b.work,disk)
+                idle_disk(mut b,mut l,disk)?
+                let draft_at=std.perf.now_ns()
+                // Recreate the desktop state, retaining the persisted draft.
+                b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+                b.work.enabled=true
+                send_disk(mut b.work,disk,.Start)
+                idle_disk(mut b,mut l,disk)?
+                action(mut b,mut l,models,disk,Action {id:"open_project"})?
+                idle_disk(mut b,mut l,disk)?
+                assert b.work.nav.dialog=="recovery"
+                action(mut b,mut l,models,disk,Action {id:"recover"})?
+                let recovered=std.perf.now_ns()
+                assert b.work.project.chapters[99].body.ends_with(phrase)
+                action(mut b,mut l,models,disk,Action {id:"save"})?
+                idle_disk(mut b,mut l,disk)?
+                let saved=std.perf.now_ns()
+                assert store.recovery(s,id)?.is_none()
+                go(mut b,.Library)
+                action(mut b,mut l,models,disk,Action {id:"library_search"})?
+                b.field.body=phrase.clone()
+                action(mut b,mut l,models,disk,Action {id:"apply"})?
+                idle_disk(mut b,mut l,disk)?
+                let searched=std.perf.now_ns()
+                assert b.work.hits.any({x=>x.target_id=="chapter99"})
+                action(mut b,mut l,models,disk,Action {id:"library_search"})?
+                action(mut b,mut l,models,disk,Action {id:"dismiss"})?
+                assert b.work.search==phrase
+                go(mut b,.Map)
+                let map_begin=std.perf.now_ns()
+                arrange(mut b,window)
+                let _=provide {std.mem.Arena} {app.paint.workspace(pixels,window,b.work.frame,b,mut l,app.Controls {})?}
+                let software=std.perf.now_ns()
+                b.work.map.renderer=renderer.clone()
+                let gpu_ready=std.perf.now_ns()
+                let _=provide {std.mem.Arena} {app.paint.workspace(pixels,window,b.work.frame,b,mut l,app.Controls {})?}
+                let gpu_first=std.perf.now_ns()
+                let _=provide {std.mem.Arena} {app.paint.workspace(pixels,window,b.work.frame,b,mut l,app.Controls {})?}
+                let gpu_reuse=std.perf.now_ns()
+                let vram_active=performance_vram()
+                b.work.map.renderer=app.mapgfx.empty()
+                go(mut b,.Export)
+                let format=["txt","markdown","epub"][n%3].clone()
+                action(mut b,mut l,models,disk,Action {id:format.clone()})?
+                pump(mut b,mut l,models,disk)?
+                assert std.sys.Fs.stat(b.work.published)?.len>0
+                let output=std.perf.now_ns()
+                let cancelled=studio.Job {id:store.new_id()?,project_id:id.clone(),operation:"本文",status:"Pending"}
+                remember_job(mut b.work,disk,cancelled)
+                idle_disk(mut b,mut l,disk)?
+                b.work.selected_job=cancelled.id.clone()
+                action(mut b,mut l,models,disk,Action {id:"job-cancel"})?
+                idle_disk(mut b,mut l,disk)?
+                assert store.jobs(s)?.any({job=>job.id==cancelled.id && job.status=="Cancelled"})
+                let cancel_at=std.perf.now_ns()
+                let active=performance_status()?
+                let disk_bytes=performance_disk(root)?
+                {
+                    let saved_project=store.load(s,id)?
+                    assert saved_project.chapters[99].body.ends_with(phrase) && saved_project.chapters.len()==100
+                    assert saved_project.entities.len()==1000 && saved_project.map.nodes.len()==1000
+                }
+                b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+                l=app.layout.Layout {}
+                let released=performance_status()?
+                std.sys.Stdio.eprintln("perf round=${n+1} startup_us=${(startup-begin)/1000} open_us=${(opened_at-startup)/1000} jump_us=${(jumped-opened_at)/1000} input_frame_us=${(input_at-jumped)/1000} draft_us=${(draft_at-input_at)/1000} recovery_us=${(recovered-draft_at)/1000} save_us=${(saved-recovered)/1000} search_us=${(searched-saved)/1000} map_cpu_us=${(software-map_begin)/1000} map_first_us=${(gpu_first-gpu_ready)/1000} map_reuse_us=${(gpu_reuse-gpu_first)/1000} export=$format export_us=${(output-gpu_reuse)/1000} cancel_us=${(cancel_at-output)/1000} active_rss_kib=${active.0} released_rss_kib=${released.0} hwm_kib=${released.1} cpu_ticks=${released.2} disk_bytes=$disk_bytes vram_before=$vram_before vram_active=$vram_active vram_released=${performance_vram()} device=$device hardware=$hardware")
+            }
+        }
+        app.mapgfx.close(renderer)
+        let final=performance_status()?
+        std.sys.Stdio.eprintln("perf final rss_kib=${final.0} hwm_kib=${final.1} cpu_ticks=${final.2} vram=${performance_vram()}")
+        let directory=store.project_dir(s,id)?
+        std.sys.Stdio.eprintln("perf storage manuscript_bytes=${performance_disk(std.path.join(directory,"manuscript"))?} export_bytes=${performance_disk(std.path.join(directory,"exports"))?} snapshots_bytes=${performance_disk(std.path.join(directory,"snapshots"))?} database_bytes=${performance_disk(std.path.join(root,"app.db"))?}")
+    }
+}

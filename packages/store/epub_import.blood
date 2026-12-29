@@ -279,7 +279,7 @@ priv fn epub_guide(nodes:[EpubNode],root:u64,opf:str) -> Vec<EpubGuide> fails {E
     result
 }
 
-pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
+priv fn prepare_epub(s:ProjectStore,path:str) -> PreparedArchive
     needs {std.sys.Fs,std.sys.Clock,std.sys.Random,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} fails {Error} {
     let files = read_zip_import(path)?
     if !std.bytes.eq(files[epub_file(files,"mimetype")?].bytes,b"application/epub+zip") {
@@ -348,6 +348,17 @@ pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
     }
     studio.set(mut p.meta,"EPUB 文字組み",if writing.is_empty() { "判別不能" } else { writing })
     if p.chapters.is_empty() { fail Error {message:"EPUBに取り込める本文がありません"} }
+    PreparedArchive {project:move p,files:move files,directory}
+}
+
+pub fn import_epub(s:ProjectStore,path:str,expected:Option<ImportRevision>=.None) -> studio.Project
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} fails {Error} {
+    verify_import_revision(path,expected)?
+    let prepared=prepare_epub(s,path)?
+    verify_import_revision(path,expected)?
+    let p=move prepared.project
+    let files=move prepared.files
+    let directory=move prepared.directory
     let session=try { begin_import(s,p.id,directory)? } catch {
         Error {message} => fail Error {message},
         std.sys.IoError {path:failed_path,kind} => fail Error {message:"EPUBを保存する新規作品フォルダーを作成できません: $failed_path $kind"},

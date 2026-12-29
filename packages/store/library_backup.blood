@@ -18,6 +18,7 @@ pub struct LibraryImage {
     pub created:i64
     pub source:str
     pub works:Vec<LibraryWork>
+    pub removed:Vec<str> = []
     pub bytes:u64
 }
 
@@ -29,7 +30,7 @@ struct BackupStat {
     spare:[i32;6]=[0;6]
 }
 
-pub extern service BackupDisk {
+pub shareable extern service BackupDisk {
     fn space(path:std.ffi.CStr,mut info:BackupStat) -> i32 = "statvfs"
     fn rename_new(old_dir:i32,old:std.ffi.CStr,new_dir:i32,destination:std.ffi.CStr,flags:u32) -> i32 = "renameat2"
 }
@@ -145,7 +146,9 @@ priv fn image_manifest(root:str) -> LibraryImage needs {std.sys.Fs,std.sys.Clock
         bytes+=library_size(std.sys.Fs.resolve(work.directory)?)?
         for item in work.assets {bytes+=library_size(item.source)?}
     }
-    LibraryImage {schema,created:std.sys.Clock.wall().ns,source:root.clone(),works,bytes}
+    let removed=[entry.archive.clone() for entry in removed_backups(s)?]
+    for path in removed {bytes+=library_size(path)?}
+    LibraryImage {schema,created:std.sys.Clock.wall().ns,source:root.clone(),works,removed,bytes}
 }
 
 priv fn verify_image_db(root:str,image:LibraryImage,restored:bool=false) needs {std.sys.Fs,std.sys.Clock}
@@ -203,6 +206,12 @@ priv fn archive_library_locked(root:str,base:str) -> str needs {std.sys.Fs,std.s
         if destination==std.path.join(root,"batches") || std.path.is_under_in(std.path.host_flavor(),destination,std.path.join(root,"batches")) {
             fail Error {message:"一括制作の出力先の内側へ退避できません"}
         }
+        for archive in image.removed {
+            let source=std.sys.Fs.resolve(archive)?
+            if destination==source || std.path.is_under_in(std.path.host_flavor(),destination,source) {
+                fail Error {message:"削除済み作品の退避先の内側へ本棚を退避できません"}
+            }
+        }
         let name="library-${image.created}"
         let suffix=0u64
         while std.sys.Fs.exists(std.path.join(destination,name))? || std.sys.Fs.exists(std.path.join(destination,".$name.tmp"))? {
@@ -220,6 +229,14 @@ priv fn archive_library_locked(root:str,base:str) -> str needs {std.sys.Fs,std.s
             let folder=std.path.join(staging,work.id)
             library_copy_tree(source,folder)?
             for item in work.assets {library_copy_file(item.source,std.path.join(folder,item.relative))?}
+        }
+        if !image.removed.is_empty() {
+            let deleted=std.path.join(stage,"removed")
+            std.sys.Fs.create_dir_mode(deleted,448)?
+            for i in 0..image.removed.len() {
+                library_copy_tree(image.removed[i],std.path.join(deleted,"$i"))?
+            }
+            std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(deleted))?
         }
         let batches=std.path.join(root,"batches")
         if std.sys.Fs.exists(batches)? {library_copy_tree(batches,std.path.join(stage,"batches"))?}
@@ -256,6 +273,15 @@ priv fn inspect_image_files(path:str,image:LibraryImage) needs {std.sys.Fs}
         !(versions.rows[0].vals[0] is .Int(v) && v==image.schema) {
         fail Error {message:"退避データのスキーマが一致しません"}
     }
+    let tables=db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='removed_backups'")?
+    if !tables.rows.is_empty() || !image.removed.is_empty() {
+        let archives=db.query("SELECT archive FROM removed_backups ORDER BY rowid DESC")?
+        if archives.rows.len()!=image.removed.len() {fail Error {message:"削除済み作品の退避数が一致しません"}}
+        for i in 0..image.removed.len() {
+            if backup_db_text(archives.rows[i].vals[0])?!=image.removed[i] {fail Error {message:"削除済み作品の退避先が一致しません"}}
+            let _=inspect_backup(std.path.join(std.path.join(path,"removed"),"$i"))?
+        }
+    }
     let rows=db.query("SELECT project_id,file FROM chapters")?
     for row in rows.rows {
         if row.vals.len()!=2 {fail Error {message:"退避データの章情報が不正です"}}
@@ -280,7 +306,7 @@ pub fn inspect_library(path:str) -> LibraryImage needs {std.sys.Fs} fails {Error
         expect_kind(std.path.join(path,"app.db"),.File)?
         let ids=Set.new<str>()
         let bytes=library_size(std.path.join(path,"app.db"))?
-        for file in ["app.db-wal","batches"] {
+        for file in ["app.db-wal","batches","removed"] {
             let asset=std.path.join(path,file)
             if std.sys.Fs.exists(asset)? {bytes+=library_size(asset)?}
         }
@@ -380,6 +406,11 @@ priv fn rebase_library_db(stage:str,destination:str,image:LibraryImage) needs {s
     provide {sql.sqlite.Open(std.path.join(stage,"app.db"),.{})} {
         sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
         sql.tx_write(|mut tx:sql.Tx| -> () {
+            for i in 0..image.removed.len() {
+                let old=image.removed[i].clone()
+                let path=std.path.join(std.path.join(destination,"removed"),"$i")
+                let _=tx.exec(sql"UPDATE removed_backups SET archive=$path WHERE archive=$old")?
+            }
             for work in image.works {
                 let id=work.id.clone()
                 let folder=std.path.join(std.path.join(destination,"projects"),id)
@@ -443,6 +474,9 @@ pub fn restore_library(archive:str,destination:str) -> LibraryImage needs {std.s
         for work in image.works {
             let dir=std.path.join("projects",work.id)
             library_copy_tree(std.path.join(source,dir),std.path.join(stage,dir))?
+        }
+        if !image.removed.is_empty() {
+            library_copy_tree(std.path.join(source,"removed"),std.path.join(stage,"removed"))?
         }
         let batches=std.path.join(source,"batches")
         if std.sys.Fs.exists(batches)? {library_copy_tree(batches,std.path.join(stage,"batches"))?}

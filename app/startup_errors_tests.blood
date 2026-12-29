@@ -1,7 +1,7 @@
 namespace app
 
 test "startup retry distinguishes an occupied unavailable and empty library without enabling new works prematurely" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp=std.test.TempDir.with_prefix("spindle-startup-retry")?
         defer std.test.TempDir.close(move tmp)?
         let root=std.path.join(tmp.path(),"library")

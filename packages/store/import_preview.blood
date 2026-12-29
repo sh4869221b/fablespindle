@@ -1,0 +1,80 @@
+namespace store
+
+@derive(Copy,Eq)
+pub enum ImportKind { Text, Markdown, Epub, Package }
+
+@derive(Eq)
+pub struct ImportRevision {
+    pub resolved:str
+    pub info:std.sys.Stat
+}
+
+pub struct ImportChapterPreview {
+    pub title:str
+    pub excerpt:str
+    pub empty:bool
+}
+
+pub struct ImportPreview {
+    pub path:str
+    pub kind:ImportKind
+    pub title:str
+    pub chapters:Vec<ImportChapterPreview>
+    pub revision:ImportRevision
+}
+
+priv struct PreparedArchive {
+    project:studio.Project
+    files:Vec<ImportedFile>
+    directory:str = ""
+}
+
+priv fn import_revision(path:str) -> ImportRevision needs {std.sys.Fs} fails {Error} {
+    try {
+        let resolved=std.sys.Fs.resolve(path)?
+        let info=std.sys.Fs.lstat(resolved)?
+        if info.kind!=.File { fail Error {message:"取り込み元の通常ファイルを指定してください: $path"} }
+        ImportRevision {resolved,info}
+    } catch {
+        Error {message} => fail Error {message},
+        std.sys.IoError {path:failed,kind} => fail Error {message:"取り込み元を確認できません: $failed $kind"}
+    }
+}
+
+priv fn verify_import_revision(path:str,expected:Option<ImportRevision>) needs {std.sys.Fs} fails {Error} {
+    if expected is .Some(revision) && import_revision(path)?!=revision {
+        fail Error {message:"プレビュー後に取り込み元が変更されました。内容を再確認してください。"}
+    }
+}
+
+priv fn import_excerpt(body:str) -> str {
+    let at=0u64
+    for _ in 0..120 {
+        if at>=body.len() { break }
+        at=body.next_grapheme(at)
+    }
+    if at<body.len() { "${body[..at]}…" } else { body.clone() }
+}
+
+pub fn preview_import(s:ProjectStore,path:str) -> ImportPreview
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} fails {Error} {
+    let revision=import_revision(path)?
+    let ext=std.text.lower((try std.path.extension(path)).ok() ?? "")
+    let kind:ImportKind=match ext {
+        "epub" => ImportKind.Epub,
+        "fspkg" => .Package,
+        "md" | "markdown" => .Markdown,
+        "txt" => .Text,
+        _ => fail Error {message:"TXT・Markdown・EPUB・Project Package のファイルを指定してください"}
+    }
+    // The preview uses precisely the same parser and validation as the
+    // actual import. Nothing is written to the library or project folder.
+    let p=match kind {
+        .Epub => { let prepared=prepare_epub(s,path)?; move prepared.project },
+        .Package => { let prepared=prepare_package(path)?; move prepared.project },
+        .Text | .Markdown => prepare_text(path)?
+    }
+    verify_import_revision(path,.Some(revision.clone()))?
+    let chapters=[ImportChapterPreview {title:c.title.clone(),excerpt:import_excerpt(c.body),empty:c.body.is_empty()} for c in p.chapters]
+    ImportPreview {path:path.clone(),kind,title:move p.title,chapters,revision}
+}

@@ -1,7 +1,7 @@
 namespace app
 
 test "new sequel and shared world novels preserve the parent, reviewed state and independent cast" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-world")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -108,7 +108,7 @@ test "new sequel and shared world novels preserve the parent, reviewed state and
 }
 
 test "sequel requires confirmation from the final chapter and rejects a changed source state" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-final-state")?
         defer std.test.TempDir.close(move tmp)?
         let models = app.model.bus()

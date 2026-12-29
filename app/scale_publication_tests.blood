@@ -2,7 +2,7 @@ namespace app
 
 // One long manuscript, not the independent one-chapter works in the batch test.
 test "one recovered million-character work publishes all hundred chapters through ordinary TXT Markdown and EPUB actions" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let temp = std.test.TempDir.with_prefix("spindle-long-publication")?
         defer std.test.TempDir.close(move temp)?
         let root = std.path.join(temp.path(),"library")

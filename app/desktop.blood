@@ -52,6 +52,11 @@ pub struct AppState {
     pub frame: app.ui.Frame = app.ui.Frame {}
     pub action: Action = Action {}
     pub settings: studio.Settings = studio.Settings {}
+    pub revision_report:Option<store.RevisionReport> = .None
+    pub removal_preview:Option<store.RemovalPreview> = .None
+    pub removed_backups:Vec<store.RemovedBackup> = []
+    pub retired_caches:Vec<store.RetiredCache> = []
+    pub cache_next:str = ""
     pub settings_pending:u64 = 0
     pub saved_settings:Option<studio.Settings> = .None
     pub model: app.model.Manager = app.model.Manager {}
@@ -74,6 +79,8 @@ pub struct AppState {
     pub queue_active:bool = false
     pub model_job:str = ""
     pub importing: bool = false
+    pub import_preview:Option<store.ImportPreview> = .None
+    pub import_preview_path:str = ""
     pub chronology: ChronologyState = ChronologyState {}
     pub style: StyleState = StyleState {}
     pub analysis: AnalysisState = AnalysisState {}
@@ -101,12 +108,16 @@ pub struct AppState {
     pub due: u64 = 0
     pub quitting: bool = false
     pub loading_path: str = ""
+    pub draft_preserved_path:str = ""
+    pub draft_preview:Option<store.DraftPreview> = .None
     pub recovery: Option<studio.Project> = .None
     pub snapshots: Vec<str> = []
     pub backup_path: str = ""
     pub published: str = ""
     pub publication_copy_source:str = ""
     pub publication_copy_result:str = ""
+    pub package_contents:Option<store.ShareContents> = .None
+    pub backup_contents:Option<store.ShareContents> = .None
     pub backup_prefs: Option<studio.Settings> = .None
     pub backup_info:Option<store.BackupInfo> = .None
     pub backup_target:Option<store.BackupTarget> = .None
@@ -232,6 +243,14 @@ pub fn go(mut b: Book, page: Page) {
 }
 
 pub fn dismiss(mut b: Book) {
+    if b.work.nav.dialog is "package-preview" | "package-preview-loading" | "package-preview-error" {
+        b.work.package_contents=.None
+    }
+    if b.work.nav.dialog=="backup_confirm" { b.work.backup_contents=.None }
+    if b.work.nav.dialog is "import-preview" | "import-preview-loading" | "import-preview-error" {
+        b.work.import_preview=.None
+        b.work.import_preview_path.clear()
+    }
     if b.work.nav.dialog=="file-picker" {
         b.work.nav.dialog="edit"
         b.mode=.Form

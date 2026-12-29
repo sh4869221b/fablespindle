@@ -1,7 +1,7 @@
 namespace app
 
 test "batch reconstruction and basic review independently checkpoint selected analyses" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         for (reconstruct,review) in [(false,false),(true,false),(false,true),(true,true)] {
             let tmp = std.test.TempDir.with_prefix("spindle-batch-analysis")?
             defer std.test.TempDir.close(move tmp)?
@@ -142,7 +142,7 @@ priv fn review_load_failed(b:Bus) {
 namespace app
 
 test "basic review accepts a review only model and preserves the chosen route or load failure" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         for mode in ["valid","none","load-error"] {
             let tmp = std.test.TempDir.with_prefix("spindle-review-profile")?
             defer std.test.TempDir.close(move tmp)?
@@ -216,7 +216,7 @@ test "basic review accepts a review only model and preserves the chosen route or
 }
 
 test "registered model metadata is editable independently of historical models and the active backend" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-batch-model")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

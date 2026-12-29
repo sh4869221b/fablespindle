@@ -1,0 +1,63 @@
+namespace store
+
+test "import preview shares TXT Markdown EPUB and package parsers and writes nothing until confirmation" {
+    provide {std.sys.Host,ImportArchive,ImportXml,std.mem.Arena,std.Unsafe} {
+        let tmp=std.test.TempDir.with_prefix("spindle-import-preview")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(std.path.join(tmp.path(),"destination"))?
+        let source=open(std.path.join(tmp.path(),"source"))?
+        let text=std.path.join(tmp.path(),"旅.txt")
+        std.sys.write_text(text,"第一章 朝\n　港に着いた。\n\n第二章 夜\n星が見えた。")?
+        let markdown=std.path.join(tmp.path(),"旅.md")
+        std.sys.write_text(markdown,"# 旅\n\n## 朝\n港。\n~~~md\n## コード中の見出し\n~~~\n\n## 夜\n船。")?
+        let epub=std.path.join(tmp.path(),"旅.epub")
+        let zip=EpubZip {}
+        add_epub_text(mut zip,"mimetype","application/epub+zip")?
+        add_epub_text(mut zip,"META-INF/container.xml",r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#)?
+        add_epub_text(mut zip,"book.opf",r#"<package><metadata><title>旅</title></metadata><manifest><item id="one" href="one.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="one"/></spine></package>"#)?
+        add_epub_text(mut zip,"one.xhtml","""
+            <html xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <section epub:type="chapter"><h1>朝</h1><p><strong>青い</strong><ruby>海<rt>うみ</rt></ruby>。</p></section>
+            <section epub:type="chapter"><h1>空章</h1></section></body></html>
+            """)?
+        std.sys.Fs.write(epub,finish_epub(move zip)?)?
+        let original=studio.Project {id:new_id()?,title:"共有",chapters:[studio.Chapter {id:"a",title:"朝",body:"港。"},studio.Chapter {id:"b",title:"空章"}]}
+        save(source,original)?
+        let package=export_package(source,original.id)?
+        for path in [text.clone(),markdown,epub,package] {
+            let before=std.sys.Fs.read(path)?
+            let count=list(s)?.len()
+            let projects=settings(s)?.projects
+            let folders=std.sys.Fs.list(projects)?.len()
+            let preview=preview_import(s,path)?
+            assert list(s)?.len()==count && std.sys.Fs.list(projects)?.len()==folders
+            assert preview.chapters.len()==2
+            if preview.kind==.Epub {
+                assert preview.chapters[0].excerpt=="青い海。" && preview.chapters[1].empty
+            }
+            if preview.kind==.Markdown { assert preview.chapters[0].excerpt.contains("## コード中の見出し") }
+            let p=import_source(s,path,.Some(preview.revision.clone()))?
+            assert p.title==preview.title && p.chapters.len()==preview.chapters.len()
+            for i in 0..p.chapters.len() {
+                assert p.chapters[i].title==preview.chapters[i].title
+                assert p.chapters[i].body==preview.chapters[i].excerpt
+                assert p.chapters[i].body.is_empty()==preview.chapters[i].empty
+            }
+            assert std.sys.Fs.read(path)?==before
+        }
+        let first=preview_import(s,text)?
+        let count=list(s)?.len()
+        let folders=std.sys.Fs.list(settings(s)?.projects)?.len()
+        std.sys.write_text(text,"第一章 朝\n変更後の本文。")?
+        let message=try { let _=import_source(s,text,.Some(first.revision.clone()))?; "" } catch { Error {message} => message }
+        assert message.contains("再確認")
+        assert list(s)?.len()==count && std.sys.Fs.list(settings(s)?.projects)?.len()==folders
+        let second=preview_import(s,text)?
+        let p=import_source(s,text,.Some(second.revision.clone()))?
+        assert p.chapters[0].body=="変更後の本文。"
+        let invalid=std.path.join(tmp.path(),"invalid.txt")
+        std.sys.Fs.write(invalid,[0xffu8,0xfeu8])?
+        let error=try { let _=preview_import(s,invalid)?; "" } catch { Error {message} => message }
+        assert error.contains("UTF-8")
+    }
+}

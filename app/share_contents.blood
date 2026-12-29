@@ -1,0 +1,69 @@
+namespace app
+
+priv fn share_contents_view(mut f:app.ui.Frame,mut y:f64,contents:store.ShareContents) {
+    paragraph(mut f,.Overlay,mut y,"対象：${contents.title}")
+    for section in contents.sections {
+        caption(mut f,.Overlay,mut y,"${section.key}：${section.value}")
+    }
+    paragraph(mut f,.Overlay,mut y,"原稿 ${contents.manuscript_bytes} bytes／作品情報 ${contents.metadata_bytes} bytes／素材 ${contents.materials.len()} 件・${contents.material_bytes} bytes（圧縮前の内容量）")
+    if contents.settings {
+        paragraph(mut f,.Overlay,mut y,"環境設定・生成履歴 ${contents.history} 件を含みます。復旧用のデータです。")
+    } else {
+        paragraph(mut f,.Overlay,mut y,"モデル本体、環境設定、生成履歴、実行中のジョブは含みません。作品情報・制作メモ・解析結果などは含まれます。")
+    }
+    if !contents.metadata_keys.is_empty() {
+        paragraph(mut f,.Overlay,mut y,"作品情報の項目：${std.text.join(contents.metadata_keys,"、")}")
+    }
+    if !contents.notes.is_empty() {
+        heading(mut f,.Overlay,mut y,"含まれる原稿ノート")
+        for note in contents.notes { paragraph(mut f,.Overlay,mut y,"${note.key}：${note.value}") }
+    }
+    heading(mut f,.Overlay,mut y,"含まれる素材")
+    let unused=0u64
+    for material in contents.materials { if material.usage.is_empty() { unused+=1 } }
+    if unused>0 {
+        paragraph(mut f,.Overlay,mut y,"本文・奥付・表紙・口絵から参照を確認できない素材も $unused 件含まれます。取り込み元の付属ファイルや未使用の画像などを共有してよいか確認してください。")
+    }
+    for material in contents.materials {
+        let label=if material.usage.is_empty() { "参照未確認" } else { material.usage.clone() }
+        paragraph(mut f,.Overlay,mut y,"${material.path} · ${material.size} bytes · $label")
+    }
+}
+
+priv fn package_share_view(mut f:app.ui.Frame,s:AppState,mut y:f64) {
+    if s.nav.dialog=="package-preview-loading" {
+        paragraph(mut f,.Overlay,mut y,"共有する原稿・作品情報・素材を確認中です。Esc で取り消せます。")
+        return
+    }
+    if s.package_contents is .Some(contents) {
+        paragraph(mut f,.Overlay,mut y,"以下の作品情報・素材をすべて含めます。未使用素材や非公開のメモを含めてよいか確認してください。共有したくない情報がある場合は元作品を複製し、共有用の作品を整えてから再度確認してください。")
+        button(mut f,.Overlay,mut y,"確認した内容を作品パッケージにする","package-confirm",true)
+        share_contents_view(mut f,mut y,contents)
+    }
+}
+
+priv fn package_share_action(mut b:Book,disk:app.disk.Bus,cmd:Action)
+    -> bool needs {std.sys.Random,std.sys.Clock} fails {store.Error} {
+    if cmd.id=="package" {
+        if b.work.pending>0 || b.work.dirty { fail store.Error {message:"保存が完了してから共有内容を確認してください"} }
+        if !has_project(b.work) { return true }
+        b.work.package_contents=.None
+        dialog(mut b,"package-preview-loading","共有内容を確認中","",0)
+        send_disk(mut b.work,disk,.PackageContents(b.work.project.id.clone()))
+        return true
+    }
+    if cmd.id=="package-confirm" && b.work.nav.dialog=="package-preview" {
+        let .Some(contents)=b.work.package_contents else { return true }
+        if b.work.pending>0 || b.work.dirty || contents.project_id!=b.work.project.id {
+            fail store.Error {message:"作品を保存してから共有内容を再確認してください"}
+        }
+        let j=new_job(b.work,"Export","Project Package 書き出し")?
+        j.stage="package"
+        j.model=""
+        studio.set(mut j.options,"確認した共有内容",std.json.encode(contents))
+        dismiss(mut b)
+        queue_export(mut b.work,disk,j)
+        return true
+    }
+    false
+}

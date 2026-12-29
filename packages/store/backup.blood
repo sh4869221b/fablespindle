@@ -353,6 +353,35 @@ pub struct BackupTarget {
     pub inode:u64
 }
 
+pub fn backup_contents(s:ProjectStore,p:studio.Project) -> ShareContents needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let full=complete_project(s,p)?
+    backup_contents_full(s,full)?
+}
+
+priv fn backup_contents_full(s:ProjectStore,full:studio.Project) -> ShareContents needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let metadata=full.clone()
+    try {
+        let source=std.sys.Fs.resolve(project_dir(s,full.id)?)?
+        let files=Vec.new<ShareMaterial>()
+        for folder in ["assets","images"] { share_inventory(source,folder,false,mut files)? }
+        share_references(full,mut files)
+        let names=Set.new<str>()
+        for file in files { let _=names.insert(file.path.clone()) }
+        let cover=share_image_plan(mut files,mut names,source,.{path:studio.get(metadata.meta,"EPUB 表紙"),label:"表紙",tag:"backup-cover"},false)?
+        let front=share_image_plan(mut files,mut names,source,.{path:studio.get(metadata.meta,"EPUB 口絵"),label:"口絵",tag:"backup-frontispiece"},false)?
+        if !cover.is_empty() { studio.set(mut metadata.meta,"EPUB 表紙",cover) }
+        if !front.is_empty() { studio.set(mut metadata.meta,"EPUB 口絵",front) }
+        for chapter in mut metadata.chapters { chapter.body.clear() }
+        let runs=history(s,full.id)?
+        let count=runs.len()
+        let bytes=std.json.encode(Backup {version:1,project:move metadata,settings:settings(s)?,history:move runs}).len()
+        share_contents(full,move files,bytes,count,true)
+    } catch {
+        Error {message} => fail Error {message},
+        std.sys.IoError {path,kind} => fail Error {message:"バックアップの内容を確認できません: $path $kind"}
+    }
+}
+
 pub fn backup_target(s:ProjectStore,id:str,base:str) -> BackupTarget needs {std.sys.Fs,std.sys.Clock} fails {Error} {
     try {
         let source=std.sys.Fs.resolve(project_dir(s,id)?)?
@@ -370,13 +399,16 @@ pub fn backup_target(s:ProjectStore,id:str,base:str) -> BackupTarget needs {std.
     }
 }
 
-pub fn external_backup(s:ProjectStore,p:studio.Project,expected:BackupTarget) -> str
+pub fn external_backup(s:ProjectStore,p:studio.Project,expected:BackupTarget,contents:Option<ShareContents>=.None) -> str
     needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {Error} {
     let target=backup_target(s,p.id,expected.base)?
     if target.source!=expected.source || target.base!=expected.base || target.device!=expected.device || target.inode!=expected.inode {
         fail Error {message:"確認した保存先が変わりました。媒体を接続し直して再度選んでください"}
     }
     let full=complete_project(s,p)?
+    if contents is .Some(summary) && backup_contents_full(s,full)?!=summary {
+        fail Error {message:"確認後にバックアップ内容が変更されました。保存先と内容を再確認してください"}
+    }
     let name=new_id()?
     let final_path=std.path.join(target.base,name)
     let stage=std.path.join(target.base,".$name.tmp")

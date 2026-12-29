@@ -1,0 +1,122 @@
+namespace store
+
+pub struct DraftDifference {
+    pub chapter:str
+    pub detail:str
+    pub saved:str = ""
+    pub draft:str = ""
+}
+
+pub struct DraftPreview {
+    pub saved_at:i64
+    pub draft_at:i64
+    pub chapters:Vec<DraftDifference> = []
+    pub settings:Vec<str> = []
+}
+
+priv fn excerpt(text:str,offset:u64) -> str {
+    let bytes=std.bytes.of_str(text)
+    let start=offset
+    while start>0 && start<text.len() && bytes[start]&192u8==128u8 {start-=1}
+    let end=std.num.min(text.len(),start+180)
+    while end>start && end<text.len() && bytes[end]&192u8==128u8 {end-=1}
+    let result=text[start..end].clone()
+    if start>0 {result="…$result"}
+    if end<text.len() {result.push("…")}
+    result
+}
+
+priv fn text_difference(a:str,b:str) -> (str,str) {
+    let first=std.bytes.of_str(a)
+    let second=std.bytes.of_str(b)
+    let offset=0u64
+    while offset<std.num.min(a.len(),b.len()) && first[offset]==second[offset] {offset+=1}
+    (excerpt(a,offset),excerpt(b,offset))
+}
+
+// A deferred reference shared by both versions identifies the same saved
+// manuscript. Load only references which must be compared to a different
+// version, including removed chapters. This keeps recovery preview lazy for
+// unread, unchanged chapters.
+pub fn preview_chapters(s:ProjectStore,version:studio.Project,other:studio.Project) -> studio.Project
+    needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let copy=version.clone()
+    let requests=[ChapterText {id:c.id.clone(),revision:c.deferred_revision.clone()} for c in version.chapters
+        if !c.deferred_revision.is_empty() &&
+            !other.chapters.any({peer=>peer.id==c.id && peer.deferred_revision==c.deferred_revision})]
+    if !requests.is_empty() {
+        apply_texts(mut copy,chapter_texts(s,version.id,requests)?)?
+    }
+    copy
+}
+
+pub fn draft_preview(saved:studio.Project,draft:studio.Project) -> DraftPreview {
+    let result=DraftPreview {saved_at:saved.updated,draft_at:draft.updated}
+    for i in 0..draft.chapters.len() {
+        let c=draft.chapters[i]
+        if saved.chapters.find_index({x=>x.id==c.id}) is .Some(j) {
+            let old=saved.chapters[j]
+            let (before,after)=if old.body!=c.body {text_difference(old.body,c.body)} else {("","")}
+            let details=Vec.new<str>()
+            if old.body!=c.body {details.push("本文: ${std.text.grapheme_count(old.body)} → ${std.text.grapheme_count(c.body)} 文字")}
+            if i!=j {details.push("章順: ${j+1} → ${i+1}")}
+            let previous=old.clone()
+            let next=c.clone()
+            previous.body.clear()
+            next.body.clear()
+            previous.deferred_revision.clear()
+            next.deferred_revision.clear()
+            previous.updated=0
+            next.updated=0
+            if std.json.encode(previous)!=std.json.encode(next) {details.push("章の設定・解析・採否")}
+            if !details.is_empty() {
+                result.chapters.push(DraftDifference {chapter:"第${i+1}章 ${c.title}",detail:std.text.join(details," / "),
+                    saved:before,draft:after})
+            }
+        } else {
+            result.chapters.push(DraftDifference {chapter:"第${i+1}章 ${c.title}",detail:"追加",draft:excerpt(c.body,0)})
+        }
+    }
+    for c in saved.chapters {
+        if !draft.chapters.any({x=>x.id==c.id}) {
+            result.chapters.push(DraftDifference {chapter:c.title.clone(),detail:"下書きでは削除",saved:excerpt(c.body,0)})
+        }
+    }
+    if saved.title!=draft.title {result.settings.push("タイトル: ${saved.title} → ${draft.title}")}
+    if saved.status!=draft.status {result.settings.push("進捗: ${saved.status} → ${draft.status}")}
+    for (label,old,new) in [("作品情報・出版設定",saved.meta.clone(),draft.meta.clone()),("構想",saved.idea.clone(),draft.idea.clone()),("プロット",saved.plot.clone(),draft.plot.clone())] {
+        for field in new {
+            let value=studio.get(old,field.key)
+            if value!=field.value {
+                let (before,after)=text_difference(value,field.value)
+                result.settings.push("$label / ${field.key}: 「$before」→「$after」")
+            }
+        }
+        for field in old {
+            if !new.any({other=>other.key==field.key}) {result.settings.push("$label / ${field.key}: 削除「${excerpt(field.value,0)}」")}
+        }
+    }
+    if std.json.encode(saved.entities)!=std.json.encode(draft.entities) {result.settings.push("人物・世界設定")}
+    if std.json.encode(saved.facts)!=std.json.encode(draft.facts) ||
+        std.json.encode(saved.findings)!=std.json.encode(draft.findings) {result.settings.push("解析結果・採否")}
+    if std.json.encode(saved.map)!=std.json.encode(draft.map) {result.settings.push("マインドマップ")}
+    let old=saved.clone()
+    let next=draft.clone()
+    old.chapters=[]
+    next.chapters=[]
+    old.current=0
+    next.current=0
+    old.opened=0
+    next.opened=0
+    old.updated=0
+    next.updated=0
+    if std.json.encode(old)!=std.json.encode(next) && result.settings.is_empty() {result.settings.push("作品の設定・分析記録")}
+    result
+}
+
+pub fn preserve_draft(s:ProjectStore,id:str) -> str needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {Error} {
+    let .Some(p)=recovery(s,id)? else {fail Error {message:"保全する下書きがありません"}}
+    let path=snapshot_current(s,p)?
+    let _=inspect_backup(path)?
+    path
+}

@@ -1,7 +1,7 @@
 namespace app
 
 test "selected failures retry only their own batch checkpoints and progress counts surviving jobs" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-selected-retry")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

@@ -1,7 +1,7 @@
 namespace app
 
 test "a failed save offers separate emergency output without discarding the edited or previously saved manuscript" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp=std.test.TempDir.with_prefix("spindle-save-rescue")?
         defer std.test.TempDir.close(move tmp)?
         let root=std.path.join(tmp.path(),"library")

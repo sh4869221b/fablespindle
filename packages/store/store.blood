@@ -172,12 +172,17 @@ pub fn settings(s: ProjectStore) -> studio.Settings needs { std.sys.Fs, std.sys.
 
 pub fn set_settings(s: ProjectStore, prefs: studio.Settings) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     let paths = configured_dirs(s, prefs)
-    let warning = create_dirs(paths,settings(s)?)?
+    let previous = settings(s)?
+    let old = semantic_location(previous.cache)
+    let warning = create_dirs(paths,previous)?
     let data = std.json.encode(paths)
     try {
         provide { sql.sqlite.Open(db_path(s), .{}) } {
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
-            let _ = sql.exec("INSERT INTO settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", [sql.text(data)])?
+            sql.tx_write(|mut tx:sql.Tx| -> () {
+                retire_semantic_location(mut tx,old,paths.cache)?
+                let _ = tx.exec(sql"INSERT INTO settings VALUES(1,$data) ON CONFLICT(id) DO UPDATE SET data=excluded.data")?
+            })?
         }
     } catch {
         e => fail Error { message: "設定を保存できませんでした: ${e}" }

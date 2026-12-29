@@ -117,7 +117,7 @@ priv fn pump(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.di
 }
 
 test "serial manuscript generation pauses after one saved body and resumes with its summary" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,app.wire.Unix } {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk,app.wire.Unix } {
         let tmp = std.test.TempDir.with_prefix("spindle-novel")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -217,7 +217,7 @@ test "serial manuscript generation pauses after one saved body and resumes with 
 }
 
 test "a failed manuscript checkpoint preserves generated text and retries the same chapter after reopening" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-save-failure")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -300,7 +300,7 @@ test "a failed manuscript checkpoint preserves generated text and retries the sa
 }
 
 test "batch planning preserves manual edits across restarts and snapshots the chosen plot before replacement" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk } {
         let tmp = std.test.TempDir.with_prefix("spindle-batch-plan")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -389,7 +389,7 @@ test "batch planning preserves manual edits across restarts and snapshots the ch
 }
 
 test "the batch dashboard queues two independent novels, then persists per-work seeds and all three exports" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk } {
         let tmp = std.test.TempDir.with_prefix("spindle-factory")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -527,7 +527,7 @@ test "stop targets the actual working job and a rapid resume does not cancel it"
 }
 
 test "retry limits retain the failed output and revalidate a corrected JSON proposal before adoption" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk } {
         let tmp = std.test.TempDir.with_prefix("spindle-retry")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -637,7 +637,7 @@ test "continuous writing never publishes the previous chapter with just a new en
 }
 
 test "chapter proposals reject stale replacements and distinguish a new chapter from an explicit append" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-compare")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -737,7 +737,7 @@ test "chapter proposals reject stale replacements and distinguish a new chapter 
 }
 
 test "two chapter variants remain separate until adoption and selected text cannot overwrite a newer edit" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml } {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk } {
         let tmp = std.test.TempDir.with_prefix("spindle-variants")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

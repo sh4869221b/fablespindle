@@ -1,0 +1,51 @@
+namespace app
+
+priv fn removed_work_view(mut f:app.ui.Frame,s:AppState,mut y:f64) -> bool {
+    if s.nav.dialog=="remove-preview" {
+        if s.removal_preview is .Some(info) {
+            paragraph(mut f,.Overlay,mut y,"対象: ${info.title}\n原稿: ${info.source}/manuscript\n素材: ${info.source}/assets ・ images\n出力・バックアップ: ${info.source}/exports\nスナップショット: ${info.source}/snapshots")
+            paragraph(mut f,.Overlay,mut y,"本棚の作品情報、生成履歴 ${info.histories} 件、ジョブ ${info.jobs} 件が削除されます。原稿は残します。作品と生成履歴を復元できるバックアップを検査してから削除します。")
+            button(mut f,.Overlay,mut y,"削除せずアーカイブする","removed-archive",false)
+            button(mut f,.Overlay,mut y,"バックアップを作成して本棚から削除","removed-confirm",true)
+        }
+    } else if s.nav.dialog=="removed-works" {
+        for i in 0..s.removed_backups.len() {
+            let item=s.removed_backups[i]
+            paragraph(mut f,.Overlay,mut y,"${item.title}\n原稿: ${item.source}\nバックアップ: ${item.archive}")
+            row(mut f,.Overlay,mut y,36.0,card_item(.Button,"復元内容を確認…","","removed-restore",i))
+        }
+        if s.removed_backups.is_empty() {paragraph(mut f,.Overlay,mut y,"削除時のバックアップはありません。")}
+    } else {return false}
+    true
+}
+
+priv fn removed_work_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool {
+    match cmd.id {
+        "remove-preview" => {
+            if safe_switch(mut b.work) && cmd.index<b.work.library.len() {
+                send_disk(mut b.work,disk,.PrepareRemoval(b.work.library[cmd.index].id.clone()))
+            }
+        },
+        "removed-works" => {if safe_switch(mut b.work) {send_disk(mut b.work,disk,.RemovedBackups)}},
+        "removed-confirm" | "removed-archive" => {
+            if safe_switch(mut b.work) && b.work.removal_preview is .Some(info) {
+                let id=info.id.clone()
+                if b.work.locked.contains(id) {notice(mut b.work,"処理中の作品です",true);return true}
+                dismiss(mut b)
+                if cmd.id=="removed-confirm" {
+                    b.work.opening=true
+                    send_disk(mut b.work,disk,.Remove(id))
+                } else {send_disk(mut b.work,disk,.ArchiveWork(id))}
+            }
+        },
+        "removed-restore" => {
+            if safe_switch(mut b.work) && cmd.index<b.work.removed_backups.len() {
+                let path=b.work.removed_backups[cmd.index].archive.clone()
+                b.work.backup_path=path.clone()
+                send_disk(mut b.work,disk,.InspectBackup(path))
+            }
+        },
+        _=>return false
+    }
+    true
+}

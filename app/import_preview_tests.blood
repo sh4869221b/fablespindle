@@ -1,0 +1,64 @@
+namespace app
+
+test "import preview can be cancelled, rechecked after changes and confirmed before optional auto analysis" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
+        let tmp=std.test.TempDir.with_prefix("spindle-preview-ui")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=std.path.join(tmp.path(),"library")
+        let s=store.open(root)?
+        let path=std.path.join(tmp.path(),"旅.txt")
+        std.sys.write_text(path,"第一章 朝\n港。")?
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled=true
+        let l=app.layout.Layout {}
+        scope {
+            let files=fork { provide {std.mem.Arena} { app.disk.run(disk,root) } }
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            studio.set(mut b.work.settings.options,"Auto Analyze","Off")
+            action(mut b,mut l,models,disk,Action {id:"import_text"})?
+            b.field=app.editor.new(path)
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            assert b.work.nav.dialog=="import-preview-loading"
+            action(mut b,mut l,models,disk,Action {id:"dismiss"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.import_preview.is_none() && store.list(s)?.is_empty() && b.work.jobs.is_empty()
+            action(mut b,mut l,models,disk,Action {id:"import_text"})?
+            b.field=app.editor.new(path)
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="import-preview" && b.work.import_preview.is_some()
+            assert store.list(s)?.is_empty() && b.work.jobs.is_empty() && b.work.action.id.is_empty()
+            std.sys.write_text(path,"第一章 朝\n新しい本文。")?
+            action(mut b,mut l,models,disk,Action {id:"import-confirm"})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.nav.dialog=="import-preview" && b.work.message.contains("再確認")
+            assert store.list(s)?.is_empty() && b.work.jobs.is_empty()
+            action(mut b,mut l,models,disk,Action {id:"import-preview-again"})?
+            idle_disk(mut b,mut l,disk)?
+            let .Some(preview)=b.work.import_preview else { assert false; return }
+            assert preview.chapters[0].excerpt=="新しい本文。"
+            action(mut b,mut l,models,disk,Action {id:"import-confirm"})?
+            idle_disk(mut b,mut l,disk)?
+            assert store.list(s)?.len()==1 && b.work.action.id.is_empty()
+            assert b.work.project.chapters[0].body=="新しい本文。"
+            studio.set(mut b.work.settings.options,"Auto Analyze","On")
+            action(mut b,mut l,models,disk,Action {id:"import_text"})?
+            b.field=app.editor.new(path)
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="import-preview" && b.work.action.id.is_empty()
+            assert store.list(s)?.len()==1 && import_auto_analysis(b.work).contains("開始します")
+            action(mut b,mut l,models,disk,Action {id:"import-confirm"})?
+            idle_disk(mut b,mut l,disk)?
+            assert store.list(s)?.len()==2 && b.work.action.id=="analyze"
+            assert b.work.jobs.is_empty()
+        }
+    }
+}

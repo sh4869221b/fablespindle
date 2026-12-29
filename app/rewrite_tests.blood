@@ -1,7 +1,7 @@
 namespace app
 
 test "a partial AI diff edits only the selected text, keeps the rejected change and supports undo" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-diff")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -139,7 +139,7 @@ priv fn assert_review_marks(c:studio.Chapter,body:str) {
 }
 
 test "a legacy completed chapter proposal can be adopted after restart with no model and keeps marks between changes" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-pending-chapter")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

@@ -1,0 +1,76 @@
+namespace app
+
+test "recovery previews draft changes and supports cancel postpone preserve recover and confirmed discard" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
+        let tmp=std.test.TempDir.with_prefix("draft-preview")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=tmp.path().clone()
+        let s=store.open(root)?
+        let p=studio.Project {id:store.new_id()?,title:"船旅",updated:1,chapters:[
+            studio.Chapter {id:"a",title:"港",body:"出発"},
+            studio.Chapter {id:"b",title:"海",body:"途中"},
+            studio.Chapter {id:"c",title:"島",body:"到着"}]}
+        store.save(s,p)?
+        let draft=store.load(s,p.id,true)?
+        draft.chapters[0].body="船が出発した"
+        draft.chapters[1].deferred_revision.clear()
+        draft.chapters[1].body="嵐を越えた"
+        draft.updated=2
+        studio.set(mut draft.meta,"説明","下書きの設定")
+        let record=studio.Generation {id:store.new_id()?,project_id:p.id.clone(),chapter_id:"b",operation:"本文",status:"採用",in_draft:true,applied:"嵐を越えた"}
+        store.draft(s,draft,[record.clone()])?
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l=app.layout.Layout {}
+        scope {
+            let worker=fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move worker)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="recovery"
+            let .Some(preview)=b.work.draft_preview else {assert false;return}
+            assert preview.chapters.len()==2 && preview.settings.any({x=>x.contains("下書きの設定")})
+            assert !preview.chapters.any({x=>x.chapter.contains("島")})
+            arrange(mut b,map_window(1280))
+            assert b.work.frame.items.any({x=>x.name.contains("下書きに含まれる生成案の採否")})
+            action(mut b,mut l,models,disk,Action {id:"discard_draft"})?
+            assert b.work.nav.dialog=="recovery-discard"
+            action(mut b,mut l,models,disk,Action {id:"recovery-cancel"})?
+            assert b.work.nav.dialog=="recovery" && store.recovery(s,p.id)?.is_some()
+            action(mut b,mut l,models,disk,Action {id:"recovery-preserve"})?
+            idle_disk(mut b,mut l,disk)?
+            assert !b.work.draft_preserved_path.is_empty() && store.inspect_backup(b.work.draft_preserved_path)?.chapters==3
+            action(mut b,mut l,models,disk,Action {id:"recovery-postpone"})?
+            assert b.work.project.id.is_empty() && b.work.nav.page==.Library
+            assert store.recovery(s,p.id)?.is_some()
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"recover"})?
+            assert b.work.dirty && b.work.project.chapters[1].body=="嵐を越えた"
+            action(mut b,mut l,models,disk,Action {id:"save"})?
+            idle_disk(mut b,mut l,disk)?
+            assert store.recovery(s,p.id)?.is_none()
+            assert !store.history_detail(s,record.id,p.id)?.in_draft
+            let again=store.load(s,p.id,true)?
+            again.chapters[0].body="別の下書き"
+            let rejected=record.clone()
+            rejected.id=store.new_id()?
+            rejected.chapter_id="a"
+            store.draft(s,again,[rejected.clone()])?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"discard_draft"})?
+            action(mut b,mut l,models,disk,Action {id:"recovery-discard-confirm"})?
+            idle_disk(mut b,mut l,disk)?
+            assert store.recovery(s,p.id)?.is_none()
+            assert store.history_detail(s,rejected.id,p.id)?.status=="下書きを破棄"
+            assert store.load(s,p.id)?.chapters[0].body=="船が出発した"
+        }
+    }
+}

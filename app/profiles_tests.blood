@@ -1,7 +1,7 @@
 namespace app
 
 test "profile changes load the assigned model for each stage and keep the selected prompt in history" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-profiles")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -109,7 +109,7 @@ test "local extension rejects a blank partial selection and keeps the proposal f
 }
 
 test "local extensions preview only the chosen span and batch templates start with no execution state" {
-    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-extension")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

@@ -164,7 +164,7 @@ test "map context actions keep the clicked node separate from the ordered select
 }
 
 test "an autosave or draft during a map drag keeps the title but only committed positions" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("spindle-drag-save")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()

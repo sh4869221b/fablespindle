@@ -1,0 +1,121 @@
+namespace store
+
+@derive(std.Json,Eq)
+pub struct ShareMaterial {
+    pub path:str
+    pub source:str
+    pub size:u64
+    pub usage:str = ""
+    pub external:bool = false
+    device:u64
+    inode:u64
+    modified:i64
+    changed:i64
+}
+
+@derive(std.Json,Eq)
+pub struct ShareContents {
+    pub project_id:str
+    pub title:str
+    pub updated:i64
+    pub sections:Vec<studio.Field>
+    pub metadata_keys:Vec<str>
+    pub notes:Vec<studio.Field>
+    pub manuscript_bytes:u64
+    pub metadata_bytes:u64
+    pub material_bytes:u64
+    pub materials:Vec<ShareMaterial>
+    pub history:u64
+    pub settings:bool
+}
+
+priv fn share_material(path:str,source:str,info:std.sys.Stat,external:bool=false) -> ShareMaterial {
+    ShareMaterial {path:path.clone(),source:source.clone(),size:info.len,external,
+        device:info.dev,inode:info.inode,modified:info.modified.ns,changed:info.changed.ns}
+}
+
+priv fn share_material_matches(file:ShareMaterial,info:std.sys.Stat) -> bool {
+    info.kind==.File && file.size==info.len && file.device==info.dev && file.inode==info.inode &&
+        file.modified==info.modified.ns && file.changed==info.changed.ns
+}
+
+priv fn share_inventory(directory:str,relative:str,strict:bool,mut files:Vec<ShareMaterial>)
+    needs {std.sys.Fs} fails {Error,std.sys.IoError} {
+    let current=std.path.join(directory,relative)
+    expect_kind(current,.Dir)?
+    let listing=std.sys.Fs.list_lossless(current)?
+    if !listing.invalid.is_empty() { fail Error {message:"保存できない素材ファイル名があります: $relative"} }
+    for entry in listing.entries {
+        let name="$relative/${entry.name}"
+        if strict && !package_material(name) { fail Error {message:"Project Package に保存できない素材パスがあります: $name"} }
+        let path=std.path.join(directory,name)
+        let info=std.sys.Fs.lstat(path)?
+        if info.kind==.Dir { share_inventory(directory,name,strict,mut files)? }
+        else if info.kind==.File {
+            if strict && info.len>134217728 { fail Error {message:"Project Package の素材が128MiBを超えています: $name"} }
+            files.push(share_material(name,path,info))
+        } else { fail Error {message:"素材には通常のファイルとディレクトリのみ使用できます: $name"} }
+    }
+}
+
+priv fn share_body_refs(p:studio.Project) -> Set<str> {
+    let references=manuscript_images(p)
+    for c in p.chapters {
+        for image in manuscript_image_refs(c.body,true) {
+            let relative=if image.path.starts_with("./") { image.path[2..].clone() } else { image.path.clone() }
+            if package_material(relative) { let _=references.insert(relative.clone()) }
+            if relative.contains("%") {
+                let decoded=""
+                if (try std.url.decode_component(relative,mut decoded)).is_ok() && package_material(decoded) {
+                    let _=references.insert(move decoded)
+                }
+            }
+        }
+    }
+    references
+}
+
+priv fn share_references(p:studio.Project,mut files:Vec<ShareMaterial>) {
+    let used=share_body_refs(p)
+    for file in mut files {
+        if used.contains(file.path) { file.usage="本文・奥付" }
+    }
+}
+
+priv fn share_mark_usage(mut files:Vec<ShareMaterial>,path:str,label:str) {
+    for file in mut files {
+        if file.path!=path { continue }
+        if !file.usage.is_empty() { file.usage.push("・") }
+        file.usage.push(label)
+        return
+    }
+}
+
+priv fn share_contents(p:studio.Project,move files:Vec<ShareMaterial>,metadata_bytes:u64,history:u64,settings:bool) -> ShareContents {
+    let manuscript_bytes=0u64
+    let outlines=0u64
+    let marks=0u64
+    let notes=Vec.new<studio.Field>()
+    for c in p.chapters {
+        manuscript_bytes+=c.body.len()
+        outlines+=c.outline.len()+c.summary.len()+c.state.len()
+        marks+=c.marks.len()
+        for mark in c.marks {
+            if mark.kind=="Note" { notes.push(studio.Field {key:c.title.clone(),value:mark.text.clone()}) }
+        }
+    }
+    let material_bytes=0u64
+    for file in files { material_bytes+=file.size }
+    let sections:Vec<studio.Field>=[
+        studio.Field {key:"作品情報",value:"${p.meta.len()}項目"},
+        studio.Field {key:"企画・プロット",value:"${p.idea.len()+p.plot.len()}項目"},
+        studio.Field {key:"人物・設定",value:"${p.entities.len()}件"},
+        studio.Field {key:"原稿",value:"${p.chapters.len()}章"},
+        studio.Field {key:"章構成・要約・物語状態",value:"$outlines 項目"},
+        studio.Field {key:"しおり・ノート・ハイライト・ルビ",value:"$marks 件"},
+        studio.Field {key:"マインドマップ",value:"${p.map.nodes.len()}ノード・${p.map.edges.len()}関係"},
+        studio.Field {key:"解析結果・レビュー・伏線・文体",value:"${p.facts.len()+p.findings.len()+p.foreshadowing.len()+p.chronology_reviews.len()+p.style_profiles.len()}件"}
+    ]
+    ShareContents {project_id:p.id.clone(),title:p.title.clone(),updated:p.updated,sections,metadata_keys:[field.key.clone() for field in p.meta],
+        notes,manuscript_bytes,metadata_bytes,material_bytes,materials:move files,history,settings}
+}

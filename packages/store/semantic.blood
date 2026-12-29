@@ -129,17 +129,18 @@ pub fn semantic_store(cache:SemanticCache,updates:[SemanticEntry],removed:[str])
 }
 
 priv fn semantic_remove(s:ProjectStore,project:str) -> str needs {std.sys.Fs,std.sys.Clock} {
-    // A missing or damaged derived cache must not block removing a work from the catalogue.
+    let warning=semantic_remove_retired(s,project)
     try {
         let path=std.path.join(settings(s)?.cache,"semantic-index.db")
-        if !std.sys.Fs.exists(path)? {return ""}
-        provide {sql.sqlite.Open(path,.{})} {
-            let _=sql.exec("DELETE FROM semantic_index WHERE library_root=? AND project_id=?",[sql.text(s.root),sql.text(project)])?
+        if std.sys.Fs.exists(path)? {
+            provide {sql.sqlite.Open(path,.{})} {
+                let _=sql.exec("DELETE FROM semantic_index WHERE library_root=? AND project_id=?",[sql.text(s.root),sql.text(project)])?
+            }
         }
     } catch {
-        Error {message}=>return "意味検索の索引を削除できませんでした：$message",
-        std.sys.IoError {kind,..}=>return "意味検索の索引を削除できませんでした：$kind",
-        e=>return "意味検索の索引を削除できませんでした：${e}"
+        Error {message}=>warning.push("意味検索の索引を削除できませんでした：$message"),
+        std.sys.IoError {kind,..}=>warning.push("意味検索の索引を削除できませんでした：$kind"),
+        e=>warning.push("意味検索の索引を削除できませんでした：${e}")
     }
-    ""
+    warning
 }

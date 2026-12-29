@@ -40,7 +40,7 @@ pub fn publishing_view(mut f:app.ui.Frame, s:AppState, mut y:f64, mut side:f64) 
     if !s.dirty {
         heading(mut f,.Center,mut y,"Project Package")
         paragraph(mut f,.Center,mut y,"作品の原稿・設定・素材を1ファイルにまとめます。モデル・環境設定・生成履歴・実行中のジョブは含みません。")
-        button(mut f,.Center,mut y,"Project Package を書き出す","package",false)
+        button(mut f,.Center,mut y,"共有する内容を確認…","package",false)
     }
     heading(mut f,.Right,mut side,"保存先")
     if !s.directory.is_empty() { paragraph(mut f,.Right,mut side,std.path.join(s.directory,"exports")) }

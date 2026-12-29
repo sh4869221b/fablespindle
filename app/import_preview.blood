@@ -1,0 +1,78 @@
+namespace app
+
+priv fn import_auto_analysis(s:AppState) -> str {
+    if studio.get_view(s.settings.options,"Auto Analyze")=="On" {
+        "取り込み確定後：自動解析を開始します。"
+    } else { "取り込み確定後：自動解析は開始しません。" }
+}
+
+priv fn import_preview_request(mut b:Book,disk:app.disk.Bus,path:str) {
+    b.work.import_preview=.None
+    b.work.import_preview_path=path.clone()
+    dialog(mut b,"import-preview-loading","取り込む内容を読み込み中","",0)
+    send_disk(mut b.work,disk,.PreviewImport(path.clone()))
+}
+
+priv fn import_preview_action(mut b:Book,disk:app.disk.Bus,cmd:Action) -> bool fails {store.Error} {
+    if (cmd.id=="apply" || cmd.id=="import-skip-preview") && b.work.nav.key=="import_text" {
+        let path=b.field.body.trim()
+        if path.is_empty() { fail store.Error {message:"取り込み元のファイルを指定してください"} }
+        if cmd.id=="import-skip-preview" {
+            dismiss(mut b)
+            b.work.opening=true
+            b.work.importing=true
+            send_disk(mut b.work,disk,.Import(move path))
+        } else { import_preview_request(mut b,disk,path) }
+        return true
+    }
+    if cmd.id=="import-preview-back" && (b.work.nav.dialog is "import-preview" | "import-preview-error") {
+        let path=b.work.import_preview_path.clone()
+        dismiss(mut b)
+        input(mut b,"TXT・Markdown・EPUB・Project Package のファイルパス","import_text",0,path)
+        return true
+    }
+    if cmd.id=="import-preview-again" && (b.work.nav.dialog is "import-preview" | "import-preview-error") {
+        let path=b.work.import_preview_path.clone()
+        import_preview_request(mut b,disk,path)
+        return true
+    }
+    if cmd.id=="import-confirm" && b.work.nav.dialog=="import-preview" {
+        let .Some(preview)=b.work.import_preview else { return true }
+        if !safe_switch(mut b.work) { return true }
+        b.work.opening=true
+        b.work.importing=true
+        send_disk(mut b.work,disk,.ConfirmImport {path:preview.path.clone(),revision:preview.revision.clone()})
+        return true
+    }
+    false
+}
+
+priv fn import_preview_view(mut f:app.ui.Frame,b:Book,mut y:f64) {
+    let s=b.work
+    paragraph(mut f,.Overlay,mut y,s.import_preview_path)
+    if s.nav.dialog=="import-preview-loading" {
+        paragraph(mut f,.Overlay,mut y,"章と本文を読み込み中です。現在は作品も解析ジョブも作成していません。Esc で取り消せます。")
+        return
+    }
+    button(mut f,.Overlay,mut y,"ファイルの選択に戻る","import-preview-back",false)
+    button(mut f,.Overlay,mut y,"元ファイルを再確認","import-preview-again",false)
+    let .Some(preview)=s.import_preview else { return }
+    let label=match preview.kind { .Text => "TXT", .Markdown => "Markdown", .Epub => "EPUB", .Package => "Project Package" }
+    heading(mut f,.Overlay,mut y,preview.title)
+    caption(mut f,.Overlay,mut y,"形式：$label　章数：${preview.chapters.len()}")
+    if preview.kind==.Text || preview.kind==.Markdown {
+        paragraph(mut f,.Overlay,mut y,"UTF-8 のファイルです。見出しや区切りから章を推定します。タイトル・区切りを原稿として取り込まず、Markdown のコード例や通常の本文は保持します。")
+    } else if preview.kind==.Epub {
+        paragraph(mut f,.Overlay,mut y,"目次と本文の読み順から章を復元します。強調・装飾・リンク先・元のページレイアウトは原稿の文字・見出しに変換します。単純なルビ・挿絵を保持し、複雑なルビは括弧書きになります。元の EPUB の見た目を再現するものではありません。")
+    } else {
+        paragraph(mut f,.Overlay,mut y,"作品の原稿・設定・同梱素材を取り込みます。モデル、環境設定、生成履歴、実行中のジョブは復元しません。")
+    }
+    caption(mut f,.Overlay,mut y,import_auto_analysis(s))
+    paragraph(mut f,.Overlay,mut y,"ここまで元ファイルや本棚を変更していません。確認後に新規作品として登録します。")
+    button(mut f,.Overlay,mut y,"この内容で取り込む","import-confirm",true)
+    for i in 0..preview.chapters.len() {
+        let chapter=preview.chapters[i]
+        heading(mut f,.Overlay,mut y,"${i+1}　${chapter.title}")
+        paragraph(mut f,.Overlay,mut y,if chapter.empty { "（空章）" } else { chapter.excerpt })
+    }
+}

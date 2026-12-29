@@ -116,3 +116,50 @@ test "migration to separate semantic cache preserves the work and rebuilds deriv
         }
     }
 }
+
+test "retired semantic cache survives restart and cleans only the owning library after reconnection" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("retired-semantic")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=std.path.join(tmp.path(),"first")
+        let second=std.path.join(tmp.path(),"second")
+        let shared=std.path.join(tmp.path(),"shared")
+        let a=open(root)?
+        let b=open(second)?
+        let p=studio.Project {id:new_id()?,title:"合成原稿"}
+        save(a,p)?
+        save(b,p)?
+        let prefs=settings(a)?
+        prefs.cache=shared.clone()
+        let _=set_settings(a,prefs)?
+        let other=settings(b)?
+        other.cache=shared.clone()
+        let _=set_settings(b,other)?
+        let first=SemanticCache {root:root.clone(),project_id:p.id.clone(),model:"model"}
+        let second_cache=SemanticCache {root:second.clone(),project_id:p.id.clone(),model:"model"}
+        let item=SemanticEntry {key:"chapter",model:"model",source_text:"本文",vector:[1.0f32]}
+        semantic_store(first,[item.clone()],[])?
+        semantic_store(second_cache,[item.clone()],[])?
+        std.sys.write_text(std.path.join(shared,"other.txt"),"unrelated")?
+        let moved=settings(a)?
+        moved.cache=std.path.join(tmp.path(),"new")
+        let _=set_settings(a,moved)?
+        let a=open(root)?
+        let rows=retired_semantic_caches(a)?
+        let available=rows.find({item=>item.path==shared})
+        let .Some(info)=available else {assert false;return}
+        assert info.available && info.entries==1 && info.source_bytes==6
+        assert semantic_cached(first)?.is_empty()
+        semantic_store(first,[item],[])?
+        let away=std.path.join(tmp.path(),"away")
+        std.sys.Fs.rename(shared,away)?
+        assert (try clean_retired_cache(a,shared)).is_err()
+        std.sys.Fs.rename(away,shared)?
+        clean_retired_cache(a,shared)?
+        assert semantic_cached(first)?.len()==1 && semantic_cached(second_cache)?.len()==1
+        assert std.text.from_utf8(std.sys.Fs.read(std.path.join(shared,"other.txt"))?)?=="unrelated"
+        provide {sql.sqlite.Open(std.path.join(shared,"semantic-index.db"),.{})} {
+            assert sql.scalar<i64>("SELECT count(*) FROM semantic_index WHERE library_root=?",[sql.text(root)])?==0
+        }
+    }
+}

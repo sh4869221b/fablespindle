@@ -1,7 +1,7 @@
 namespace app
 
 test "Project Package uses the normal export job and Library import workflow" {
-    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
         let tmp = std.test.TempDir.with_prefix("fablespindle-package-ui")?
         defer std.test.TempDir.close(move tmp)?
         let root = tmp.path().clone()
@@ -29,6 +29,9 @@ test "Project Package uses the normal export job and Library import workflow" {
             go(mut b,.Export)
             action(mut b,mut l,models,disk,Action {id:"package"})?
             idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="package-preview" && b.work.package_contents.is_some() && b.work.jobs.is_empty()
+            action(mut b,mut l,models,disk,Action {id:"package-confirm"})?
+            idle_disk(mut b,mut l,disk)?
             assert b.work.jobs[0].status == "Completed"
             assert b.work.published.ends_with(".fspkg")
             let archive = b.work.published.clone()
@@ -41,6 +44,9 @@ test "Project Package uses the normal export job and Library import workflow" {
             action(mut b,mut l,models,disk,Action {id:"file-pick"})?
             assert b.field.body == archive
             action(mut b,mut l,models,disk,Action {id:"apply"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="import-preview"
+            action(mut b,mut l,models,disk,Action {id:"import-confirm"})?
             idle_disk(mut b,mut l,disk)?
             assert b.work.nav.page == .Outline && b.work.project.id != p.id
             assert b.work.project.chapters[0].id == p.chapters[0].id
