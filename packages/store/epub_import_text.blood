@@ -141,15 +141,16 @@ priv fn epub_ruby_parts(nodes:[EpubNode],i:u64) -> Option<Vec<EpubRubyPart>> {
         if node.name=="rp" { continue }
         let .Some(text)=epub_ruby_text(nodes,child) else { return .None }
         if node.name=="rt" {
-            let parent=base.trim()
+            let parent=epub_trim(base)
             let reading=text.trim()
             if parent.is_empty() || reading.is_empty() || parent.contains("\n") || parent.contains("\r") ||
                 reading.contains("\n") || reading.contains("\r") { return .None }
-            parts.push(EpubRubyPart {base:parent,reading})
-            base.clear()
+            parts.push(EpubRubyPart {base:move base,reading})
+            base=""
         } else { base.push(text) }
     }
-    if parts.is_empty() || !base.trim().is_empty() { return .None }
+    if parts.is_empty() || !epub_trim(base).is_empty() { return .None }
+    if !base.is_empty() { parts[parts.len()-1].base.push(base) }
     .Some(parts)
 }
 
@@ -170,12 +171,15 @@ priv fn epub_heading_text(nodes:[EpubNode],i:u64) -> str {
 
 priv fn epub_add_ruby(mut out:EpubText,parts:[EpubRubyPart]) {
     for part in parts {
+        // Collapse edge whitespace as body text, outside the annotated range.
+        let first=epub_trim_start(part.base,false)
+        epub_chars(mut out,part.base[..first],false)
         if out.pending_space && !out.body.is_empty() && !out.body.ends_with(" ") && !out.body.ends_with("\n") {
             out.body.push(" ")
         }
         out.pending_space=false
         let start=out.body.len()
-        epub_chars(mut out,part.base,false)
+        epub_chars(mut out,part.base[first..],false)
         let end=out.body.len()
         if end>start {
             out.marks.push(studio.Mark {id:"ruby${out.marks.len()}",kind:"Ruby",text:part.reading.clone(),

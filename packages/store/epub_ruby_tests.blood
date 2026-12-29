@@ -16,6 +16,7 @@ test "EPUB preserves sequential ruby and heading parent text and leaves ordinary
             <ruby><rb>船</rb><rt>ふね</rt><rb>旅</rb><rt>たび</rt></ruby>に出る（通常）。</p>
             <h2>夜の<ruby>星<rt>ほし</rt></ruby></h2>
             <p><ruby><rb>甲</rb><rb>乙</rb><rt>こう</rt><rt>おつ</rt></ruby>も記した。</p>
+            <p>the<ruby> sea <rt>うみ</rt></ruby>is blue</p>
             </body></html>
             """)?
         std.sys.Fs.write(path,finish_epub(move zip)?)?
@@ -23,7 +24,8 @@ test "EPUB preserves sequential ruby and heading parent text and leaves ordinary
         assert p.chapters.len()==1
         let c=p.chapters[0]
         assert c.title=="港の朝"
-        assert c.title_ruby.is_some() && c.marks.len()==4
+        assert c.title_ruby.is_some() && c.marks.len()==5
+        assert c.body.contains("the sea is blue") && c.marks[4].source=="sea"
         assert c.body.contains("封筒を持ち") && c.body.contains("船旅に出る（通常）")
         assert c.body.contains("## 夜の星") && c.body.contains("甲乙（こう）（おつ）")
         for m in c.marks { assert studio.ruby_valid(m,c.body) }
@@ -42,10 +44,11 @@ test "EPUB preserves sequential ruby and heading parent text and leaves ordinary
             assert xhtml.contains("（通常）") && xhtml.contains("甲乙（こう）（おつ）")
             let again=import_epub(reopened,epub)?
             assert again.chapters[0].body==p.chapters[0].body
-            assert again.chapters[0].marks.len()==4 && again.chapters[0].title_ruby.is_some()
+            assert xhtml.contains("the <ruby>sea<rt>うみ</rt></ruby> is blue")
+            assert again.chapters[0].marks.len()==5 && again.chapters[0].title_ruby.is_some()
         }
         let packaged=import_package(reopened,export_package(reopened,p.id)?)?
-        assert packaged.chapters[0].marks.len()==4 && packaged.chapters[0].title_ruby.is_some()
+        assert packaged.chapters[0].marks.len()==5 && packaged.chapters[0].title_ruby.is_some()
         let edited=load(reopened,p.id)?
         edited.chapters[0].body=edited.chapters[0].body.replace("封筒","手紙")
         studio.rename_chapter(mut edited.chapters[0],"駅の朝")
