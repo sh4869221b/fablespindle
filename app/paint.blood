@@ -6,6 +6,10 @@ priv struct Extents {
 }
 
 pub extern service Cairo {
+    fn test_surface(format:i32,width:i32,height:i32) -> u64 = "cairo_image_surface_create"
+    fn scaled_font(cr:u64) -> u64 = "cairo_get_scaled_font"
+    fn glyphs(font:u64,x:f64,y:f64,text:std.ffi.CStr,len:i32,mut data:u64,mut count:i32,clusters:u64,n:u64,flags:u64) -> i32 = "cairo_scaled_font_text_to_glyphs"
+    fn free_glyphs(data:u64) = "cairo_glyph_free"
     fn surface(data: u64, format: i32, w: i32, h: i32, stride: i32) -> u64 = "cairo_image_surface_create_for_data"
     fn drop_surface(surface: u64) = "cairo_surface_destroy"
     fn flush(surface: u64) = "cairo_surface_flush"

@@ -1,0 +1,33 @@
+namespace app.paint
+
+// Check the actual Cairo font, including fontconfig substitutions. Glyph 0
+// is .notdef even when its ink extents look like a printable character.
+priv fn glyph(font:u64,text:std.ffi.CStr) -> bool needs {Cairo,std.Unsafe} {
+    let data=0u64
+    let count=0i32
+    if Cairo.glyphs(font,0.0,0.0,text,-1,mut data,mut count,0,0,0)!=0 {return false}
+    if data==0 {return false}
+    defer Cairo.free_glyphs(data)
+    count>0 && std.ffi.Ptr.from_raw<u64>(data).read()!=0
+}
+
+pub fn japanese(family:std.ffi.CStr) -> bool needs {Cairo,std.Unsafe} {
+    let surface=Cairo.test_surface(0,1,1)
+    defer Cairo.drop_surface(surface)
+    let cr=Cairo.create(surface)
+    defer Cairo.destroy(cr)
+    Cairo.font(cr,family,0,0)
+    let font=Cairo.scaled_font(cr)
+    Cairo.status(cr)==0 && glyph(font,c"あ") && glyph(font,c"ア") && glyph(font,c"漢") && glyph(font,c"字")
+}
+
+namespace app
+
+priv fn check_fonts() -> bool needs {app.paint.Cairo,std.Unsafe,std.sys.Stdio} {
+    let ui=app.paint.japanese(c"Noto Sans CJK JP")
+    let body=app.paint.japanese(c"Noto Serif CJK JP")
+    if !ui || !body {
+        std.sys.Stdio.eprintln("Japanese glyphs missing (UI: $ui, manuscript: $body). Install noto-fonts-cjk (Arch) or fonts-noto-cjk (Ubuntu), or set up a Japanese fontconfig substitute. Run fablespindle --check-fonts again.")
+    }
+    ui && body
+}

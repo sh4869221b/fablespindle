@@ -211,12 +211,22 @@ priv fn handle(bus: Bus, msg: Message, nodes: [Node], manuscript: str) -> Option
         if root { checked(Native.append_str(ans, 115u8, c"org.a11y.atspi.Application"))? }
         else if has_text { checked(Native.append_str(ans, 115u8, c"org.a11y.atspi.Text"))? }
         if component { checked(Native.append_str(ans,115u8,c"org.a11y.atspi.Component"))? }
-        if node.actionable && enabled { checked(Native.append_str(ans,115u8,c"org.a11y.atspi.Action"))? }
+        if node.actionable { checked(Native.append_str(ans,115u8,c"org.a11y.atspi.Action"))? }
         checked(Native.close_container(ans))?
     } else if component && Native.method(msg,c"org.a11y.atspi.Component",c"GrabFocus") > 0 {
         let allowed = enabled && node.state & FOCUSABLE != 0
         checked(Native.append_i(ans,98u8,[if allowed {1i32} else {0i32}]))?
         if allowed { requested=.Some(Request {widget:node.widget,activate:false}) }
+    } else if component && Native.method(msg,c"org.a11y.atspi.Component",c"Contains") > 0 {
+        let x=[0i32]
+        let y=[0i32]
+        let coord=[0i32]
+        if Native.read_i(msg,105u8,mut x)!=1 || Native.read_i(msg,105u8,mut y)!=1 ||
+            Native.read_i(msg,117u8,mut coord)!=1 || coord[0]<0 || coord[0]>2 { fail .Invalid }
+        let r=node.bounds
+        let contained=coord[0]!=0 && node.state & SHOWING!=0 && x[0]>=r[0] && y[0]>=r[1] &&
+            x[0]<r[0]+r[2] && y[0]<r[1]+r[3]
+        checked(Native.append_i(ans,98u8,[if contained {1i32} else {0i32}]))?
     } else if component && Native.method(msg,c"org.a11y.atspi.Component",c"GetSize") > 0 {
         checked(Native.append_i(ans,105u8,[node.bounds[2]]))?
         checked(Native.append_i(ans,105u8,[node.bounds[3]]))?
@@ -241,7 +251,7 @@ priv fn handle(bus: Bus, msg: Message, nodes: [Node], manuscript: str) -> Option
         let allowed=enabled && index[0]==0
         checked(Native.append_i(ans,98u8,[if allowed {1i32} else {0i32}]))?
         if allowed { requested=.Some(Request {widget:node.widget,activate:true}) }
-    } else if node.actionable && enabled && (Native.method(msg,c"org.a11y.atspi.Action",c"GetName") > 0 ||
+    } else if node.actionable && (Native.method(msg,c"org.a11y.atspi.Action",c"GetName") > 0 ||
         Native.method(msg,c"org.a11y.atspi.Action",c"GetLocalizedName") > 0 ||
         Native.method(msg,c"org.a11y.atspi.Action",c"GetDescription") > 0 ||
         Native.method(msg,c"org.a11y.atspi.Action",c"GetKeyBinding") > 0) {
@@ -249,7 +259,7 @@ priv fn handle(bus: Bus, msg: Message, nodes: [Node], manuscript: str) -> Option
         if Native.read_i(msg,105u8,mut index)!=1 || index[0]!=0 { fail .Invalid }
         let label=if Native.method(msg,c"org.a11y.atspi.Action",c"GetName")>0 {"activate"} else if Native.method(msg,c"org.a11y.atspi.Action",c"GetKeyBinding")>0 {""} else {node.name}
         provide {std.mem.Arena} { checked(Native.append_str(ans,115u8,std.ffi.CStr.from_str(label)?))? }
-    } else if node.actionable && enabled && Native.method(msg,c"org.a11y.atspi.Action",c"GetActions") > 0 {
+    } else if node.actionable && Native.method(msg,c"org.a11y.atspi.Action",c"GetActions") > 0 {
         checked(Native.open_container(ans,97u8,c"(sss)"))?
         checked(Native.open_container(ans,114u8,c"sss"))?
         checked(Native.append_str(ans,115u8,c"activate"))?
@@ -310,7 +320,7 @@ priv fn handle(bus: Bus, msg: Message, nodes: [Node], manuscript: str) -> Option
             app_ref(bus, ans, ROOT)?
         } else if node.actionable && Native.strcmp(iface[0],c"org.a11y.atspi.Action")==0 && Native.strcmp(prop[0],c"NActions")==0 {
             checked(Native.open_container(ans,118u8,c"i"))?
-            checked(Native.append_i(ans,105u8,[if enabled {1i32} else {0i32}]))?
+            checked(Native.append_i(ans,105u8,[1i32]))?
         } else if has_text && Native.strcmp(iface[0], c"org.a11y.atspi.Text") == 0 && Native.strcmp(prop[0], c"CharacterCount") == 0 {
             checked(Native.open_container(ans, 118u8, c"i"))?
             checked(Native.append_i(ans, 105u8, [character_count(body)]))?

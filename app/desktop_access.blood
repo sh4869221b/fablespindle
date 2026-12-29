@@ -97,13 +97,14 @@ priv fn access_nodes(b: Book, focus: bool) -> Vec<app.a11y.Node> {
             if widget.role==.Paper {"$scope:paper"} else {"$scope:${widget.action}:${widget.index}:${widget.name}:${i}"}
         } else {""}
         let actionable=!widget.action.is_empty() && widget.action!="paper" && widget.action!="window-move" && widget.action!="window-resize" &&
-            widget.role!=.Split && widget.role!=.Paper && allowed
+            widget.role!=.Split && widget.role!=.Paper
         nodes.push(app.a11y.Node {path,role,name:widget.name.clone(),state,value,caret,anchor,widget:i,identity,actionable,bounds})
     }
     nodes
 }
 
 priv fn accessible(mut conn:app.a11y.Connection,focus:bool,mut b:Book,receive:bool) -> bool needs {app.a11y.Native,std.sys.Stdio} {
+    if !app.a11y.available(conn) {return false}
     let request=app.a11y.process(mut conn,access_nodes(b,focus),b.doc.body,receive)
     let status=app.a11y.status(conn)
     let changed=b.work.a11y_status!=status
