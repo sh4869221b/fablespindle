@@ -1,0 +1,9 @@
+namespace inference
+
+// The inference library is an app dependency. Keep the existing CLI name
+// and provide native services at the program root.
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    provide { inference.Llama, std.mem.Arena, std.Unsafe } {
+        inference.run_probe(std.os.args())?
+    }
+}

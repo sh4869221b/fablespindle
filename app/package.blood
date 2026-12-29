@@ -2,7 +2,7 @@ Package {
     name: "app"
     entry: "app.main"
     deps: [
-        Dep { name: "inference" }
+        Dep { name: "inference", allow_ffi: true }
         Dep { name: "studio" }
         Dep { name: "store", allow_ffi: true, caps: [.Clock, .Fs, .Stdio] }
     ]

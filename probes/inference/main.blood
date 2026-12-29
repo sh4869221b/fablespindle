@@ -7,7 +7,7 @@ struct ProbeError { message: str, kind: ErrorKind = .Generation }
 @c_fn("fablespindle_progress")
 fn progress(value: f32, _data: u64) -> bool {
     if value == 1.0 {
-        provide { std.sys.Host } { std.sys.Stdio.eprintln("load=100%") }
+        provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln("load=100%") }
     }
     true
 }
@@ -55,21 +55,18 @@ fn check_vram(available: u64, file_size: u64) fails { ProbeError } {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
-    provide { Llama, std.mem.Arena, std.Unsafe } {
-        try {
-            let args = std.os.args()
-            if args.len() == 3 && args[2] == "--structured" { structured_probe(args[0],args[1])? }
-            else if args.len() == 3 && args[2] == "--group" { group_probe(args[0],args[1])? }
-            else if args.len() == 5 && args[2] == "--vision" { vision_probe(args)? }
-            else if args.len() == 4 && args[2] == "--embed" { embedding_probe(args)? }
-            else { run(args)? }
-            0
-        } catch {
-            ProbeError { message, .. } => { std.sys.Stdio.eprintln(message); 1 },
-            Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 },
-            _ => ?,
-        }
+pub fn run_probe(args: [str]) -> u8 needs { Native, std.sys.Stdio, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    try {
+        if args.len() == 3 && args[2] == "--structured" { structured_probe(args[0],args[1])? }
+        else if args.len() == 3 && args[2] == "--group" { group_probe(args[0],args[1])? }
+        else if args.len() == 5 && args[2] == "--vision" { vision_probe(args)? }
+        else if args.len() == 4 && args[2] == "--embed" { embedding_probe(args)? }
+        else { run(args)? }
+        0
+    } catch {
+        ProbeError { message, .. } => { std.sys.Stdio.eprintln(message); 1 },
+        Error { message, .. } => { std.sys.Stdio.eprintln(message); 1 },
+        _ => ?,
     }
 }
 
