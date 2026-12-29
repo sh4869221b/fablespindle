@@ -87,6 +87,11 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
         }
         if key != 65307 && !(key >= 65505 && key <= 65518) { finish_deletion(mut b) }
         let ctrl = app.keys.Xkb.active(state,c"Control",8) > 0
+        if ctrl && key == 99 && b.work.nav.dialog == "about" {
+            app.wire.copy(mut c,w,mut board,app.wire.arg(e,0),version_text())?
+            notice(mut b.work,"版情報をコピーしました",false)
+            return true
+        }
         if ctrl && text_target(b) && !composing(b) {
             if key == 99 || key == 120 {
                 let value = if b.mode == .Body { app.editor.selected(b.doc) } else { app.editor.selected(b.field) }
@@ -125,10 +130,12 @@ priv fn redraw(mut c: app.wire.Connection, mut w: app.wire.Window, mut ctl: Cont
     app.wire.present(mut c,mut w,buf)?
 }
 
-pub fn main() -> u8 fails { std.os.Errno, std.Malformed, std.NotFound } {
+pub fn main() -> u8 fails { std.Malformed } {
     provide { std.sys.Host, std.os.Libc, app.wire.Unix, app.wire.ClipboardIO, app.keys.Xkb, app.paint.Cairo, app.a11y.Native, app.mapgfx.Gpu, app.mapgfx.Cairo, std.Unsafe } {
         try {
-            let root = if std.os.args().is_empty() { store.default_root()? } else { "" }
+            let start=launch(std.os.args())?
+            if start is .Info(text) { std.sys.Stdio.write_out("$text\n")?; return 0 }
+            let root = store.default_root()?
             let models = app.model.bus()
             defer app.model.release(move models)
             let disk = app.disk.bus()
@@ -145,28 +152,33 @@ pub fn main() -> u8 fails { std.os.Errno, std.Malformed, std.NotFound } {
                     defer std.tasks.Task.join_ok(move files)
                     defer app.model.shutdown(models)
                     defer app.disk.shutdown(disk)
-                    run(models,disk)?
+                    run(models,disk,start)?
                 }
             }
             0
         } catch {
             store.Error { message } => { std.sys.Stdio.eprintln(message); 1 },
             app.wire.Protocol { reason } => {
-                std.sys.Stdio.eprintln(reason)
+                std.sys.Stdio.eprintln("Wayland: $reason\n対応するデスクトップと必須プロトコルを README.md で確認してください。本棚の復元は不要です。")
                 1
             },
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("端末への出力に失敗しました"); 1 },
+            std.os.Errno { .. } => { std.sys.Stdio.eprintln("Wayland の通信に失敗しました。セッションを確認し、再起動してください。"); 1 },
             _ => ?
         }
     }
 }
 
-priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
+priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
     std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, std.sys.Clock, std.sys.Random,
     app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, app.paint.Cairo, app.a11y.Native, app.mapgfx.Gpu, app.mapgfx.Cairo, std.Unsafe
-} fails { std.os.Errno, app.wire.Protocol, std.Malformed, std.NotFound } {
-    let name = std.os.env("WAYLAND_DISPLAY")?
-    let path = if name.starts_with("/") { name.clone() } else { std.path.join(std.os.env("XDG_RUNTIME_DIR")?, name) }
-    let socket = std.os.unix_connect(path)?
+} fails { std.os.Errno, app.wire.Protocol, std.Malformed } {
+    let name = std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? fail app.wire.Protocol { reason:"WAYLAND_DISPLAY が未設定です。Wayland セッションで起動してください。" }
+    let path = if name.starts_with("/") { name.clone() } else {
+        let dir=std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? fail app.wire.Protocol {reason:"XDG_RUNTIME_DIR が未設定です。デスクトップにログインし直してください。"}
+        std.path.join(dir,name)
+    }
+    let socket = std.os.unix_connect(path) ?? fail app.wire.Protocol {reason:"ソケットに接続できません。WAYLAND_DISPLAY と XDG_RUNTIME_DIR、接続権限を確認してください。"}
     defer std.os.close(move socket)?
     let c = app.wire.open(socket.borrow().raw_fd())?
     defer app.wire.close(move c)
@@ -177,17 +189,15 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
     defer app.wire.close_clipboard(board)
     let a11y = app.a11y.init()
     defer app.a11y.close(move a11y)
-    let args = std.os.args()
-    let b = if args.is_empty() { Book { doc:app.editor.new(""), field:app.editor.new("") } } else { book(args) }
-    b.work.enabled = args.is_empty()
-    let renderer = if b.work.enabled { app.mapgfx.open() } else { b.work.map.renderer.clone() }
+    let b = Book { doc:app.editor.new(""), field:app.editor.new("") }
+    b.work.enabled = true
+    let renderer = app.mapgfx.open()
     defer app.mapgfx.close(renderer)
     b.work.map.renderer = renderer.clone()
-    if b.work.enabled {
-        b.work.system_light = system_light()
-        send_disk(mut b.work,disk,.Start)
-        b.work.opening = true
-    }
+    b.work.system_light = system_light()
+    send_disk(mut b.work,disk,.Start)
+    b.work.opening = true
+    let pending_import = start is .Import(_)
     let l = app.layout.Layout {}
     loop {
         let changed = false
@@ -250,6 +260,13 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
         if b.work.enabled {
             if edits != b.doc.edits { edited_chapter(mut b) }
             if tick(mut b,mut l,models,disk) { w.dirty = true }
+            if pending_import && !b.work.opening {
+                pending_import = false
+                if start is .Import(path) && !b.work.root.is_empty() && b.work.nav.dialog.is_empty() && !b.work.quitting {
+                    input(mut b,"新規作品として取り込む（元ファイルは変更しません）","import_text",0,path)
+                    w.dirty = true
+                }
+            }
         }
         if b.work.quitting && b.work.pending == 0 && b.work.generation.current.is_none() && b.work.workers.is_empty() { break }
         if changed { w.dirty = true }
