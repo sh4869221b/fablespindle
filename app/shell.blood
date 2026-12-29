@@ -164,8 +164,9 @@ priv fn status_bar(mut f: app.ui.Frame, s: AppState) {
     }
     let error_width = if s.errors.is_empty() { 0.0 } else { 116.0 }
     let window_width=if s.client_window_controls { 108.0 } else { 0.0 }
-    app.ui.put(mut f,.Window,app.ui.rect(6.0,y+20.0,width+12.0-error_width-window_width,20.0),
-        card_item(.Caption,summary,"","models",0))
+    let model_item=card_item(.Caption,summary,"","models",0)
+    model_item.stable_action=true
+    app.ui.put(mut f,.Window,app.ui.rect(6.0,y+20.0,width+12.0-error_width-window_width,20.0),move model_item)
     if window_width>0.0 {
         app.ui.put(mut f,.Window,app.ui.rect(f.width-error_width-window_width-6.0,y+20.0,window_width,20.0),
             card_item(.Button,"ウィンドウ","","window-controls",0))
@@ -322,7 +323,7 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
         if b.work.backup_prefs.is_some() {
             button(mut f,.Overlay,mut y,"このバックアップから環境設定だけ復元…","repair_settings_backup",false)
         }
-    } else if !revision_cleanup_view(mut f,b.work,mut y) && !removed_work_view(mut f,b.work,mut y) && !cache_cleanup_view(mut f,b.work,mut y) && !map_overlay(mut f,b.work,mut y) { archive_view(mut f,b.work,mut y) }
+    } else if !relocation_overlay(mut f,b.work,mut y) && !revision_cleanup_view(mut f,b.work,mut y) && !removed_work_view(mut f,b.work,mut y) && !cache_cleanup_view(mut f,b.work,mut y) && !map_overlay(mut f,b.work,mut y) { archive_view(mut f,b.work,mut y) }
     if b.work.error && nav.dialog != "confirm" {
         paragraph(mut f,.Overlay,mut y,b.work.message)
     }
@@ -419,8 +420,8 @@ priv fn commands(b:Book) -> Vec<Action> {
     let entries = Vec.new<Action>()
     if s.a11y_status!=.Connected {entries.push(Action {name:"読み上げ連携を再試行",id:"a11y-retry"})}
     if !s.errors.is_empty() { entries.push(Action {name:"エラーと対処を確認",id:"error-notices"}) }
-    if s.model.status == .Loading {entries.push(Action {name:"モデル読込を中止    Esc",id:"stop"})}
-    if s.model.status == .Generating { entries.push(Action { name:"生成を停止    Esc", id:"stop" }) }
+    if s.model.load_kind.is_some() && s.model.status!=.Stopping {entries.push(Action {name:"モデル読込を中止    Esc",id:"stop"})}
+    else if s.model.status == .Generating { entries.push(Action { name:"生成を停止    Esc", id:"stop" }) }
     if s.generation.review.is_some() { entries.push(Action { name:"生成候補を確認", id:"review" }) }
     entries.push(Action { name:"新規作品", id:"new" })
     entries.push(Action { name:"本棚を開く    Ctrl O", id:"library" })

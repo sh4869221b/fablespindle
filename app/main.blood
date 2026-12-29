@@ -338,7 +338,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
                 }
             }
         }
-        if b.work.quitting && b.work.pending == 0 && b.work.generation.current.is_none() && b.work.workers.is_empty() { break }
+        if b.work.quitting && b.work.pending == 0 && b.work.generation.current.is_none() && b.work.workers.is_empty() && !app.model.busy(b.work.model) { break }
         if changed { w.dirty = true }
         if b.work.settings.font!=checked_font {
             checked_font=b.work.settings.font.clone()

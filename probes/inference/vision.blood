@@ -72,6 +72,17 @@ fn still_options(decoder:u64) -> MediaOptions needs {Llama} {
     opts
 }
 
+pub fn clear_vision(mut engine:Engine) needs {Native} {
+    if engine.media is .Some(media) {Llama.vision_free(media)}
+    engine.media=.None
+    if engine.info is .Some(info) {
+        let result=info.clone()
+        result.vision=false
+        result.projector_path=""
+        engine.info=.Some(move result)
+    }
+}
+
 // Verify the selected pair through libmtmd itself before presenting it as
 // image-capable. Gemma 4 uses ordinary token positions in the decoder.
 pub fn configure_vision(mut engine:Engine,path:str) needs {Native,std.sys.Fs} fails {Error} {

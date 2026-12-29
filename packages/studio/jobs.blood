@@ -75,6 +75,7 @@ pub fn job_change(mut j: Job, action: str) -> bool {
 }
 
 pub fn Job.apply(mut j:Job, action:JobAction) -> bool {
+    if action is .Resume | .Start | .Retry && !get(j.options,"モデル再指定先").is_empty() {return false}
     match (action,j.status) {
         (.Pause,"Running") | (.Pause,"Pending") => {
             // Running includes the in-flight attempt. An interruption is not a failure.

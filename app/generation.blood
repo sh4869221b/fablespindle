@@ -122,7 +122,9 @@ priv fn structured_instruction(s:AppState, kind:studio.ai.Kind, operation:str, m
     let form = proposal_form(s,kind,operation,id)
     if kind is .Character | .Setting {
         prompt.push("対象の設定種別は「${entity_label(form)}」です。章は提示された章IDで、関連する設定は名前で指定し、複数の場合は読点で区切ってください。")
-        if form == "Character" || form == "Item" {
+        if s.project.chapters.is_empty() {
+            prompt.push("章はまだ作成されていません。初登場章・登場章・関連章の項目はすべて「なし」とし、章番号や架空の章IDを作らないでください。")
+        } else if form == "Character" || form == "Item" {
             prompt.push("初登場章は登場章と参照先の章のいずれよりも後にならないようにしてください。")
         }
         if form == "Event" {
@@ -243,7 +245,10 @@ priv fn prepare_run(s:AppState,kind:Option<studio.ai.Kind>,operation:str,j:studi
             if ids.len() == 8 { break }
             if k != .Relationship && context.contains("ID=${chapter.id}]") { ids.push(chapter.id.clone()) }
         }
-        if info.structured { options.grammar = studio.ai.grammar(k,multiple,ids,selected_key,form) }
+        if info.structured {
+            let references:studio.ai.ChapterReferences=if s.project.chapters.is_empty() {.None} else {.Allowed}
+            options.grammar=studio.ai.grammar(k,multiple,ids,selected_key,form,references)
+        }
     }
     let params = "試行 ${j.attempts}   backend=${info.backend}  device=${info.device_index}  model=${s.loaded_path}  temperature=${options.temperature}  top_p=${options.top_p}  max_tokens=${options.max_tokens}  context=${options.context}  grammar=${!options.grammar.is_empty()}"
     let chapter_id = if has_chapter && operation != "章構成を生成" { s.project.chapters[index].id.clone() } else { "" }

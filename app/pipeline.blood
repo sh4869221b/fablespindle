@@ -389,6 +389,17 @@ priv fn process_jobs(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,dis
     if !b.work.model_job.is_empty() {
         let id = std.mem.replace(mut b.work.model_job,"")
         let i = studio.job_index(b.work.jobs,id)
+        if i<b.work.jobs.len() && b.work.model.load_cancelled {
+            let job=b.work.jobs[i].clone()
+            if studio.job_change(mut job,"pause") {
+                job.error="モデルの読み込みを停止しました。再開すると読み込み直します。"
+                remember_job(mut b.work,disk,job)
+            }
+            unlock(mut b.work,job)
+            b.work.working.retain({item=>item.job.id!=id})
+            b.work.queue_active=false
+            return true
+        }
         if i < b.work.jobs.len() && b.work.model.failure is .Some(error) {
             let msg = error.message.clone()
             let job = b.work.jobs[i].clone()
@@ -420,6 +431,11 @@ priv fn batch_limit(s:AppState,j:studio.Job,info:inference.Capabilities) -> u64 
 }
 
 priv fn stop_one(mut s:AppState,models:app.model.Bus,id:str) {
+    if id==s.model_job {
+        s.queue_active=false
+        app.model.stop(models,mut s.model)
+        return
+    }
     if s.workers.len() > 1 {
         for i in 0..s.workers.len() {
             if s.workers[i].record.job_id == id { app.model.stop_slot(models,i); return }

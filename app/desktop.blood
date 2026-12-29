@@ -57,6 +57,10 @@ pub struct AppState {
     pub removed_backups:Vec<store.RemovedBackup> = []
     pub retired_caches:Vec<store.RetiredCache> = []
     pub cache_next:str = ""
+    pub model_locations:Vec<store.ModelLocation> = []
+    pub relocation_source:Option<store.ModelLocation> = .None
+    pub model_relocation:Option<ModelRelocation> = .None
+    pub relocation_inspecting:bool = false
     pub settings_pending:u64 = 0
     pub saved_settings:Option<studio.Settings> = .None
     pub model: app.model.Manager = app.model.Manager {}

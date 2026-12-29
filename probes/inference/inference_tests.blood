@@ -124,3 +124,20 @@ test "normal model unload preserves live single and nonzero slots while close te
         assert engine.sessions.is_empty() && capabilities(engine).is_none() && !engine.initialized
     }
 }
+
+test "model load callback reports monotonic progress and stops at the next callback" {
+    let control=load_control()
+    defer release_load_control(control)
+    let .Some(initial)=load_progress(control) else {assert false;return}
+    assert initial.percent==-1 && !initial.stopped
+    assert quiet_progress(0.35,control)
+    assert quiet_progress(0.20,control)
+    let .Some(midpoint)=load_progress(control) else {assert false;return}
+    assert midpoint.percent==35
+    assert request_load_stop(control)
+    assert !quiet_progress(0.99,control)
+    reset_load_control(control)
+    assert quiet_progress(1.0,control)
+    let .Some(done)=load_progress(control) else {assert false;return}
+    assert done.percent==100 && !done.stopped
+}

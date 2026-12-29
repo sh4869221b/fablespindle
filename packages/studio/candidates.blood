@@ -50,7 +50,10 @@ pub fn generation_keys(kind:Kind,form:str) -> Vec<str> {
     fields
 }
 
-pub fn grammar(kind: Kind, multiple: bool, ids: [str], target:str="",form:str="") -> str {
+@derive(Copy,Eq)
+pub enum ChapterReferences { Allowed, None }
+
+pub fn grammar(kind: Kind, multiple: bool, ids: [str], target:str="",form:str="",chapters:ChapterReferences=.Allowed) -> str {
     let rules = if multiple { "root ::= ws \"[\" ws candidate ws \",\" ws candidate ws \"]\" ws\n" } else { "root ::= ws candidate ws\n" }
     rules.push("candidate ::= \"{\" ws ")
     for key in generation_keys(kind,form) {
@@ -59,6 +62,7 @@ pub fn grammar(kind: Kind, multiple: bool, ids: [str], target:str="",form:str=""
         rules.push(literal)
         rules.push(" ws \":\" ws ")
         if key == "目標文字数" { rules.push("\"\\\"\" [1-9] [0-9]{0,6} \"\\\"\"") }
+        else if chapters==.None && studio.chapter_ref_field(key) { rules.push(std.json.encode(std.json.encode("なし"))) }
         else if key == "関係" {
             let choices = Vec.new<str>()
             for role in relations() { choices.push(std.json.encode(std.json.encode(role))) }

@@ -3,10 +3,13 @@ namespace app.model
 priv fn search_embeddings(b:Bus,mut engine:inference.Engine,input:SemanticInput,index:u64) -> Vec<studio.semantic.Hit>
     needs {inference.Native,std.sys.Fs,std.sys.Clock,std.sys.Stdio} fails {inference.Error} {
     if group_stopped(b,index) {fail inference.Error {kind:.Busy,message:"意味検索を停止しました"}}
-    let prepared = try inference.prepare_embedding(mut engine,input.model)
+    inference.reset_load_percent(b.load_control)
+    let _=b.updates.send(.EmbeddingLoading {path:input.model.clone(),started:std.perf.now_ns()})
+    let prepared = try inference.prepare_embedding(mut engine,input.model,b.load_control)
     // A failed replacement can leave the previous encoder loaded or release it.
     let _ = b.updates.send(.Embedding(inference.embedding_path(engine)))
     let key = match move prepared { .Ok(value) => move value, .Err(error) => fail error }
+    if group_stopped(b,index) {fail inference.Error {kind:.Cancelled,message:"意味検索を停止しました"}}
     let query=inference.embed(engine,input.query,true)?
     let cache=store.SemanticCache {root:input.root.clone(),project_id:input.project.id.clone(),model:key.clone()}
     let cached=try {store.semantic_cached(cache)?} catch {
