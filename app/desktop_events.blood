@@ -217,7 +217,7 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
         if b.work.nav.dialog == "recovery" { queue(mut b.work,"recovery-postpone",0);return true }
         if b.work.nav.dialog == "recovery-discard" {queue(mut b.work,"recovery-cancel",0);return true}
         if !b.work.nav.dialog.is_empty() { dismiss(mut b) }
-        else if b.work.model.status == .Generating { queue(mut b.work,"stop",0) }
+        else if b.work.model.status is .Generating | .Loading | .Searching { queue(mut b.work,"stop",0) }
         else {
             b.work.frame.narrow_left = false
             b.work.frame.narrow_right = false

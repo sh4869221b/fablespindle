@@ -1,0 +1,212 @@
+namespace app
+
+priv fn gguf_fixture_number(mut bytes:Vec<u8>,n:u32) {
+    bytes.push_u32_le(n)
+    bytes.push_u32_le(0)
+}
+
+priv fn gguf_fixture_text(mut bytes:Vec<u8>,text:str) {
+    gguf_fixture_number(mut bytes,text.len().to_u32())
+    for b in std.bytes.of_str(text) {bytes.push(b)}
+}
+
+priv fn gguf_fixture(architecture:str,name:str) -> Vec<u8> {
+    let bytes:Vec<u8>=[71,71,85,70]
+    bytes.push_u32_le(3)
+    gguf_fixture_number(mut bytes,0)
+    gguf_fixture_number(mut bytes,3)
+    gguf_fixture_text(mut bytes,"general.architecture")
+    bytes.push_u32_le(8)
+    gguf_fixture_text(mut bytes,architecture)
+    gguf_fixture_text(mut bytes,"general.name")
+    bytes.push_u32_le(8)
+    gguf_fixture_text(mut bytes,name)
+    gguf_fixture_text(mut bytes,"$architecture.context_length")
+    bytes.push_u32_le(4)
+    bytes.push_u32_le(8192)
+    while bytes.len()%32!=0 {bytes.push(0)}
+    bytes
+}
+
+priv fn open_model_relocation(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus,path:str)
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.tasks.Tasks} fails {store.Error,std.tasks.Cancelled} {
+    action(mut b,mut l,models,disk,Action {id:"model-locations"})?
+    idle_disk(mut b,mut l,disk)?
+    let index=b.work.model_locations.find_index({x=>x.path==path}) ?? b.work.model_locations.len()
+    assert index<b.work.model_locations.len()
+    action(mut b,mut l,models,disk,Action {id:"model-location-select",index})?
+    assert b.work.nav.key=="model-relocate"
+}
+
+test "model relocation inspects moved GGUF and preserves assignments jobs and history atomically" {
+    provide {std.sys.Host,std.tasks.PoolTasks,inference.Llama,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,store.BackupDisk} {
+        let tmp=std.test.TempDir.with_prefix("model-relocation")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=std.path.join(tmp.path(),"library")
+        let s=store.open(root)?
+        let old=std.path.join(tmp.path(),"old.gguf")
+        let moved=std.path.join(tmp.path(),"moved.gguf")
+        let wrong=std.path.join(tmp.path(),"wrong.gguf")
+        let other=std.path.join(tmp.path(),"other.gguf")
+        let data=gguf_fixture("gemma4","サンプル")
+        std.sys.Fs.write(old,data)?
+        std.sys.Fs.write(other,data)?
+        assert store.model_identity(old,other)?.comparison.contains("一致")
+        let different=data.clone()
+        different[different.len()-1]=1
+        std.sys.Fs.write(other,different)?
+        assert store.model_identity(old,other)?.comparison.contains("異なります")
+        std.sys.Fs.write(wrong,gguf_fixture("bert","サンプル"))?
+        let prefs=store.settings(s)?
+        prefs.registered=[studio.Model {path:old.clone(),name:"サンプル",backend:"cpu",architecture:"gemma4",bytes:data.len(),context:8192}]
+        prefs.default_model=old.clone()
+        studio.set(mut prefs.options,"Model / 執筆",old)
+        studio.set(mut prefs.options,"Model / 画像",old)
+        studio.set(mut prefs.options,"Image Projector: $old","/synthetic/mmproj.gguf")
+        prefs.batch_templates=[studio.BatchTemplate {name:"試験",fields:[studio.Field {key:"モデル",value:old.clone()}]}]
+        let _=store.set_settings(s,prefs)?
+        let p=studio.Project {id:store.new_id()?,title:"作品"}
+        store.save(s,p)?
+        let job=studio.Job {id:store.new_id()?,project_id:p.id.clone(),operation:"本文",status:"Paused",model:old.clone()}
+        store.update_jobs(s,[job.clone()],[])?
+        let rec=studio.Generation {id:store.new_id()?,project_id:p.id.clone(),operation:"本文",status:"生成完了",model:old.clone()}
+        store.record(s,rec)?
+        std.sys.Fs.rename(old,moved)?
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let engine=inference.new()
+        defer inference.close(mut engine)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l=app.layout.Layout {}
+        scope {
+            let files=fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            // Mismatched architecture must not replace the assigned generation model.
+            open_model_relocation(mut b,mut l,models,disk,old)?
+            assert b.work.model_locations.any({item=>item.path==old && !item.available})
+            b.field.body=wrong.clone()
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            app.model.answer(models,mut engine,"")?
+            let _=tick(mut b,mut l,models,disk)
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.error && b.work.settings.default_model==old
+            open_model_relocation(mut b,mut l,models,disk,old)?
+            b.field.body=moved.clone()
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            app.model.answer(models,mut engine,"")?
+            let _=tick(mut b,mut l,models,disk)
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="model-relocation-confirm"
+            assert b.work.model_relocation.is_some()
+            assert b.work.settings.default_model==old
+            action(mut b,mut l,models,disk,Action {id:"dismiss"})?
+            assert store.settings(s)?.default_model==old
+            open_model_relocation(mut b,mut l,models,disk,old)?
+            b.field.body=moved.clone()
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            app.model.answer(models,mut engine,"")?
+            let _=tick(mut b,mut l,models,disk)
+            idle_disk(mut b,mut l,disk)?
+            // A changed destination between confirmation and persistence
+            // causes a failed write with the saved settings and jobs retained.
+            let gone=std.path.join(tmp.path(),"away.gguf")
+            std.sys.Fs.rename(moved,gone)?
+            action(mut b,mut l,models,disk,Action {id:"model-relocation-confirm"})?
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.settings.default_model==old && store.settings(s)?.default_model==old
+            assert store.jobs(s)?[0].model==old && studio.get(store.jobs(s)?[0].options,"モデル再指定先").is_empty()
+            std.sys.Fs.rename(gone,moved)?
+            open_model_relocation(mut b,mut l,models,disk,old)?
+            b.field.body=moved.clone()
+            action(mut b,mut l,models,disk,Action {id:"apply"})?
+            app.model.answer(models,mut engine,"")?
+            let _=tick(mut b,mut l,models,disk)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"model-relocation-confirm"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.settings.registered.len()==1 && b.work.settings.default_model==moved
+            assert studio.profiles.assigned(b.work.settings,"画像")==moved
+            assert studio.get(b.work.settings.options,"Image Projector: $moved")=="/synthetic/mmproj.gguf"
+            assert studio.get(b.work.settings.batch_templates[0].fields,"モデル")==moved
+            let pending=b.work.jobs[0].clone()
+            assert pending.model==old && pending.status=="Paused"
+            assert !studio.job_change(mut pending,"resume")
+            b.work.selected_job=job.id.clone()
+            action(mut b,mut l,models,disk,Action {id:"job-reassign-model"})?
+            assert b.work.nav.dialog=="job-model-confirm"
+            action(mut b,mut l,models,disk,Action {id:"job-reassign-confirm"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.jobs[0].model==moved
+        }
+        let reopened=store.open(root)?
+        assert store.settings(reopened)?.default_model==moved
+        assert store.jobs(reopened)?[0].model==moved
+        assert store.history_detail(reopened,rec.id,p.id)?.model==old
+    }
+}
+
+priv fn gguf_role_fixture(role:str) -> Vec<u8> {
+    let bytes:Vec<u8>=[71,71,85,70]
+    bytes.push_u32_le(3)
+    gguf_fixture_number(mut bytes,0)
+    gguf_fixture_number(mut bytes,4)
+    gguf_fixture_text(mut bytes,"general.architecture")
+    bytes.push_u32_le(8)
+    gguf_fixture_text(mut bytes,if role=="projector" {"clip"} else {"bert"})
+    gguf_fixture_text(mut bytes,"general.name")
+    bytes.push_u32_le(8)
+    gguf_fixture_text(mut bytes,if role=="projector" {"Gemma 4 projector"} else {"E5 encoder"})
+    if role=="projector" {
+        gguf_fixture_text(mut bytes,"clip.vision.projector_type")
+        bytes.push_u32_le(8)
+        gguf_fixture_text(mut bytes,"gemma4v")
+        gguf_fixture_text(mut bytes,"clip.vision.projection_dim")
+        bytes.push_u32_le(4)
+        bytes.push_u32_le(1024)
+    } else {
+        gguf_fixture_text(mut bytes,"bert.context_length")
+        bytes.push_u32_le(4)
+        bytes.push_u32_le(512)
+        gguf_fixture_text(mut bytes,"bert.pooling_type")
+        bytes.push_u32_le(4)
+        bytes.push_u32_le(1)
+    }
+    while bytes.len()%32!=0 {bytes.push(0)}
+    bytes
+}
+
+test "model relocation checks embedding and projector metadata and updates only the selected role" {
+    provide {std.sys.Host,inference.Llama,std.Unsafe,std.mem.Arena} {
+        let tmp=std.test.TempDir.with_prefix("model-relocation-roles")?
+        defer std.test.TempDir.close(move tmp)?
+        let old_embedding=std.path.join(tmp.path(),"former-e5.gguf")
+        let old_projector=std.path.join(tmp.path(),"former-mmproj.gguf")
+        let embedding=std.path.join(tmp.path(),"e5.gguf")
+        let projector=std.path.join(tmp.path(),"mmproj.gguf")
+        std.sys.Fs.write(embedding,gguf_role_fixture("embedding"))?
+        std.sys.Fs.write(projector,gguf_role_fixture("projector"))?
+        assert (try inference.inspect(embedding,.Projector)).is_err()
+        assert (try inference.inspect(projector,.Embedding)).is_err()
+        let s=AppState {}
+        studio.set(mut s.settings.options,"Semantic Model",old_embedding)
+        studio.set(mut s.settings.options,"Image Projector: text.gguf",old_projector)
+        let info=inference.inspect(embedding,.Embedding)?
+        let identity=store.model_identity(old_embedding,embedding)?
+        let plan=relocation_preview(s,store.ModelLocation {path:old_embedding.clone(),embedding:true},
+            app.model.Inspection {path:embedding.clone(),bytes:identity.bytes,info:move info},identity)?
+        assert plan.warning.contains("索引") && studio.get(plan.prefs.options,"Semantic Model")==embedding
+        assert studio.get(plan.prefs.options,"Image Projector: text.gguf")==old_projector
+        let info=inference.inspect(projector,.Projector)?
+        let identity=store.model_identity(old_projector,projector)?
+        let plan=relocation_preview(s,store.ModelLocation {path:old_projector.clone(),projector:true},
+            app.model.Inspection {path:projector.clone(),bytes:identity.bytes,info:move info},identity)?
+        assert plan.warning.contains("組み合わせ")
+        assert studio.get(plan.prefs.options,"Image Projector: text.gguf")==projector
+        assert studio.get(plan.prefs.options,"Semantic Model")==old_embedding
+    }
+}

@@ -4,6 +4,8 @@ pub enum Request {
     Discover,
     Load { backend: str, path: str,device:u64 },
     Inspect(str),
+    InspectProjector(str),
+    InspectEmbedding(str),
     ConfigureVision(str),
     Unload,
     UnloadEmbedding,
@@ -43,8 +45,10 @@ pub enum Update {
     Devices(Vec<inference.DeviceChoice>),
     Inspected(Inspection),
     Loaded(inference.Capabilities),
+    LoadCancelled(Option<inference.Capabilities>),
     Unloaded,
     Embedding(str),
+    EmbeddingLoading {path:str,started:u64},
     Token { text: str, stats: inference.Stats },
     Memory(inference.Capabilities),
     Finished(inference.Stats),
@@ -63,6 +67,7 @@ pub struct Bus {
     priv updates: std.sync.Channel<Update>
     priv stop: std.sync.Atomic<bool>
     priv slot_stops: std.sync.Atomic<u32>
+    priv load_control:u64
 }
 
 pub fn bus() -> Bus {
@@ -70,23 +75,29 @@ pub fn bus() -> Bus {
         requests: std.sync.Channel.new<Request>(1),
         updates: std.sync.Channel.unbounded<Update>(),
         stop: std.sync.Atomic.new(false),
-        slot_stops:std.sync.Atomic.new(0u32)
+        slot_stops:std.sync.Atomic.new(0u32),
+        load_control:inference.load_control()
     }
 }
 
 pub fn release(move b: Bus) {
-    let Bus { requests, updates, .. } = move b
+    let Bus { requests, updates, load_control, .. } = move b
     std.sync.Channel.release(move requests)
     std.sync.Channel.release(move updates)
+    inference.release_load_control(load_control)
 }
 
 pub fn shutdown(b: Bus) {
     b.stop.store(true,.Release)
+    while !inference.request_load_stop(b.load_control) {}
     b.requests.close()
 }
 
 @derive(Copy,Eq)
 pub enum Status { Empty, Inspecting, Discovering, Loading, Ready, Generating, Searching, Stopping, Unloading, Failed }
+
+@derive(Copy,Eq)
+pub enum LoadKind { Model, Vision, Embedding }
 
 pub struct Manager {
     pub devices:Vec<inference.DeviceChoice> = []
@@ -105,6 +116,13 @@ pub struct Manager {
     pub semantic_reused:u64 = 0
     pub semantic_updated:u64 = 0
     pub semantic_cancelled:bool = false
+    pub load_kind:Option<LoadKind> = .None
+    pub load_target:str = ""
+    pub load_percent:i32 = -1
+    pub load_started:u64 = 0
+    pub load_elapsed:u64 = 0
+    pub load_sampled:u64 = 0
+    pub load_cancelled:bool = false
 }
 
 pub fn busy(m: Manager) -> bool {
@@ -115,7 +133,7 @@ pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
     if busy(m) { return false }
     let status = match request {
         .Load { .. } | .ConfigureVision(_) => Status.Loading,
-        .Inspect(_) => Status.Inspecting,
+        .Inspect(_) | .InspectProjector(_) | .InspectEmbedding(_) => Status.Inspecting,
         .Discover => Status.Discovering,
         .Unload | .UnloadEmbedding => Status.Unloading,
         .Generate { .. } | .GenerateGroup(_) | .GenerateSemantic(_) => Status.Generating,
@@ -130,9 +148,22 @@ pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
         if inputs.len()>group_limit(info,inputs) { return false }
         size = inputs.len()
     }
+    let target:(Option<LoadKind>,str)=match request {
+        .Load {path,..} => (.Some(LoadKind.Model),path.clone()),
+        .ConfigureVision(path) => (.Some(LoadKind.Vision),path.clone()),
+        _ => (.None,"")
+    }
     b.stop.store(false,.Release)
     b.slot_stops.store(0u32,.Release)
+    inference.reset_load_control(b.load_control)
     if b.requests.try_send(move request).is_err() { return false }
+    m.load_kind=target.0
+    m.load_target=target.1
+    m.load_percent=-1
+    m.load_started=std.perf.now_ns()
+    m.load_elapsed=0
+    m.load_sampled=0
+    m.load_cancelled=false
     m.group.clear()
     m.semantic_context=""
     m.semantic_done=0
@@ -189,14 +220,28 @@ priv fn group_totals(mut m:Manager) {
 }
 
 pub fn stop(b: Bus, mut m: Manager) {
-    if m.status == .Generating || m.status == .Searching {
+    if m.status is .Generating | .Searching | .Loading {
         b.stop.store(true,.Release)
+        let _=inference.request_load_stop(b.load_control)
         m.status = .Stopping
     }
 }
 
 pub fn poll(b: Bus, mut m: Manager) -> bool {
     let changed = false
+    if m.status==.Stopping {let _=inference.request_load_stop(b.load_control)}
+    if m.load_kind.is_some() {
+        let now=std.perf.now_ns()
+        if now-m.load_sampled>=250_000_000 {
+            m.load_sampled=now
+            let seconds=(now-m.load_started)/1_000_000_000
+            if seconds!=m.load_elapsed {m.load_elapsed=seconds;changed=true}
+            if inference.load_progress(b.load_control) is .Some(progress) && progress.percent!=m.load_percent {
+                m.load_percent=progress.percent
+                changed=true
+            }
+        }
+    }
     loop {
         let .Ok(update) = b.updates.try_recv() else { break }
         changed = true
@@ -213,12 +258,28 @@ pub fn poll(b: Bus, mut m: Manager) -> bool {
             .Loaded(info) => {
                 m.loaded = .Some(move info)
                 m.status = .Ready
+                m.load_kind=.None
+            },
+            .LoadCancelled(loaded) => {
+                m.loaded=move loaded
+                m.status=if m.loaded.is_some() {.Ready} else {.Empty}
+                m.load_kind=.None
+                m.load_cancelled=true
             },
             .Unloaded => {
                 m.loaded = .None
                 m.status = .Empty
             },
+            .EmbeddingLoading {path,started} => {
+                m.load_kind=.Some(.Embedding)
+                m.load_target=move path
+                m.load_started=started
+                m.load_sampled=0
+                m.load_percent=-1
+                m.load_elapsed=0
+            },
             .Embedding(path) => {
+                if m.load_kind==.Some(.Embedding) {m.load_kind=.None}
                 m.embedding_path = move path
                 if m.status == .Unloading { m.status = if m.loaded.is_some() { .Ready } else { .Empty } }
             },
@@ -265,6 +326,7 @@ pub fn poll(b: Bus, mut m: Manager) -> bool {
                 if m.status != .Inspecting { m.stats = move stats }
                 m.loaded = move loaded
                 m.failure = .Some(move error)
+                m.load_kind=.None
                 m.status = .Failed
             }
         }
@@ -374,20 +436,40 @@ priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Updat
     needs { std.sys.Fs,std.sys.Clock, std.sys.Stdio, inference.Native } fails { inference.Error } {
     match request {
         .Discover => .Devices(inference.devices()),
-        .Inspect(path) => {
+        .Inspect(path) | .InspectProjector(path) | .InspectEmbedding(path) => {
             let bytes = try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.len } catch {
                 std.sys.IoError { .. } => fail inference.Error { kind: .Model, message: "モデルファイルを開けません" }
             }
-            let info = inference.inspect(path)?
+            let kind:inference.InspectKind=if request is .InspectProjector(_) {.Projector} else if request is .InspectEmbedding(_) {.Embedding} else {.Language}
+            let info = inference.inspect(path,kind)?
             .Inspected(Inspection { path:path.clone(), info:move info, bytes })
         },
         .Load { backend, path,device } => {
-            inference.load_device(mut engine,backend,path,device)?
+            if b.stop.load(.Acquire) {return .LoadCancelled(inference.live_capabilities(engine))}
+            let result=try inference.load_device(mut engine,backend,path,device,b.load_control)
+            if b.stop.load(.Acquire) {
+                if result.is_ok() {inference.unload_model(mut engine)?}
+                return .LoadCancelled(inference.live_capabilities(engine))
+            }
+            match move result {
+                .Ok(()) => {},
+                .Err(error) => {
+                    if error.kind==.Cancelled {return .LoadCancelled(inference.live_capabilities(engine))}
+                    fail error
+                }
+            }
             let info = inference.live_capabilities(engine) ?? fail inference.Error { kind: .Model, message: "モデル情報を取得できません" }
             .Loaded(move info)
         },
         .ConfigureVision(path) => {
-            inference.configure_vision(mut engine,path)?
+            if b.stop.load(.Acquire) {return .LoadCancelled(inference.live_capabilities(engine))}
+            let unchanged=if inference.capabilities(engine) is .Some(info) {info.vision && info.projector_path==path} else {false}
+            let result=try inference.configure_vision(mut engine,path)
+            if b.stop.load(.Acquire) {
+                if result.is_ok() && !unchanged {inference.clear_vision(mut engine)}
+                return .LoadCancelled(inference.live_capabilities(engine))
+            }
+            match move result {.Ok(())=>{},.Err(error)=>fail error}
             let info = inference.live_capabilities(engine) ?? fail inference.Error {kind:.Model,message:"画像モデルの情報を取得できません"}
             .Loaded(move info)
         },

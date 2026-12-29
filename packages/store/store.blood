@@ -170,7 +170,7 @@ pub fn settings(s: ProjectStore) -> studio.Settings needs { std.sys.Fs, std.sys.
     }
 }
 
-pub fn set_settings(s: ProjectStore, prefs: studio.Settings) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+pub fn set_settings(s: ProjectStore, prefs: studio.Settings, changed_jobs:[studio.Job]=[]) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
     let paths = configured_dirs(s, prefs)
     let previous = settings(s)?
     let old = semantic_location(previous.cache)
@@ -181,6 +181,7 @@ pub fn set_settings(s: ProjectStore, prefs: studio.Settings) -> str needs { std.
             sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
             sql.tx_write(|mut tx:sql.Tx| -> () {
                 retire_semantic_location(mut tx,old,paths.cache)?
+                for job in changed_jobs {put_job(mut tx,job)?}
                 let _ = tx.exec(sql"INSERT INTO settings VALUES(1,$data) ON CONFLICT(id) DO UPDATE SET data=excluded.data")?
             })?
         }

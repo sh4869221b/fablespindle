@@ -179,3 +179,27 @@ test "story bible candidate validation refuses invalid event values and unresolv
         assert b.work.project.entities.is_empty() && !b.work.dirty
     }
 }
+
+
+test "pre-outline setting generation constrains chapter references to none without accepting invented chapters" {
+    provide {std.sys.Host} {
+        let b = selection_book("港に着く。")
+        b.work.project.chapters.clear()
+        b.work.model.loaded = .Some(inference.Capabilities {model_name:"fake",device:"fake",backend:"fake",architecture:"fake",quantization:"",structured:true,context:8192})
+        let j = request_job(b.work,.Some(.Character),"人物を生成")?
+        let (run,opts) = prepare_run(b.work,.Some(.Character),"人物を生成",j)?
+        assert run.record.prompt.contains("章はまだ作成されていません")
+        let none = std.json.encode(std.json.encode("なし"))
+        for key in ["初登場章","登場章"] {
+            let literal = std.json.encode(std.json.encode(key))
+            assert opts.grammar.contains("$literal ws \":\" ws $none")
+        }
+        let output = setting_response(.Character,"Character","水先人","初登場章","なし").replace("\"登場章\":\"港\"","\"登場章\":\"なし\"")
+        assert (try studio.ai.validate(.Character,false,output.replace("\"初登場章\":\"なし\"","\"初登場章\":\"1\""),b.work.project,.Required,"","Character")).is_err()
+        let choices = studio.ai.validate(.Character,false,output,b.work.project,.Required,"","Character")?
+        apply_planning(mut b.work,.Character,"人物を生成","",choices[0])?
+        assert b.work.project.chapters.is_empty()
+        assert studio.get(b.work.project.entities[0].fields,"初登場章").is_empty()
+        assert studio.get(b.work.project.entities[0].fields,"登場章").is_empty()
+    }
+}

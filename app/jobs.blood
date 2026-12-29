@@ -82,6 +82,10 @@ priv fn job_actions(mut f:app.ui.Frame,j:studio.Job,mut side:f64) {
     }
     paragraph(mut f,.Right,mut side,studio.get(j.options,"出力先"))
     if !j.model.is_empty() { paragraph(mut f,.Right,mut side,j.model) }
+    if !studio.get(j.options,"モデル再指定先").is_empty() {
+        paragraph(mut f,.Right,mut side,"実行条件の再確認が必要です。再開前に移動先のモデルを選択してください。")
+        button(mut f,.Right,mut side,"モデルの再指定を確認…","job-reassign-model",true)
+    }
     if j.status == "Pending" { button(mut f,.Right,mut side,"先に開始","job-start",true) }
     if j.status == "Pending" || j.status == "Running" {
         button(mut f,.Right,mut side,"一時停止","job-pause",false)
@@ -182,7 +186,7 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
     let i = studio.job_index(b.work.jobs,b.work.selected_job)
     if i >= b.work.jobs.len() { i = job_order(b.work)[0] }
     if cmd.id == "job-stop-current" || cmd.id == "job-pause-current" {
-        i = studio.job_index(b.work.jobs,b.work.running)
+        i = studio.job_index(b.work.jobs,if b.work.model_job.is_empty() {b.work.running} else {b.work.model_job})
         if b.work.workers.len() > 1 {
             // Prefer the displayed work. Global controls are also available
             // from the library or while that slot waits for the other works.
@@ -206,6 +210,21 @@ priv fn jobs_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action
     }
     if in_flight && !(cmd.id == "job-stop-current" || cmd.id == "job-pause-current" || cmd.id == "job-pause" || cmd.id == "job-cancel" || cmd.id == "job-resume") {
         fail store.Error { message:"停止が完了してから操作してください" }
+    }
+    if cmd.id=="job-reassign-model" {
+        if !studio.get(j.options,"モデル再指定先").is_empty() {dialog(mut b,"job-model-confirm","ジョブのモデル再指定",j.id,0)}
+        return true
+    }
+    if cmd.id=="job-reassign-confirm" && b.work.nav.dialog=="job-model-confirm" {
+        if !safe_switch(mut b.work) || b.work.nav.key!=j.id {return true}
+        let next=reassign_job(b.work,j)?
+        b.work.opening=true
+        send_disk(mut b.work,disk,.ReassignJob {previous:j.clone(),next:move next})
+        return true
+    }
+    if cmd.id is "job-resume" | "job-retry" | "job-start" | "job-plan-review" && !studio.get(j.options,"モデル再指定先").is_empty() {
+        dialog(mut b,"job-model-confirm","ジョブのモデル再指定",j.id,0)
+        return true
     }
     if cmd.id == "job-plan-review" {
         if j.status != "Paused" || !studio.pending_plan(j) || !safe_switch(mut b.work) { return true }

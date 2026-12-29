@@ -30,8 +30,9 @@ pub fn unload_embedding(mut engine:Engine) needs {Native} fails {Error} {
     close_embedding(mut engine)
 }
 
-pub fn prepare_embedding(mut engine:Engine,path:str) -> str needs {Native,std.sys.Fs,std.sys.Stdio} fails {Error} {
+pub fn prepare_embedding(mut engine:Engine,path:str,control:u64=0) -> str needs {Native,std.sys.Fs,std.sys.Stdio} fails {Error} {
     if any_active(engine) {fail Error {kind:.Busy,message:"現在の生成終了後に意味検索を実行してください"}}
+    check_load_stop(control)?
     try {
         if Llama.version().to_str()?!="1.2.0-dev" {
             fail Error {kind:.Model,message:"未検証の libllama"}
@@ -43,35 +44,26 @@ pub fn prepare_embedding(mut engine:Engine,path:str) -> str needs {Native,std.sy
         // regenerate cached vectors if the selected GGUF has been replaced.
         let key = "$full\n${file.len}\n${file.modified.ns}\n${file.changed.ns}"
         if engine.embedding is .Some(e) && e.key == key {return key}
-        let info = inspect(full)?
-        if info.architecture != "bert" {
-            fail Error {kind:.Unsupported,message:"意味検索は検証済みの E5/BERT エンコーダーに対応します"}
-        }
-        let .Some(gguf) = Llama.gguf_open(std.ffi.CStr.from_str(full)?,GgufParams {}) else {
-            fail Error {kind:.Model,message:"埋め込みモデルの情報を取得できません"}
-        }
-        defer Llama.gguf_free(gguf)
-        let basename = std.text.lower(gguf_text(gguf,c"general.basename")?)
-        let name = std.text.lower(gguf_text(gguf,c"general.name")?)
-        if (!basename.contains("e5") && !name.contains("e5")) ||
-            (gguf_number(gguf,c"bert.pooling_type")? ?? 0u32) != 1 || info.context < 500 {
-            fail Error {kind:.Unsupported,message:"E5 の mean pooling 対応 GGUF を指定してください"}
-        }
+        let info=inspect(full,.Embedding)?
         let _ = backend("cpu",0,false)?
         if !engine.initialized {Llama.backend_init();engine.initialized=true}
         close_embedding(mut engine)
         let params = Llama.model_params()
         params.progress_callback=Llama.quiet_load().raw()
+        params.progress_callback_user_data=control
         params.n_gpu_layers=0
         let devices = Llama.alloc(8)
         if devices==0 {fail Error {kind:.Memory,message:"埋め込みモデルのデバイス情報を確保できません"}}
         defer Llama.free(devices)
         std.ffi.MutPtr.from_raw<u64>(devices).write(0)
         params.devices=devices
+        check_load_stop(control)?
         let .Some(model) = Llama.load(std.ffi.CStr.from_str(full)?,move params) else {
+            check_load_stop(control)?
             fail Error {kind:.Model,message:"埋め込みモデルをロードできません"}
         }
         errdefer Llama.free_model(model)
+        check_load_stop(control)?
         if Llama.has_encoder(model) && Llama.has_decoder(model) {
             fail Error {kind:.Unsupported,message:"埋め込み用エンコーダーではありません"}
         }
@@ -96,6 +88,7 @@ pub fn prepare_embedding(mut engine:Engine,path:str) -> str needs {Native,std.sy
         errdefer Llama.free_batch(batch)
         let dimensions = Llama.model_embedding_out(model)
         if dimensions<=0 || dimensions>4096 {fail Error {kind:.Unsupported,message:"埋め込みの次元数が未対応です"}}
+        check_load_stop(control)?
         engine.embedding=.Some(Embedding {model,context,batch,key:key.clone(),path:full.clone(),dimensions:dimensions.to_u64(),limit})
         key
     } catch {

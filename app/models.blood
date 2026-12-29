@@ -32,6 +32,14 @@ priv fn group_status(group:[app.model.GroupResult]) -> str {
 
 priv fn model_summary(s: AppState,compact:bool=false) -> str {
     let m = s.model
+    if m.load_kind is .Some(kind) {
+        let stage=match kind {.Model=>"GGUF 読込中",.Vision=>"画像プロジェクター読込中",.Embedding=>"埋め込みモデル読込中"}
+        let progress=if m.load_percent>=0 {"${m.load_percent}%"} else {"割合未取得"}
+        let elapsed="${m.load_elapsed} 秒"
+        if m.status==.Stopping { return "$stage  ·  中止要求中  ·  $progress  ·  $elapsed" }
+        return "$stage  ·  $progress  ·  $elapsed"
+    }
+    if m.load_cancelled {return "モデル読み込み停止済み"}
     let status = match m.status {
         .Empty => if m.embedding_path.is_empty() { "モデル未読込" } else { "文章生成モデル未読込  ·  埋め込みモデル読込済み（CPU）" },
         .Inspecting => "GGUF 検査中",
@@ -62,14 +70,25 @@ priv fn model_device(info:inference.Capabilities) -> str {
 
 priv fn model_status(s:AppState) -> str {
     let summary = model_summary(s)
+    if s.model.load_kind.is_some() {
+        if !s.model.load_target.is_empty() {summary.push("\n${s.model.load_target}")}
+        if s.model.status==.Stopping {summary.push("\nバックエンドが安全に処理を終えて資源を解放するまでお待ちください。")}
+        else if s.model.load_percent<0 {summary.push("\nファイル・デバイスの検査中、または割合を取得できない処理です。")}
+        else if s.model.load_percent==100 {summary.push("\nバックエンドの初期化とモデル情報の検査を待っています。")}
+    }
     if s.model.loaded is .Some(info) { summary.push("\n${model_device(info)}") }
     summary
 }
 
 priv fn models_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
     if s.settings_pending>0 { caption(mut f,.Center,mut y,"設定の変更を保存中…") }
+    if s.model.load_kind.is_some() {
+        paragraph(mut f,.Center,mut y,model_status(s))
+        if s.model.status!=.Stopping {button(mut f,.Center,mut y,"モデル読込を中止","stop",true)}
+    }
     device_view(mut f,s,mut y)
     caption(mut f,.Center,mut y,"登録済みローカル GGUF")
+    button(mut f,.Center,mut y,"見つからないモデルを確認・再指定…","model-locations",false)
     button(mut f,.Center,mut y,"GGUF のパスを登録","model-add",true)
     button(mut f,.Center,mut y,"モデルディレクトリから選択","model-browse",false)
     for i in 0..s.settings.registered.len() {
@@ -101,7 +120,7 @@ priv fn models_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64)
     semantic_model_view(mut f,s,mut y)
     vision_model_view(mut f,s,mut y)
     heading(mut f,.Center,mut y,"実行中のモデル")
-    paragraph(mut f,.Center,mut y,model_status(s))
+    if s.model.load_kind.is_none() {paragraph(mut f,.Center,mut y,model_status(s))}
     if s.model.loaded.is_some() {
         if s.model.status == .Generating || s.model.status == .Stopping {
             button(mut f,.Center,mut y,"生成を停止","stop",false)
@@ -136,6 +155,10 @@ priv fn models_update(mut s: AppState,disk: app.disk.Bus,configuring_vision:bool
         else { p.registered[index] = move model }
         send_disk(mut s,disk,.Settings(move p))
         if index<s.settings.registered.len() {s.nav.model=index}
+    }
+    if s.model.load_cancelled {
+        s.loading_path=""
+        notice(mut s,"モデルの読み込みを停止しました",false)
     }
     if s.model.status == .Ready && !s.loading_path.is_empty() {
         s.loaded_path = s.loading_path.clone()

@@ -51,6 +51,10 @@ pub enum Request {
     RemovedBackups,
     ArchiveWork(str),
     Settings(studio.Settings),
+    ModelLocations,
+    ModelIdentity {source:store.ModelLocation,inspection:app.model.Inspection},
+    CommitModelRelocation(app.ModelRelocation),
+    ReassignJob {previous:studio.Job,next:studio.Job},
     RetiredCaches,
     RegisterRetiredCache(str),
     CleanOldCache(str),
@@ -89,6 +93,10 @@ pub enum Reply {
     Removed { id:str, works:Vec<studio.Project>, warning:str },
     Preferences {prefs:studio.Settings,warning:str},
     SettingsFailed(str),
+    ModelLocations(Vec<store.ModelLocation>),
+    ModelIdentity {source:store.ModelLocation,inspection:app.model.Inspection,identity:store.ModelIdentity},
+    ModelRelocated {prefs:studio.Settings,jobs:Vec<studio.Job>,warning:str},
+    JobReassigned(studio.Job),
     RetiredCaches(Vec<store.RetiredCache>),
     Recorded,
     Drafted,
@@ -376,6 +384,22 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         .CleanOldCache(path) => {
             store.clean_retired_cache(s,path)?
             .RetiredCaches(store.retired_semantic_caches(s)?)
+        },
+        .ModelLocations => .ModelLocations(store.model_locations(s)?),
+        .ModelIdentity {source,inspection} => {
+            let identity=store.model_identity(source.path,inspection.path)?
+            .ModelIdentity {source:source.clone(),inspection:inspection.clone(),identity}
+        },
+        .ReassignJob {previous,next} => {
+            if !store.jobs(s)?.any({j=>j.id==previous.id && std.json.encode(j)==std.json.encode(previous)}) {
+                fail store.Error {message:"ジョブの状態が変わりました。再確認してください"}
+            }
+            store.update_jobs(s,[next.clone()],[])?
+            .JobReassigned(next.clone())
+        },
+        .CommitModelRelocation(plan) => {
+            let warning=store.commit_model_relocation(s,plan.expected,plan.prefs,plan.identity,plan.expected_jobs,plan.changed_jobs)?
+            .ModelRelocated {prefs:store.settings(s)?,jobs:store.jobs(s)?,warning}
         },
         .Settings(prefs) => {
             let warning = store.set_settings(s,prefs)?
