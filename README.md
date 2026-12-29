@@ -53,3 +53,31 @@ blood --frozen build app.main -o .blood/fablespindle
 `./.blood/fablespindle --version` と `--help` は本棚も画面も開きません。画面では Ctrl+K →「FableSpindle について・版情報」を選び、Ctrl+C で版情報をコピーします。通常は引数なしで起動してください。`./.blood/fablespindle -- "原稿 本文.md"` のように1件だけ渡すと、元ファイルを編集せず、新しい作品に取り込むための確認画面が開きます。UTF-8 の TXT・Markdown、EPUB、作品パッケージ（.fspkg）に対応します。
 
 画面が開かなければ端末から起動し、最初に表示されたエラーを確認してください。`WAYLAND_DISPLAY` 未設定なら Wayland セッションでログインし、接続できない場合はそのセッションの端末で `XDG_RUNTIME_DIR` とソケットの存在・権限を確認します。プロトコル名が表示された場合は `wayland-info` と上表を比較し、必要な版が揃う環境で再試行します。これらの問題で本棚を削除したり復元したりする必要はありません。
+
+### 依存を分離してソースからビルドする
+
+Arch 系のシステム導入では `base-devel clang git curl cairo libxkbcommon systemd-libs libglvnd libarchive libxml2 noto-fonts-cjk` と互換の `llama-cpp ggml` を用意します。AMD GPU を利用する場合のみドライバーと `ggml-vulkan` または `ggml-hip` も必要です。Ubuntu 24.04 の開発パッケージは `build-essential clang git curl libcairo2-dev libxkbcommon-dev libsystemd-dev libegl-dev libgles-dev libarchive-dev libxml2-dev fonts-noto-cjk unzip` です。次の手順は両環境とも同じです。空のディレクトリへ検証済みの Blood 0.0.26 と llama.cpp b13368 の CPU 版を展開します。システム全体のライブラリ設定は変えません。
+
+```sh
+deps=$(mktemp -d)
+packaging/fetch.sh "$deps"
+export PATH="$deps/blood:$PATH"
+export LIBRARY_PATH="$deps/llama"
+export LD_LIBRARY_PATH="$deps/llama"
+blood --version
+blood pkg fetch
+git diff --exit-code -- package.lock
+blood --frozen check
+blood --frozen lint
+bash packaging/build.sh
+blood --frozen build inference.main -o .blood/inference-probe
+packaging/check-abi.sh "$deps/headers" "$deps/llama" .blood/fablespindle
+.blood/inference-probe --devices
+.blood/fablespindle --help
+.blood/fablespindle
+```
+
+- ビルド時の `cannot find -lllama` は `LIBRARY_PATH` と `libllama.so` を確認します。起動前に `ldd .blood/fablespindle` で `not found` や別のインストールの混在がないか確認します。実行時の検索先は `LD_LIBRARY_PATH` です。新しい端末では同じ展開先を再指定してください。
+- CPU のモジュールと GPU のモジュールは別に読み込みます。モデル画面か環境設定の「CPU・Vulkan・HIP の実行先を確認」で番号と名前を調べ、実行先を自分で選びます。CPU のみの構成で GPU が検出されなくても執筆できます。共有ライブラリを別の版から個別にコピーしないでください。
+- 通常起動で合成作品を作り、保存・終了・再開してください。実推論には利用条件を確認した GGUF を別途用意します。Blood のネイティブ試験では子プロセスに `LD_LIBRARY_PATH` が渡らないため、テストには互換ライブラリをパッケージで導入した環境か、隔離した [Linux CI](.github/workflows/linux.yml) を使います。システム導入時の全試験は `BLOOD_NO_VERDICT_CACHE=1 blood --frozen test --timeout=120` です。
+- 依存更新では workspace.blood、package.lock、packaging/fetch.sh、ABI 検査、CI の版を揃えます。取得失敗、途中終了、照合エラー時は展開を中止し、出所と版を確認して新しい空フォルダーでやり直します。

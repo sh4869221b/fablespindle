@@ -35,6 +35,7 @@ priv fn model_summary(s: AppState,compact:bool=false) -> str {
     let status = match m.status {
         .Empty => if m.embedding_path.is_empty() { "モデル未読込" } else { "文章生成モデル未読込  ·  埋め込みモデル読込済み（CPU）" },
         .Inspecting => "GGUF 検査中",
+        .Discovering => "実行先を確認中",
         .Loading => "読込中",
         .Ready => if !m.group.is_empty() { if compact { "一括処理終了" } else { group_status(m.group) } } else if m.stats.cancelled { "停止済み" } else if m.stats.limited { "出力上限" } else if m.stats.generated_tokens > 0 { "生成完了" } else { "準備完了" },
         .Generating => "生成中",
@@ -66,6 +67,7 @@ priv fn model_status(s:AppState) -> str {
 }
 
 priv fn models_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
+    device_view(mut f,s,mut y)
     caption(mut f,.Center,mut y,"登録済みローカル GGUF")
     button(mut f,.Center,mut y,"GGUF のパスを登録","model-add",true)
     button(mut f,.Center,mut y,"モデルディレクトリから選択","model-browse",false)
@@ -131,7 +133,7 @@ priv fn models_update(mut s: AppState,disk: app.disk.Bus,configuring_vision:bool
         let model = studio.Model {
             path: inspected.path.clone(),
             name: if inspected.info.model_name.is_empty() { std.path.file_name_in(std.path.host_flavor(),inspected.path) ?? inspected.path.clone() } else { inspected.info.model_name.clone() },
-            backend: if index < old { s.settings.registered[index].backend.clone() } else { "vulkan" },
+            backend: if index < old { s.settings.registered[index].backend.clone() } else { "cpu" },
             architecture: inspected.info.architecture.clone(),
             quantization: inspected.info.quantization.clone(),
             bytes: inspected.bytes, context: inspected.info.context
@@ -189,6 +191,10 @@ priv fn register_model(mut s: AppState,models: app.model.Bus,path: str) needs { 
 }
 
 priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: Action) -> bool needs { std.sys.Fs } fails { store.Error } {
+    if cmd.id=="model-devices" {
+        if !app.model.submit(models,mut b.work.model,.Discover) { fail store.Error {message:"モデル処理の終了後に再確認してください"} }
+        return true
+    }
     if cmd.id == "apply" && b.work.nav.key == "model-path" {
         let path = b.field.body.trim().clone()
         register_model(mut b.work,models,path)?
@@ -237,6 +243,7 @@ priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: 
         let backend = model.backend.clone()
         if backend != "cpu" && backend != "vulkan" && backend != "hip" { fail store.Error { message:"バックエンドを選択してください" } }
         let device = device_index(b.work.settings,backend)
+        check_device(b.work,backend,device)?
         if !app.model.submit(models,mut b.work.model,.Load { backend, path:path.clone(),device }) {
             fail store.Error { message:"モデル処理が実行中です" }
         }
@@ -265,6 +272,7 @@ priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: 
         if !profile_supported(model,"執筆") { fail store.Error {message:"既定モデルには対応する Gemma 4 を選んでください"} }
         b.work.settings.default_model = model.path.clone()
     } else if cmd.id == "model-cpu" || cmd.id == "model-vulkan" || cmd.id == "model-hip" {
+        check_device(b.work,cmd.id[6..],device_index(b.work.settings,cmd.id[6..]))?
         b.work.settings.registered[index].backend = cmd.id[6..].clone()
     } else { return false }
     send_disk(mut b.work,disk,.Settings(b.work.settings.clone()))

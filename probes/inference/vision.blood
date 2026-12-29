@@ -235,6 +235,10 @@ test "libmtmd b13368 C struct layout on Linux x86-64" {
     assert std.mem.size_of<MediaOptions>() == 56
     assert std.mem.size_of<MediaBitmap>() == 16
     assert std.mem.size_of<MediaInfo>() == 24
+    assert std.mem.size_of<VideoOptions>() == 48 && std.mem.align_of<VideoOptions>() == 8
+    assert std.mem.align_of<VisionParams>() == 8 && std.mem.align_of<MediaText>() == 8
+    assert std.mem.align_of<MediaOptions>() == 8 && std.mem.align_of<MediaBitmap>() == 8
+    assert std.mem.align_of<MediaInfo>() == 4
 }
 
 test "image input rejects nonimage and corrupt static files before projector configuration" {

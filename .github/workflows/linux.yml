@@ -14,24 +14,24 @@ jobs:
       BLOOD_NO_VERDICT_CACHE: "1"
       BLOOD_TOOLCHAIN_AUTO: "0"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install native dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y clang libcairo2-dev libxkbcommon-dev libsystemd-dev libegl-dev libgles-dev libarchive-dev libxml2-dev
       - name: Install Blood 0.0.26 and llama.cpp b13368
         run: |
-          mkdir -p "$RUNNER_TEMP/blood" "$RUNNER_TEMP/llama"
-          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz |
-            tar -xz -C "$RUNNER_TEMP/blood"
-          curl -fsSL https://github.com/ggml-org/llama.cpp/releases/download/b13368/llama-b13368-bin-ubuntu-x64.tar.gz |
-            tar -xz --strip-components=1 -C "$RUNNER_TEMP/llama"
+          packaging/fetch.sh "$RUNNER_TEMP"
+          cat "$RUNNER_TEMP/inputs.txt"
+          cat /etc/os-release
+          dpkg-query -W
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           echo "LIBRARY_PATH=$RUNNER_TEMP/llama" >> "$GITHUB_ENV"
           # Blood's native test subprocesses run without LD_LIBRARY_PATH.
           sudo ldconfig "$RUNNER_TEMP/llama"
       - name: Check and test without a display, model or GPU
         run: |
+          blood --version
           blood pkg fetch
           blood check
           git diff --exit-code -- package.lock
@@ -42,6 +42,12 @@ jobs:
           blood --frozen build app.main -o "$RUNNER_TEMP/fablespindle"
           blood --frozen build inference.main -o "$RUNNER_TEMP/inference-probe"
           blood --frozen build storage.main -o "$RUNNER_TEMP/storage-probe"
+      - name: Check the native ABI and CPU backend without a model
+        run: |
+          packaging/check-abi.sh "$RUNNER_TEMP/headers" "$RUNNER_TEMP/llama" "$RUNNER_TEMP/fablespindle"
+          LD_LIBRARY_PATH="$RUNNER_TEMP/llama" "$RUNNER_TEMP/inference-probe" --devices | grep '^cpu #0 '
+          env -i "$RUNNER_TEMP/fablespindle" --version
+          env -i "$RUNNER_TEMP/fablespindle" --help
       - name: Recover a synthetic manuscript after SIGKILL
         run: |
           db=$(mktemp -d)/work.db

@@ -1,6 +1,7 @@
 namespace app.model
 
 pub enum Request {
+    Discover,
     Load { backend: str, path: str,device:u64 },
     Inspect(str),
     ConfigureVision(str),
@@ -39,6 +40,7 @@ pub struct GroupResult {
 pub struct Inspection { pub path: str, pub info: inference.Capabilities, pub bytes: u64 }
 
 pub enum Update {
+    Devices(Vec<inference.DeviceChoice>),
     Inspected(Inspection),
     Loaded(inference.Capabilities),
     Unloaded,
@@ -84,9 +86,10 @@ pub fn shutdown(b: Bus) {
 }
 
 @derive(Copy,Eq)
-pub enum Status { Empty, Inspecting, Loading, Ready, Generating, Searching, Stopping, Unloading, Failed }
+pub enum Status { Empty, Inspecting, Discovering, Loading, Ready, Generating, Searching, Stopping, Unloading, Failed }
 
 pub struct Manager {
+    pub devices:Vec<inference.DeviceChoice> = []
     pub status: Status = .Empty
     pub loaded: Option<inference.Capabilities> = .None
     pub embedding_path:str = ""
@@ -106,7 +109,7 @@ pub struct Manager {
 }
 
 pub fn busy(m: Manager) -> bool {
-    m.status is .Inspecting | .Loading | .Unloading | .Generating | .Searching | .Stopping
+    m.status is .Inspecting | .Discovering | .Loading | .Unloading | .Generating | .Searching | .Stopping
 }
 
 pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
@@ -114,6 +117,7 @@ pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
     let status = match request {
         .Load { .. } | .ConfigureVision(_) => Status.Loading,
         .Inspect(_) => Status.Inspecting,
+        .Discover => Status.Discovering,
         .Unload | .UnloadEmbedding => Status.Unloading,
         .Generate { .. } | .GenerateGroup(_) | .GenerateSemantic(_) => Status.Generating,
         .Semantic(_) => Status.Searching
@@ -144,7 +148,7 @@ pub fn submit(b: Bus, mut m: Manager, move request: Request) -> bool {
     m.status = status
     m.failure = .None
     m.inspected = .None
-    if status != .Inspecting {
+    if status != .Inspecting && status != .Discovering {
         m.output.clear()
         m.stats = inference.Stats {}
     }
@@ -198,6 +202,10 @@ pub fn poll(b: Bus, mut m: Manager) -> bool {
         let .Ok(update) = b.updates.try_recv() else { break }
         changed = true
         match move update {
+            .Devices(found) => {
+                m.devices = move found
+                m.status = if m.loaded.is_some() { .Ready } else { .Empty }
+            },
             .Inspected(result) => {
                 m.inspected = .Some(move result)
                 m.status = if m.loaded.is_some() { .Ready } else { .Empty }
@@ -366,6 +374,7 @@ priv fn execute_group(b:Bus,mut engine:inference.Engine,inputs:[GroupInput]) -> 
 priv fn execute(b: Bus, mut engine: inference.Engine, request: Request) -> Update
     needs { std.sys.Fs,std.sys.Clock, std.sys.Stdio, inference.Native } fails { inference.Error } {
     match request {
+        .Discover => .Devices(inference.devices()),
         .Inspect(path) => {
             let bytes = try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?.len } catch {
                 std.sys.IoError { .. } => fail inference.Error { kind: .Model, message: "モデルファイルを開けません" }

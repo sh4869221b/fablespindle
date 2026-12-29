@@ -54,6 +54,7 @@ priv fn settings_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f6
     entry(mut f,.Center,mut y,pref_text(p,"新規作品の保存先","New Projects Directory"),p.projects,"prefs-projects",0)
     entry(mut f,.Center,mut y,pref_text(p,"モデルフォルダー","Model Directory"),p.models,"prefs-models",0)
     entry(mut f,.Center,mut y,pref_text(p,"キャッシュフォルダー","Cache Directory"),p.cache,"prefs-cache",0)
+    device_view(mut f,s,mut y)
 
     heading(mut f,.Right,mut side,pref_text(p,"設定の適用範囲","Settings Scope"))
     paragraph(mut f,.Right,mut side,pref_text(p,"設定は変更ごとに保存します。テーマ・エディター設定は次の描画から反映されます。","Each change is saved. Theme and editor settings apply on the next redraw."))

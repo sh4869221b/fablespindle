@@ -94,6 +94,7 @@ priv fn load_for_job(mut s:AppState,models:app.model.Bus,j:studio.Job) -> bool f
         }
         let device = device_index(s.settings,model.backend)
         if s.model.loaded is .Some(info) && info.backend == model.backend && info.device_index == device && s.loaded_path == model.path { return true }
+        check_device(s,model.backend,device)?
         let path = model.path.clone()
         let backend = model.backend.clone()
         if !app.model.submit(models,mut s.model,.Load {path:path.clone(),backend,device}) {
