@@ -1,0 +1,60 @@
+namespace app
+
+// Distribution builds replace these two values in the isolated source copy.
+priv const VERSION:str = "0.1.0-dev"
+priv const BUILD:str = "source (commit unknown)"
+
+priv fn version_text() -> str { "FableSpindle $VERSION · linux-x86_64 · $BUILD" }
+
+priv const USAGE:str = """
+    使い方: fablespindle [--help | --version | [--] 原稿ファイル]
+    引数なしで本棚を開きます。TXT、Markdown、EPUB、.fspkg を1件指定すると
+    新規作品への取り込みを確認します。元ファイルは変更しません。
+    - で始まるファイル名の前には -- を付けてください。
+    起動には Wayland と日本語フォントが必要です。詳細は README.md を参照してください。
+"""
+
+priv enum Launch { Info(str), Library, Import(str) }
+
+priv fn launch(args:[str]) -> Launch needs { std.sys.Fs } fails {store.Error} {
+    if args.is_empty() { return .Library }
+    if args.len()==1 && args[0]=="--version" { return .Info(version_text()) }
+    if args.len()==1 && args[0]=="--help" { return .Info("$USAGE\n${version_text()}") }
+    let first = if args[0]=="--" { 1u64 } else { 0u64 }
+    if first==0 && args[0].starts_with("-") {
+        fail store.Error {message:"未知のオプションです。\n$USAGE"}
+    }
+    if args.len()!=first+1 { fail store.Error {message:"原稿を1件だけ指定してください。\n$USAGE"} }
+    let path=args[first]
+    if !file_picker_matches("manuscript",path) { fail store.Error {message:"取り込めない形式です。\n$USAGE"} }
+    let file=std.sys.Fs.stat(path) ?? fail store.Error {message:"指定した原稿が見つかりません。場所と読み取り権限を確認してください。"}
+    if file.kind!=.File { fail store.Error {message:"原稿ファイルを指定してください。"} }
+    .Import(std.sys.Fs.resolve(path) ?? fail store.Error {message:"原稿の場所を確認できません。"})
+}
+
+priv fn about_view(mut f:app.ui.Frame,mut y:f64) {
+    paragraph(mut f,.Overlay,mut y,version_text())
+    caption(mut f,.Overlay,mut y,"Ctrl+C で版情報をコピー")
+    paragraph(mut f,.Overlay,mut y,"本体は MIT License（Copyright © 2026 sh4869221b）です。許諾と免責の全文は同梱の LICENSE、第三者部品は各ライセンスをご確認ください。モデルと作品は本体の許諾に含みません。")
+    paragraph(mut f,.Overlay,mut y,"不具合の報告先は github.com/sh4869221b/fablespindle/issues です。公開欄に原稿や個人情報を貼らないでください。")
+}
+
+test "launch options precede the library and a single manuscript requires confirmation" {
+    provide {std.sys.Host} {
+        assert launch([])? is .Library
+        assert launch(["--help"])? is .Info(_)
+        assert launch(["--version"])? is .Info(_)
+        assert (try launch(["--other"])).is_err()
+        assert (try launch(["--"])).is_err()
+        assert (try launch(["a.txt","b.md"])).is_err()
+        let tmp=std.test.TempDir.with_prefix("spindle-launch")?
+        defer std.test.TempDir.close(move tmp)?
+        for ext in ["txt","md","markdown","EPUB","fspkg"] {
+            let path=std.path.join(tmp.path(),"潮の 音.$ext")
+            assert (try launch([path.clone()])).is_err()
+            std.sys.Fs.write(path,std.bytes.of_str("未変更"))?
+            assert launch(["--",path.clone()])? is .Import(_)
+            assert std.sys.Fs.read_text(path)?=="未変更"
+        }
+    }
+}

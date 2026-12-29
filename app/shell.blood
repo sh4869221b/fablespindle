@@ -202,6 +202,8 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
             let label = if mode == "Add to Story Bible" { "世界設定への追加候補を作成" } else { studio.analysis.mode_label(mode) }
             row(mut f,.Overlay,mut y,36.0,card_item(.Menu,label,mode,"selection-analyze",i))
         }
+    } else if nav.dialog == "about" {
+        about_view(mut f,mut y)
     } else if nav.dialog == "commands" {
         for cmd in commands(b) {
             row(mut f,.Overlay,mut y,38.0,card_item(.Menu,cmd.name,"",cmd.id,cmd.index))
@@ -316,6 +318,7 @@ priv fn commands(b:Book) -> Vec<Action> {
     if s.generation.review.is_some() { entries.push(Action { name:"生成候補を確認", id:"review" }) }
     entries.push(Action { name:"新規作品", id:"new" })
     entries.push(Action { name:"本棚を開く    Ctrl O", id:"library" })
+    entries.push(Action { name:"FableSpindle について・版情報",id:"about" })
     entries.push(Action { name:"作品横断検索    Ctrl Shift F",id:"global_search" })
     entries.push(Action { name:"モデルを開く    Ctrl M", id:"models" })
     entries.push(Action { name:"新規一括制作を開始",id:"batch-new" })

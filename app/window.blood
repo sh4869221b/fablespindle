@@ -10,8 +10,8 @@ pub struct Window {
 }
 
 priv fn bind(mut c: Connection, globals: Map<str, (u32, u32)>, name: str, version: u32) -> u32 needs { IO } fails { Protocol, std.os.Errno } {
-    let .Some(item) = globals.lookup(name) else { fail Protocol { reason: "$name unavailable" } }
-    if item.1 < version { fail Protocol { reason: "$name v$version required" } }
+    let .Some(item) = globals.lookup(name) else { fail Protocol { reason: "必須プロトコル $name がありません（v$version 以上が必要です）" } }
+    if item.1 < version { fail Protocol { reason: "$name の版が古いため起動できません。v$version 以上が必要です。" } }
     let id = allocate(mut c)
     let body = words([item.0])
     string(mut body, name)

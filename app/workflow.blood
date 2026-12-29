@@ -351,6 +351,7 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
 priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk: app.disk.Bus, cmd: Action)
     needs { std.sys.Clock, std.sys.Random, std.sys.Fs } fails { store.Error } {
     if b.work.nav.dialog == "commands" { dismiss(mut b) }
+    if cmd.id == "about" { dialog(mut b,"about","FableSpindle について","",0); return }
     if cmd.id == "search" && b.work.nav.page == .Library {
         queue(mut b.work,"library_search",0)
         return
