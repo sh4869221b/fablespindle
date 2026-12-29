@@ -180,6 +180,8 @@ pub fn main() -> u8 fails { std.Malformed } {
             defer app.model.release(move models)
             let disk = app.disk.bus()
             defer app.disk.release(move disk)
+            let reconnect=app.a11y.reconnect_bus()
+            defer app.a11y.release_reconnect(move reconnect)
             provide { std.tasks.PoolTasks } {
                 scope {
                     let engine = fork {
@@ -188,11 +190,14 @@ pub fn main() -> u8 fails { std.Malformed } {
                     let files = fork {
                         provide { store.ImportArchive,store.ImportXml,std.mem.Arena } { app.disk.run(disk,root) }
                     }
+                    let access=fork { app.a11y.reconnect_worker(reconnect) }
+                    defer std.tasks.Task.join_ok(move access)
                     defer std.tasks.Task.join_ok(move engine)
                     defer std.tasks.Task.join_ok(move files)
+                    defer app.a11y.shutdown_reconnect(reconnect)
                     defer app.model.shutdown(models)
                     defer app.disk.shutdown(disk)
-                    run(models,disk,start)?
+                    run(models,disk,reconnect,start)?
                 }
             }
             0
@@ -209,7 +214,7 @@ pub fn main() -> u8 fails { std.Malformed } {
     }
 }
 
-priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
+priv fn run(models: app.model.Bus, disk: app.disk.Bus, reconnect:app.a11y.Reconnect, start:Launch) needs {
     std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, std.sys.Clock, std.sys.Random,
     app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, app.paint.Cairo, app.a11y.Native, app.mapgfx.Gpu, app.mapgfx.Cairo, std.Unsafe
 } fails { std.os.Errno, app.wire.Protocol, std.Malformed } {
@@ -246,6 +251,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
     let l = app.layout.Layout {}
     let a11y_pending=false
     let retry_access=0u64
+    let manual_retry=false
     loop {
         let changed = false
         b.focus_changed = false
@@ -253,20 +259,26 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
         let range = selection(b)
         let edits = b.doc.edits
         let field_edits = b.field.edits
+        if app.a11y.poll_retry(mut a11y,reconnect) is .Some(connected) {
+            b.work.a11y_status=app.a11y.status(a11y)
+            if connected {w.dirty=true;a11y_pending=true}
+            else if manual_retry {notice(mut b.work,"読み上げ連携を再開できません。サービスを起動して F12 で再試行してください。",true);w.dirty=true}
+            manual_retry=false
+            retry_access=0
+        }
         // An IME can consume every shortcut while composing. Reconnect a lost
         // bus without asking the writer to commit or cancel the pending text.
         if b.work.a11y_status==.Disconnected && composing(b) && !b.work.quitting {
             let now=std.perf.now_ns()
             if retry_access==0 {retry_access=now+3_000_000_000}
-            else if now>=retry_access {
-                app.a11y.retry(mut a11y)
-                b.work.a11y_status=app.a11y.status(a11y)
-                retry_access=std.perf.now_ns()+3_000_000_000
-                if b.work.a11y_status==.Connected {w.dirty=true;a11y_pending=true}
+            else if now>=retry_access && !app.a11y.reconnecting(a11y) {
+                app.a11y.retry(mut a11y,reconnect)
+                retry_access=now+3_000_000_000
             }
         } else {retry_access=0}
         let wait_until = if a11y_pending {std.perf.now_ns()} else {deadline(b.work,ctl.repeat.deadline)}
-        if retry_access!=0 && (wait_until==0 || retry_access<wait_until) {wait_until=retry_access}
+        let access_wake=if app.a11y.reconnecting(a11y) {std.perf.now_ns()+16_000_000} else {retry_access}
+        if access_wake!=0 && (wait_until==0 || access_wake<wait_until) {wait_until=access_wake}
         match app.wire.clipboard_wait(c,mut board,app.a11y.fd(a11y),wait_until)? {
             .Wayland => {
                 let e = app.wire.next(mut c)?
@@ -329,9 +341,10 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
         if b.work.action.id is "a11y-retry" | "a11y-reconnect" {
             if b.work.action.id=="a11y-retry" && b.work.nav.dialog=="commands" {dismiss(mut b)}
             b.work.action=Action {}
-            app.a11y.retry(mut a11y)
-            b.work.a11y_status=app.a11y.status(a11y)
-            if b.work.a11y_status!=.Connected {notice(mut b.work,"読み上げ連携を再開できません。サービスを起動して F12 で再試行してください。",true)}
+            if b.work.a11y_status!=.Connected {
+                app.a11y.retry(mut a11y,reconnect)
+                manual_retry=true
+            }
             changed=true
         }
         if b.work.action.id=="window-normal" {
