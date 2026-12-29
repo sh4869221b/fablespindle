@@ -196,6 +196,14 @@ priv fn selection_menu(mut b:Book) -> bool {
 
 priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ctrl: bool, shift: bool) -> bool {
     if b.work.quitting || b.work.opening { return true }
+    if b.quit_form.is_some() { return true }
+    if b.quit_confirm {
+        if key == 65307 { queue(mut b.work,"quit-form-back",0) }
+        else if key == 65289 || key == 65056 { move_focus(mut b,shift || key == 65056) }
+        else if key == 65362 || key == 65364 { move_focus(mut b,key == 65362) }
+        else if key == 65293 || key == 65421 || key == 32 { activate(mut b.work,b.work.frame.focus) }
+        return true
+    }
     if composing(b) {
         if key == 65307 {
             if b.mode == .Body { app.editor.cancel(mut b.doc) } else { app.editor.cancel(mut b.field) }
@@ -300,7 +308,7 @@ priv fn page_scroll(mut f: app.ui.Frame, area: app.ui.Region, up: bool) {
 
 priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event)
     -> bool needs { app.wire.IO,app.keys.Xkb } fails { std.os.Errno, app.wire.Protocol } {
-    if b.work.quitting || b.work.opening { return false }
+    if b.work.quitting || b.work.opening || b.quit_form.is_some() { return false }
     if b.work.nav.page == .Map && !b.work.locked.contains(b.work.project.id) && !b.work.frame.resize && e.opcode >= 1 && e.opcode <= 4 {
         if e.opcode == 2 { ctl.pointer = coords(e,1) }
         let button = if e.opcode == 3 { app.wire.arg(e,2) } else { 0u32 }

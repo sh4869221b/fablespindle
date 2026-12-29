@@ -10,6 +10,11 @@ priv fn selection(b: Book) -> (u64,u64) {
 }
 
 priv fn request_quit(mut b:Book) {
+    if b.quit_form.is_some() { return }
+    if b.work.enabled && !b.work.quitting && (b.quit_confirm || pending_form(b)) {
+        if !b.quit_confirm { queue(mut b.work,"quit-form",0) }
+        return
+    }
     finish_deletion(mut b)
     b.work.quitting = true
 }
@@ -85,8 +90,8 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
             else { app.wire.request(c,w.top,12,[])? }
             return true
         }
-        if key != 65307 && !(key >= 65505 && key <= 65518) { finish_deletion(mut b) }
         let ctrl = app.keys.Xkb.active(state,c"Control",8) > 0
+        if key != 65307 && !(key >= 65505 && key <= 65518) && !(ctrl && key == 113) { finish_deletion(mut b) }
         if ctrl && key == 99 && b.work.nav.dialog == "about" {
             app.wire.copy(mut c,w,mut board,app.wire.arg(e,0),version_text())?
             notice(mut b.work,"版情報をコピーしました",false)

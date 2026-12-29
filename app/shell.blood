@@ -163,6 +163,15 @@ priv fn status_bar(mut f: app.ui.Frame, s: AppState) {
 priv fn overlay(mut f: app.ui.Frame, b: Book) {
     let nav = b.work.nav
     let y = 21.0
+    if b.quit_confirm {
+        heading(mut f,.Overlay,mut y,"未適用の入力があります")
+        paragraph(mut f,.Overlay,mut y,"「${nav.title}」の入力を確認してください。日本語変換中の文字列は確定されません。")
+        button(mut f,.Overlay,mut y,"編集に戻る","quit-form-back",true)
+        button(mut f,.Overlay,mut y,"反映・保存して終了","quit-form-apply",false)
+        button(mut f,.Overlay,mut y,"入力を破棄して終了","quit-form-discard",false)
+        if b.work.error { paragraph(mut f,.Overlay,mut y,b.work.message) }
+        return
+    }
     if b.mode != .Form { heading(mut f,.Overlay,mut y,nav.title) }
     if b.mode == .Form {
         let input = card_item(.Entry,nav.title,b.field.body,"edit",0)
@@ -229,7 +238,31 @@ priv fn overlay(mut f: app.ui.Frame, b: Book) {
     }
     else if nav.dialog == "proposal" { candidate_view(mut f,b.work,mut y) }
     else if nav.dialog == "chapters" || nav.dialog == "chapter_status" { chapter_menu(mut f,b.work,mut y) }
-    else if !map_overlay(mut f,b.work,mut y) { archive_view(mut f,b.work,mut y) }
+    else if nav.dialog == "rescue" && !b.work.recovery_root.is_empty() {
+        if b.work.recovery is .Some(p) {
+            paragraph(mut f,.Overlay,mut y,b.work.confirm_text)
+            paragraph(mut f,.Overlay,mut y,"履歴とジョブは元の本棚に保持します。読み取れる原稿を別の本棚へコピーできます。")
+            button(mut f,.Overlay,mut y,"別の本棚に原稿を救出","rescue_copy",true)
+            for chapter in p.chapters {
+                heading(mut f,.Overlay,mut y,chapter.title)
+                paragraph(mut f,.Overlay,mut y,chapter.body)
+            }
+        }
+    } else if nav.dialog == "repair_settings" {
+        paragraph(mut f,.Overlay,mut y,"壊れた設定の原本を退避し、環境設定のみ初期値に戻します。作品の登録場所・原稿・履歴・下書き・ジョブはそのままです。再起動後にモデルや保存先を指定してください。")
+        button(mut f,.Overlay,mut y,"設定のみ初期化する","repair_settings_confirm",true)
+    } else if nav.dialog == "repair_settings_backup" {
+        if b.work.backup_prefs is .Some(prefs) {
+            paragraph(mut f,.Overlay,mut y,"設定の原本を退避し、指定のバックアップから設定のみ復元します。次の起動から有効になります。")
+            paragraph(mut f,.Overlay,mut y,"作品: ${prefs.projects}\nモデル: ${prefs.models}\n索引: ${prefs.cache}")
+            button(mut f,.Overlay,mut y,"環境設定を復元する","repair_settings_backup_confirm",true)
+        }
+    } else if nav.dialog == "restore" && b.work.settings_damaged {
+        archive_view(mut f,b.work,mut y)
+        if b.work.backup_prefs.is_some() {
+            button(mut f,.Overlay,mut y,"このバックアップから環境設定だけ復元…","repair_settings_backup",false)
+        }
+    } else if !map_overlay(mut f,b.work,mut y) { archive_view(mut f,b.work,mut y) }
     if b.work.error && nav.dialog != "confirm" {
         paragraph(mut f,.Overlay,mut y,b.work.message)
     }

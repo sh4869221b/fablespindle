@@ -204,24 +204,11 @@ priv fn package_validate(p:studio.Project,index:Map<str,u64>,files:[ImportedFile
     }
 }
 
-priv fn package_restore_materials(files:[ImportedFile],directory:str) needs {std.sys.Fs} fails {std.sys.IoError} {
-    let parents = Set.new<str>()
+priv fn package_restore_materials(files:[ImportedFile],session:ImportSession) needs {std.sys.Fs} fails {std.sys.IoError,Error} {
     for file in files {
         if !package_material(file.path) { continue }
-        let path = std.path.join(directory,file.path)
-        if std.path.parent_view(path) is .Some(parent) {
-            std.sys.Fs.make_dir_all(parent.clone())?
-            let at:str = parent.to_owned()
-            while at != directory {
-                let _ = parents.insert(at.clone())
-                let .Some(next) = std.path.parent_view(at) else { break }
-                at = next.to_owned()
-            }
-        }
-        std.sys.Fs.write_durable(path,file.bytes,.Stable)?
+        import_write_file(session,file.path,file.bytes)?
     }
-    for path in parents.items_view() { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))? }
-    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(directory))?
 }
 
 priv fn package_id_used(s:ProjectStore,id:str) -> bool needs {std.sys.Fs,std.sys.Clock} fails {Error} {
@@ -260,23 +247,27 @@ pub fn import_package(s:ProjectStore,path:str) -> studio.Project
         }
         let directory = std.path.join(projects,p.id)
         if package_id_used(s,p.id)? { fail Error {message:"Project Package の作品IDが既に使用されています"} }
-        std.sys.Fs.create_dir(directory)?
-        package_restore_materials(files,directory)?
-        for key in ["EPUB 表紙","EPUB 口絵"] {
-            let relative = studio.get(p.meta,key)
-            if !relative.is_empty() { package_reference(mut p,key,std.path.join(directory,relative)) }
-            else { package_reference(mut p,key,"") }
-        }
-        p.opened = 0
-        // Publish the project with its original chapter and entity IDs
-        // only after material files are safely in the newly created folder.
-        provide {sql.sqlite.Open(db_path(s),.{})} {
-            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
-            if sql.scalar_opt<i64>("SELECT 1 FROM projects WHERE id=?",[sql.text(p.id)])?.is_some() {
-                fail Error {message:"Project Package の作品IDが既に使用されています"}
+        let session=begin_import(s,p.id,directory)?
+        try {
+            package_restore_materials(files,session)?
+            for key in ["EPUB 表紙","EPUB 口絵"] {
+                let relative = studio.get(p.meta,key)
+                if !relative.is_empty() { package_reference(mut p,key,std.path.join(directory,relative)) }
+                else { package_reference(mut p,key,"") }
             }
-            save_project(s,p,[],.None)?
+            p.opened = 0
+            publish_import(s,p,session)?
+        } catch {
+            Error {message} => {
+                let warning=finish_import(s,session)
+                fail Error {message:if warning.is_empty() { message } else { "$message\n$warning" }}
+            },
+            std.sys.IoError {path:failed_path,kind} => {
+                let warning=finish_import(s,session)
+                fail Error {message:"Project Package を取り込めませんでした: $failed_path $kind\n$warning"}
+            }
         }
+        let _=finish_import(s,session)
         p
     } catch {
         Error {message} => fail Error {message},

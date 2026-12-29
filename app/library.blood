@@ -110,11 +110,22 @@ priv fn library_preview(mut f: app.ui.Frame, s: AppState, mut side: f64, index: 
 priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64) {
     if s.nav.page == .Library {
         if !s.recovery_root.is_empty() {
-            heading(mut f,.Center,mut y,"本棚を開けませんでした")
+            heading(mut f,.Center,mut y,"本棚の復旧")
             paragraph(mut f,.Center,mut y,s.storage_warning)
             paragraph(mut f,.Center,mut y,"元のデータを残し、バックアップから別の本棚に復元できます。")
             caption(mut f,.Center,mut y,"復旧用の本棚")
             paragraph(mut f,.Center,mut y,s.recovery_root)
+            if !s.library.is_empty() {
+                heading(mut f,.Center,mut y,"読み取れる作品")
+                for i in 0..s.library.len() {
+                    caption(mut f,.Center,mut y,s.library[i].title)
+                    row(mut f,.Center,mut y,36.0,card_item(.Button,"保存稿を閲覧・救出","","rescue_saved",i))
+                    row(mut f,.Center,mut y,36.0,card_item(.Button,"下書きを閲覧・救出","","rescue_draft",i))
+                }
+            }
+            if s.settings_damaged {
+                button(mut f,.Center,mut y,"環境設定のみ初期化…","reset_damaged_settings",false)
+            }
             button(mut f,.Center,mut y,"バックアップから復元…","restore_menu",true)
             button(mut f,.Center,mut y,"前に復旧した本棚を開く","open_recovered",false)
             return
