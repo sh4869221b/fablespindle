@@ -365,9 +365,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         .PrepareRemoval(id) => .RemovalPrepared(store.removal_preview(s,id)?),
         .RemovedBackups => .RemovedBackups(store.removed_backups(s)?),
         .ArchiveWork(id) => {
-            let p=store.load(s,id)?
-            p.status="Archived"
-            store.save(s,p)?
+            store.archive_work(s,id)?
             .ArchivedWorks(store.list(s)?)
         },
         .Remove(id) => {

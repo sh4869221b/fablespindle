@@ -27,6 +27,15 @@ pub fn removal_preview(s:ProjectStore,id:str) -> RemovalPreview needs {std.sys.F
     } catch {e=>fail Error {message:"削除対象を確認できません: $e"}}
 }
 
+pub fn archive_work(s:ProjectStore,id:str) needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {Error} {
+    // Ordinary saves resolve drafts. Archiving from the shelf must not decide
+    // the fate of a draft which has never been opened in this session.
+    if recovery(s,id)?.is_some() {fail Error {message:"アーカイブ前に未保存の下書きを復旧または破棄してください"}}
+    let p=load(s,id)?
+    p.status="Archived"
+    save(s,p)?
+}
+
 pub fn remove_with_backup(s:ProjectStore,id:str) -> str needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {Error} {
     let preview=removal_preview(s,id)?
     if recovery(s,id)?.is_some() {fail Error {message:"削除前に未保存の下書きを復旧または破棄してください"}}
@@ -63,7 +72,7 @@ pub fn removed_backups(s:ProjectStore) -> Vec<RemovedBackup> needs {std.sys.Fs,s
 }
 
 test "verified removal archive restores selected work with its ordered manuscript and history" {
-    provide {std.sys.Host} {
+    provide {std.sys.Host,BackupDisk,std.mem.Arena} {
         let tmp=std.test.TempDir.with_prefix("removed-works")?
         defer std.test.TempDir.close(move tmp)?
         let s=open(tmp.path())?
@@ -80,7 +89,12 @@ test "verified removal archive restores selected work with its ordered manuscrip
         let source=project_dir(s,first.id)?
         let preview=removal_preview(s,first.id)?
         assert preview.source==source && preview.histories==1 && preview.jobs==1
-        draft(s,first)?
+        let edited=first.clone()
+        edited.chapters[0].body="未保存の本文"
+        draft(s,edited)?
+        assert (try archive_work(s,first.id)).is_err()
+        let .Some(unsaved)=recovery(s,first.id)? else {assert false;return}
+        assert unsaved.chapters[0].body=="未保存の本文" && load(s,first.id)?.chapters[0].body=="二番目"
         assert (try remove_with_backup(s,first.id)).is_err()
         assert list(s)?.len()==2 && removed_backups(s)?.is_empty()
         discard_draft(s,first.id)?
@@ -90,16 +104,23 @@ test "verified removal archive restores selected work with its ordered manuscrip
         assert (try remove_with_backup(s,first.id)).is_err()
         assert list(s)?.len()==2 && removed_backups(s)?.is_empty()
         save(s,first)?
-        let archived=first.clone()
-        archived.status="Archived"
-        save(s,archived)?
+        archive_work(s,first.id)?
         assert load(s,first.id)?.status=="Archived"
         let _=remove_with_backup(s,first.id)?
         assert list(s)?.len()==1 && std.sys.Fs.exists(source)?
         let s=open(tmp.path())?
         let entries=removed_backups(s)?
         assert entries.len()==1 && entries[0].source==source
-        let restored=restore(s,entries[0].archive)?
+        let target=std.path.join(tmp.path(),"copy")
+        std.sys.Fs.create_dir_mode(target,448)?
+        let image=backup_library(s.root,target)?
+        std.sys.Fs.rename(source,std.path.join(tmp.path(),"offline"))?
+        let restored_root=std.path.join(tmp.path(),"relocated")
+        let _=restore_library(image,restored_root)?
+        let s=open(restored_root)?
+        let copies=removed_backups(s)?
+        assert copies.len()==1 && copies[0].archive.starts_with(restored_root)
+        let restored=restore(s,copies[0].archive)?
         assert restored.id!=first.id && restored.id!=second.id
         assert restored.chapters[0].body=="二番目" && restored.chapters[1].body=="一番目"
         assert history(s,restored.id)?.len()==1
