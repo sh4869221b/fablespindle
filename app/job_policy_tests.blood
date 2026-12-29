@@ -89,7 +89,7 @@ test "single and batch jobs keep their retry budget across pause and resume" {
                 if i == 0 { assert jobs_action(mut b,models,disk,Action {id:"job-pause"})? }
                 if batch {
                     run.record.status = if i == 0 { "停止" } else { "生成失敗" }
-                    checkpoint_work(mut b.work,disk,Work {job:j,project:b.work.project.clone()},run)
+                    checkpoint_work(mut b.work,disk,Work {job:j,project:b.work.project.clone()},move run)
                 } else {
                     b.work.generation.current = .Some(move run)
                     b.work.model.failure = .Some(inference.Error {message:"生成失敗"})

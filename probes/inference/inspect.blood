@@ -34,7 +34,7 @@ pub fn inspect(path: str) -> Capabilities needs { Native, std.sys.Fs } fails { E
         if header[..4] != [71u8,71u8,85u8,70u8] {
             fail Error { kind: .Unsupported, message: "GGUF 形式のファイルではありません" }
         }
-        let version = header[4].to_u32() | (header[5].to_u32()<<8) | (header[6].to_u32()<<16) | (header[7].to_u32()<<24)
+        let version = std.bytes.load_u32_le(header,4)
         if version == 0 { fail Error { kind: .Corrupt, message: "GGUF バージョンが不正です" } }
         if version != 2 && version != 3 { fail Error { kind: .Unsupported, message: "未対応の GGUF バージョンです ($version)" } }
         let .Some(gguf) = Llama.gguf_open(std.ffi.CStr.from_str(path)?,GgufParams {}) else {

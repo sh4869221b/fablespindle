@@ -141,7 +141,7 @@ test "each story bible kind generates and reviews its own fields and protects no
                 assert (for item in frame.items { if item.name.contains(target) && item.name.contains(expected) { break true } } else { false })
                 if editing { assert studio.get(b.work.project.entities[count].fields,extra).is_empty() }
                 else { assert b.work.project.entities.len() == count }
-                accept_proposal(mut b,mut l,models,disk,false,false)?
+                accept_proposal(mut b,mut l,models,disk,.Accept)?
                 assert b.work.project.entities.len() == count+1 && b.work.project.entities[count].kind == form
                 if !editing { studio.set(mut b.work.project.entities[count].fields,"ノート","作者の覚え書き") }
             }

@@ -17,32 +17,33 @@ priv fn search_embeddings(b:Bus,mut engine:inference.Engine,input:SemanticInput,
     let chunks=studio.semantic.chunks(input.project)
     let present=Set.new<str>()
     let updates=Vec.new<store.SemanticEntry>()
-    let hits=Vec.new<studio.semantic.Hit>()
+    let total=chunks.len()
+    let hits=Vec.with_capacity<studio.semantic.Hit>(total)
     let reused=0u64
-    let _=b.updates.send(.SemanticProgress {done:0,total:chunks.len(),reused:0,updated:0})
-    for i in 0..chunks.len() {
+    let _=b.updates.send(.SemanticProgress {done:0,total,reused:0,updated:0})
+    for chunk in move chunks {
         if group_stopped(b,index) {fail inference.Error {kind:.Busy,message:"意味検索を停止しました"}}
-        let chunk=chunks[i]
         let text=studio.semantic.embedding_text(chunk)
         let _=present.insert(chunk.key.clone())
         let at=existing.lookup(chunk.key) ?? cached.len()
-        let vector=Vec.new<f32>()
-        if at<cached.len() && cached[at].model==key && cached[at].source_text==text && cached[at].vector.len()==query.len() {
-            vector=cached[at].vector.clone()
+        let score=if at<cached.len() && cached[at].model==key && cached[at].source_text==text && cached[at].vector.len()==query.len() {
             reused+=1
+            studio.semantic.cosine(query,cached[at].vector)
         } else {
-            vector=inference.embed(engine,text,false)?
-            updates.push(store.SemanticEntry {key:chunk.key.clone(),model:key.clone(),source_text:text,vector:vector.clone()})
+            let vector=inference.embed(engine,text,false)?
+            let similarity=studio.semantic.cosine(query,vector)
+            updates.push(store.SemanticEntry {key:chunk.key.clone(),model:key.clone(),source_text:text,vector:move vector})
+            similarity
         }
-        let score=studio.semantic.cosine(query,vector)
-        hits.push(studio.semantic.Hit {source:chunk.clone(),similarity:score,rank:score})
-        if i%32==0 || i+1==chunks.len() {
-            let _=b.updates.send(.SemanticProgress {done:i+1,total:chunks.len(),reused,updated:updates.len()})
+        hits.push(studio.semantic.Hit {source:move chunk,similarity:score,rank:score})
+        let done=hits.len()
+        if done%32==1 || done==total {
+            let _=b.updates.send(.SemanticProgress {done,total,reused,updated:updates.len()})
         }
     }
     if group_stopped(b,index) {fail inference.Error {kind:.Busy,message:"意味検索を停止しました"}}
     let removed=Vec.new<str>()
-    for entry in cached {if !present.contains(entry.key) {removed.push(entry.key.clone())}}
+    for entry in move cached {if !present.contains(entry.key) {removed.push(move entry.key)}}
     try {store.semantic_store(cache,updates,removed)?} catch {
         store.Error {message}=>fail inference.Error {kind:.Generation,message}
     }
@@ -50,9 +51,20 @@ priv fn search_embeddings(b:Bus,mut engine:inference.Engine,input:SemanticInput,
 }
 
 priv fn rank_embeddings(input:SemanticInput,move hits:Vec<studio.semantic.Hit>) -> Vec<studio.semantic.Hit> {
-    if input.chapter!=std.u64.MAX {return studio.context.semantic_rank(input.project,input.chapter,input.query,hits)}
-    studio.semantic.sort(mut hits)
-    hits[..std.num.min(hits.len(),12u64)].to_vec()
+    let limit=match input.scope {
+        .Search => {
+            studio.semantic.sort(mut hits)
+            if hits.len() <= 12 { return move hits }
+            // The UI keeps the results. Leave the full index-sized buffer on the worker.
+            hits.truncate(12)
+            let top=Vec.with_capacity<studio.semantic.Hit>(12)
+            for hit in move hits { top.push(move hit) }
+            return move top
+        },
+        .BeforeChapter(index) => index,
+        .AllChapters => input.project.chapters.len()
+    }
+    studio.context.semantic_rank(input.project,limit,input.query,hits)
 }
 
 priv fn semantic_prompt(b:Bus,mut engine:inference.Engine,input:GroupInput,index:u64) -> str

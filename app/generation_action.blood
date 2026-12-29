@@ -21,9 +21,9 @@ priv fn review_close(mut b:Book,disk:app.disk.Bus,status:str) {
     if b.work.generation.review is .Some(run) {
         let updated = run.record.clone()
         let adopted = status != "却下"
-        for other in alternatives {
+        for other in move alternatives {
             if other.record.id == updated.id { continue }
-            let record = other.record.clone()
+            let record = move other.record
             record.proposal = .None
             record.status = if adopted { "不採用" } else { "却下" }
             record.in_draft = adopted
@@ -46,12 +46,26 @@ priv fn review_close(mut b:Book,disk:app.disk.Bus,status:str) {
     dismiss(mut b)
 }
 
-priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus,append:bool,selected:bool,replace_map:bool=false)
+@derive(Copy,Eq)
+priv enum Adoption { Accept, Append, Selected, ReplaceMap }
+
+priv fn adoption(id:str) -> Option<Adoption> {
+    match id {
+        "accept" => .Some(.Accept),
+        "append" => .Some(.Append),
+        "accept-selected" => .Some(.Selected),
+        "map-replace" => .Some(.ReplaceMap),
+        _ => .None
+    }
+}
+
+priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,disk:app.disk.Bus,method:Adoption)
     needs { std.sys.Clock, std.sys.Random } fails { store.Error } {
     let .Some(pending) = b.work.generation.review else { return }
     let run = pending.clone()
     let extension = run.extension
     if run.record.project_id != b.work.project.id { fail store.Error { message:"生成した作品が開かれていません" } }
+    let replace_map = method == .ReplaceMap
     if replace_map && (!run.mapping || b.work.nav.dialog != "proposal") { return }
     if run.mapping {
         map_accept(mut b.work,run,replace_map)?
@@ -66,7 +80,7 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
             if b.work.dirty { fail store.Error {message:"親作品を保存してから派生作品を作成してください"} }
             if run.derivative == "続編" {
                 let state = studio.closing_state(b.work.project)
-                if state.is_empty() || std.json.encode(state) != std.json.encode(run.derivative_state) {
+                if state.is_empty() || state != run.derivative_state {
                     fail store.Error {message:"前作の最終状態が変更されています。続編のプロットを生成し直してください"}
                 }
             }
@@ -107,7 +121,7 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
             modified(mut b.work)
         } else { apply_planning(mut b.work,kind,run.record.operation,run.entity_id,candidate)? }
         review_close(mut b,disk,if run.multiple { "第${c+1}案を採用" } else { "採用" })
-        if kind == .State && studio.get(b.work.settings.options,"Auto Analyze") == "On" && !(run.resumed && b.work.model.loaded.is_none()) {
+        if kind == .State && studio.get_view(b.work.settings.options,"Auto Analyze") == "On" && !(run.resumed && b.work.model.loaded.is_none()) {
             let at = outline_find(b.work.project,run.record.chapter_id)
             if at != b.work.nav.chapter { editor_for(mut b,mut l,at) }
             b.work.action = Action { id:"analyze",name:"Full Analysis",index:1 }
@@ -122,7 +136,8 @@ priv fn accept_proposal(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,
     } else {
         let i = outline_find(b.work.project,run.record.chapter_id)
         if i >= b.work.project.chapters.len() { fail store.Error { message:"生成対象の章がありません" } }
-        let adding = append || run.record.operation == "続きを執筆"
+        let adding = method == .Append || run.record.operation == "続きを執筆"
+        let selected = method == .Selected
         if run.whole && !adding && b.work.project.chapters[i].body != run.source {
             fail store.Error { message:"生成後に本文が変わりました。現在の原稿から生成し直してください" }
         }
@@ -217,8 +232,8 @@ priv fn generation_action(mut b:Book,mut l:app.layout.Layout,models:app.model.Bu
         start_run(mut b.work,models,disk,.Some(k),cmd.name)?
     } else if cmd.id == "review" {
         proposal_dialog(mut b,"生成候補の確認")
-    } else if cmd.id == "accept" || cmd.id == "append" || cmd.id == "accept-selected" || cmd.id == "map-replace" {
-        accept_proposal(mut b,mut l,models,disk,cmd.id == "append",cmd.id == "accept-selected",cmd.id == "map-replace")?
+    } else if adoption(cmd.id) is .Some(method) {
+        accept_proposal(mut b,mut l,models,disk,method)?
     } else if cmd.id == "reject" {
         review_close(mut b,disk,"却下")
         notice(mut b.work,"候補を却下しました。原稿・設定は変更していません",false)

@@ -24,12 +24,7 @@ fn decode(ctx: Context, batch: Batch, start: i32, tokens: [i32]) needs { Llama }
 fn take_utf8(mut pending: std.bytes.Bytes) -> str fails { std.Malformed } {
     let finish = std.bytes.utf8_safe_prefix_len(pending,pending.len())
     let text = std.text.from_utf8_slice(pending.view_range(0,finish))?
-    if finish == pending.len() { pending.clear() }
-    else {
-        let rest = std.bytes.Bytes.new()
-        rest.push_bytes(pending.view_range(finish,pending.len()))
-        pending = move rest
-    }
+    pending.consume(finish)
     text
 }
 

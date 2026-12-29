@@ -1,7 +1,7 @@
 namespace app
 
 pub struct Controls {
-    pub keyboard: u64 = 0
+    pub keyboard: Option<app.keys.State> = .None
     pub repeat: app.keys.Repeat = app.keys.Repeat {}
     pub focus: bool = false
     pub pointer: app.layout.Point = app.layout.Point { x: 0.0, y: 0.0 }
@@ -49,7 +49,7 @@ priv fn shift_or_control(key:u32) -> bool {
     key == 65505 || key == 65506 || key == 65507 || key == 65508
 }
 
-pub fn keypress(mut b: Book, mut l: app.layout.Layout, state: u64, code: u32) -> bool needs { app.keys.Xkb, std.sys.Fs } {
+pub fn keypress(mut b: Book, mut l: app.layout.Layout, state: app.keys.State, code: u32) -> bool needs { app.keys.Xkb, std.sys.Fs } {
     let key = app.keys.Xkb.lower(app.keys.Xkb.symbol(state, code))
     let ch = app.keys.Xkb.unicode(state, code)
     let ctrl = app.keys.Xkb.active(state, c"Control", 8) > 0
@@ -174,7 +174,7 @@ pub fn pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Controls, mu
 test "clicking the prompt over the first body row leaves input in the active field" {
     provide { app.wire.Unix, app.keys.Xkb, std.Unsafe, std.sys.MemFs } {
         let c = app.wire.open(-1)?
-        defer app.wire.close(c)
+        defer app.wire.close(move c)
         let w = app.wire.Window { base: 1, shm: 2, surface: 3, shell: 4, top: 5, seat: 6,
             cursor_manager: 7, input: 8, data: 9, manager: 10, viewport: 11, fractional: 12 }
         let click = app.wire.Event { id: w.pointer, opcode: 3, data: app.wire.words([1,0,272,1]).into_vec() }

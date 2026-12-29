@@ -222,6 +222,7 @@ pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64) needs {Nat
             fail Error { kind: .Model, message: "モデルを読み込めません" }
         }
         engine.model = .Some(model)
+        errdefer release_model(mut engine)
         if gpu { engine.gpu_device = .Some(dev) }
         let architecture = meta(model,c"general.architecture")?
         if architecture != "gemma4" || Llama.model_context(model) <= 0 {
@@ -238,10 +239,10 @@ pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64) needs {Nat
             max_sessions: if gpu && kv != 0 && total>0 { 4u64 } else { 1u64 }
         })
     } catch {
-        Error { message, kind } => { release_model(mut engine); fail Error { message, kind } },
-        ProbeError { message, .. } => { release_model(mut engine); fail Error { kind: .Model, message } },
-        std.sys.IoError { .. } => { release_model(mut engine); fail Error { kind: .Model, message: "モデルファイルを開けません" } },
-        std.Malformed { .. } => { release_model(mut engine); fail Error { kind: .Model, message: "モデルの情報を読み取れません" } }
+        Error { message, kind } => fail Error { message, kind },
+        ProbeError { message, .. } => fail Error { kind: .Model, message },
+        std.sys.IoError { .. } => fail Error { kind: .Model, message: "モデルファイルを開けません" },
+        std.Malformed { .. } => fail Error { kind: .Model, message: "モデルの情報を読み取れません" }
     }
 }
 
@@ -338,8 +339,7 @@ pub fn begin_slot(mut engine:Engine,index:u64,prompt:str,options:Options) needs 
             }
         }
     } else {
-        let count = 0u64
-        for _ in prompt.chars() { count += 1 }
+        let count = std.text.char_count(prompt)
         if count + options.max_tokens.to_u64() > options.context.to_u64() {
             finish_session(mut session)
             engine.sessions[index] = move session

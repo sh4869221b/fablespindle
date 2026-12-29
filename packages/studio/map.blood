@@ -91,9 +91,9 @@ pub fn map_paste(mut m: MindMap, clip: MindMap, ids: [str], dx: i64, dy: i64) ->
         m.nodes.push(move n)
     }
     for e in clip.edges {
-        let a = index.lookup(e.from_id) ?? std.u64.MAX
-        let b = index.lookup(e.to_id) ?? std.u64.MAX
-        if a >= ids.len() || b >= ids.len() || a == b { continue }
+        let .Some(a) = index.lookup(e.from_id) else { continue }
+        let .Some(b) = index.lookup(e.to_id) else { continue }
+        if a == b { continue }
         m.edges.push(MapEdge { from_id: ids[a].clone(), to_id: ids[b].clone(), relation: e.relation.clone(), evidence: e.evidence.clone() })
     }
     true
@@ -105,9 +105,9 @@ pub fn map_visible(m: MindMap) -> Vec<bool> {
     let index = map_indices(m)
     let outgoing = Vec.filled<Vec<u64>>(m.nodes.len(),[])
     for e in m.edges {
-        let a = index.lookup(e.from_id) ?? std.u64.MAX
-        let b = index.lookup(e.to_id) ?? std.u64.MAX
-        if a < outgoing.len() && b < outgoing.len() { outgoing[a].push(b) }
+        let .Some(a) = index.lookup(e.from_id) else { continue }
+        let .Some(b) = index.lookup(e.to_id) else { continue }
+        outgoing[a].push(b)
     }
     let visible = Vec.filled<bool>(m.nodes.len(),true)
     let roots = Vec.new<u64>()

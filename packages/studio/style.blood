@@ -224,14 +224,14 @@ priv fn scan_chapter(mut scan:Scan,mut distinct:Set<str>,names:Map<u32,Vec<str>>
     scan.english_quote = false
     let fenced = false
     let paragraph = ""
-    for line in body.split("\n") {
-        let stripped = line.trim()
+    for line in body.split_views("\n") {
+        let stripped = line.trim_view()
         let marker = stripped.starts_with("```") || stripped.starts_with("~~~")
         let boundary = marker || fenced || stripped.is_empty() || markdown_heading(stripped)
         // A Markdown soft break can split a word or inflection. Join prose
         // before measuring it, but separate standalone lines of dialogue.
         if !paragraph.is_empty() && (boundary || one_of(stripped,["「","『","“","\""]) ||
-            ends_any(paragraph.trim(),["」","』","”","\""])) {
+            ends_any(paragraph.trim_view(),["」","』","”","\""])) {
             scan_paragraph(mut scan,mut distinct,names,paragraph)
             paragraph.clear()
         }

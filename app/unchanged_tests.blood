@@ -33,7 +33,7 @@ test "unchanged chapter needs a complete proposal and explicit review before a s
         b.work.generation.review = .Some(run)
         assert studio.closing_state(b.work.project).is_empty()
         assert unchanged_text(b.work.project,1).contains("岬の灯台")
-        accept_proposal(mut b,mut l,models,disk,false,false)?
+        accept_proposal(mut b,mut l,models,disk,.Accept)?
         assert b.work.project.chapters[1].state_unchanged && b.work.project.chapters[1].state.is_empty()
         store.save(db,b.work.project)?
         b.work.project = store.load(db,b.work.project.id)?

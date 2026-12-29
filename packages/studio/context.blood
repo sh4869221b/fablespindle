@@ -200,9 +200,9 @@ fn entity_scores(p: studio.Project, chapter: u64, instruction: str, analysis: bo
     let scores = Vec.filled<u32>(p.entities.len(),0)
     let focus = instruction.clone()
     focus.push(" ")
-    focus.push(studio.get(p.meta,"タグ"))
+    focus.push(studio.get_view(p.meta,"タグ"))
     focus.push(" ")
-    focus.push(studio.get(p.idea,"キーワード"))
+    focus.push(studio.get_view(p.idea,"キーワード"))
     if chapter < p.chapters.len() {
         let current = p.chapters[chapter]
         focus.push(" ")
@@ -303,9 +303,9 @@ fn metadata(mut text: str, limit: u64, p: studio.Project,writing:bool) {
     line(mut text,limit,"[作品]",p.title,120)
     for key in ["作者ロール","文体","視点","想定読者","NG要素","制約","ジャンル","サブジャンル","タグ","説明","仮タイトル","目標文字数","目標章数"] {
         if writing && (key == "文体" || key == "視点") { continue }
-        let value = studio.get(p.meta,key)
+        let value = studio.get_view(p.meta,key)
         line(mut text,limit,"・$key:",value,140)
-        let idea = studio.get(p.idea,key)
+        let idea = studio.get_view(p.idea,key)
         if idea != value { line(mut text,limit,"・企画の$key:",idea,100) }
     }
     for field in p.meta {

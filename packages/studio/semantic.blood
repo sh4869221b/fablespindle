@@ -155,7 +155,7 @@ pub fn source_current(p:studio.Project,s:Chunk) -> bool {
         let n=studio.chronology.chapter_index(p,s.target_id)
         if n>=p.chapters.len() {return false}
         let c=p.chapters[n]
-        if s.kind=="Manuscript" {source=c.body.clone()}
+        if s.kind=="Manuscript" {return matches_chunk(c.body,s)}
         else if s.kind=="Outline" {source=outline_text(c)}
         else {source=field_text(studio.current_summary(c));source.push(field_text(studio.current_state(c)))}
     } else if s.kind=="Entity" {
@@ -166,6 +166,10 @@ pub fn source_current(p:studio.Project,s:Chunk) -> bool {
     else if s.kind=="Idea" {source=field_text(p.idea)}
     else if s.kind=="Plot" {source=field_text(studio.active_plot(p))}
     else {return false}
+    matches_chunk(source,s)
+}
+
+priv fn matches_chunk(source:str,s:Chunk) -> bool {
     s.start<s.end && s.end<=source.len() && source.is_char_boundary(s.start) && source.is_char_boundary(s.end) &&
         source[s.start..s.end]==s.text
 }

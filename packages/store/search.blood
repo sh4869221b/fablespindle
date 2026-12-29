@@ -22,8 +22,8 @@ pub fn search_report(s:ProjectStore,query:str,project_id:str="") -> SearchReport
             } else { sql.query_as<ProjectRow>("SELECT id,directory,data FROM projects WHERE id=?", [sql.text(project_id)])? }
             for row in works {
                 let rows = chapter_rows(row.id)?
-                let p = decode_project(row,rows,false)?
-                for hit in studio.search_metadata(p,term) { result.hits.push(hit.clone()) }
+                let p = decode_project(row,rows,.Metadata)?
+                result.hits.append_move(studio.search_metadata(p,term))
                 // Read one saved revision at a time. This keeps chapter bodies
                 // out of the library catalogue and the result set.
                 for i in 0..rows.len() {

@@ -12,7 +12,7 @@ pub fn derive_project(s:ProjectStore,id:str,relation:str,plot:[studio.Field],exp
     if relation == "続編" {
         let state = studio.closing_state(source)
         if state.is_empty() { fail Error {message:"前作の最終章の物語状態を確認してください"} }
-        if expected_state is .Some(expected) && std.json.encode(state) != std.json.encode(expected) {
+        if expected_state is .Some(expected) && state != expected {
             fail Error {message:"前作の最終状態が変更されています。続編のプロットを生成し直してください"}
         }
         p.initial_state = move state

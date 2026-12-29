@@ -176,7 +176,7 @@ test "manual chapter summaries and states reject edits during review and retain 
             app.editor.select_all(mut b.doc)
             app.editor.insert(mut b.doc,"森に着いた。")
             edited_chapter(mut b)
-            assert (try accept_proposal(mut b,mut l,models,disk,false,false)).is_err()
+            assert (try accept_proposal(mut b,mut l,models,disk,.Accept)).is_err()
             assert b.work.generation.review.is_some() && b.work.generation.current.is_none()
             let c = b.work.project.chapters[0]
             assert studio.get(c.summary,"要約") == "古い章要約" && studio.get(c.state,"現在地") == "古い現在地"

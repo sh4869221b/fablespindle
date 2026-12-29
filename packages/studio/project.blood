@@ -1,10 +1,14 @@
 namespace studio
 
-@derive(std.Json)
+@derive(Eq, std.Json)
 pub struct Field { pub key: str, pub value: str }
 
 pub fn get(fields: [Field], key: str) -> str {
-    for field in fields { if field.key == key { return field.value.clone() } }
+    get_view(fields,key).to_owned()
+}
+
+pub fn get_view(fields: [Field], key: str) -> view str from { fields } {
+    for field in fields { if field.key == key { return field.value } }
     ""
 }
 
@@ -108,16 +112,12 @@ pub fn normalize_chapter_title(mut c:Chapter) {
 // A revised chapter keeps the reviewed values on display. Individual
 // fields can be confirmed again independently in the analysis view.
 pub fn current_summary(c:Chapter) -> Vec<Field> {
-    let current = c.summary.clone()
-    current.retain({ f => !c.stale_summary.contains(f.key) })
-    current
+    [f.clone() for f in c.summary if !c.stale_summary.contains(f.key)]
 }
 
 pub fn current_state(c:Chapter) -> Vec<Field> {
     if c.state_unchanged { return [] }
-    let current = c.state.clone()
-    current.retain({ f => !c.stale_state.contains(f.key) })
-    current
+    [f.clone() for f in c.state if !c.stale_state.contains(f.key)]
 }
 
 pub fn revised_chapter(mut p:Project,n:u64,replacement:str="") {

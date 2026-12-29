@@ -50,6 +50,20 @@ test "semantic search opens the current saved source and actual injected context
 
 namespace app.model
 
+test "ordinary semantic search returns the best twelve sources across the whole work" {
+    let input=SemanticInput {root:"",model:"",query:"港",project:studio.Project {id:"p",title:"航海"}}
+    let hits=Vec.new<studio.semantic.Hit>()
+    for i in 0u64..15u64 {
+        let source=studio.semantic.Chunk {project_id:"p",kind:"Manuscript",key:"c$i",label:"章$i",
+            chapter:i,text:"港",start:0,end:3}
+        let score=i.to_f64()/15.0
+        hits.push(studio.semantic.Hit {source,similarity:score,rank:score})
+    }
+    let result=rank_embeddings(input,move hits)
+    assert result.len()==12
+    for i in 0..result.len() { assert result[i].source.chapter==14-i }
+}
+
 // Replace only the embedding scores. Use the production ranker, prompt
 // construction and SemanticContext event for the history check.
 pub fn inject_scored_chapters(bus:Bus,input:GroupInput,lookup:SemanticInput) -> str {
@@ -84,7 +98,7 @@ test "semantic outline regeneration and elaboration exclude future hits from bot
                 let (run,opts)=prepare_run(b.work,.Some(kind),operation,j)?
                 let .Some(lookup)=semantic_input(b.work,b.work.project,run,opts) else {assert false;return}
                 let all=kind==.Plot || operation=="章構成を生成"
-                assert lookup.chapter==(if all {3u64} else {index})
+                assert lookup.scope==(if all {app.model.SearchScope.AllChapters} else {app.model.SearchScope.BeforeChapter(index)})
                 let prompt="${run.record.prompt}\n\n${run.record.context}"
                 let input=app.model.GroupInput {prompt:prompt.clone(),options:opts.clone(),semantic:.Some(lookup.clone())}
                 b.work.generation.current=.Some(run.clone())

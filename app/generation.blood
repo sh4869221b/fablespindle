@@ -367,7 +367,7 @@ priv fn completed_generation(mut b:Book,disk:app.disk.Bus) {
     } else if j.status == "Pending" {
         run.record.status = "一時停止"
     } else if b.work.quitting || j.status == "Paused" {
-        if j.status == "Running" { let _ = studio.job_change(mut j,"pause") }
+        if j.status == "Running" { let _ = j.apply(.Pause) }
         run.record.status = "一時停止"
     } else if b.work.model.stats.cancelled || j.status == "Cancelled" {
         j.status = "Cancelled"

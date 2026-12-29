@@ -166,7 +166,7 @@ priv fn models_update(mut s: AppState,disk: app.disk.Bus,configuring_vision:bool
     }
     if configuring_vision && s.model.status == .Ready && s.model.loaded is .Some(info) && info.vision {
         let key = vision_projector_key(s)
-        if studio.get(s.settings.options,key) != info.projector_path {
+        if studio.get_view(s.settings.options,key) != info.projector_path {
             studio.set(mut s.settings.options,key,info.projector_path)
             send_disk(mut s,disk,.Settings(s.settings.clone()))
         }
@@ -247,12 +247,12 @@ priv fn models_action(mut b: Book,models: app.model.Bus,disk: app.disk.Bus,cmd: 
     if cmd.id == "model-remove" {
         if b.work.loaded_path == model.path || b.work.loading_path == model.path { fail store.Error { message:"先にモデルをアンロードしてください" } }
         if b.work.settings.default_model == model.path { b.work.settings.default_model = "" }
-        if studio.get(b.work.settings.options,"Analysis Model")==model.path {
+        if studio.get_view(b.work.settings.options,"Analysis Model")==model.path {
             studio.set(mut b.work.settings.options,"Analysis Model","")
         }
         for purpose in studio.profiles.uses() {
             let key = studio.profiles.model_key(purpose)
-            if studio.get(b.work.settings.options,key) == model.path { studio.set(mut b.work.settings.options,key,"") }
+            if studio.get_view(b.work.settings.options,key) == model.path { studio.set(mut b.work.settings.options,key,"") }
         }
         b.work.settings.options.retain({ x => x.key != "Image Projector: ${model.path}" })
         let remaining = Vec.new<studio.Model>()

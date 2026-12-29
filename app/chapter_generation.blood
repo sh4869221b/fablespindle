@@ -92,7 +92,7 @@ priv fn reset_changed_writing(mut w:Work) -> bool {
 }
 
 priv fn pause_chapters(mut j:studio.Job,reason:str) {
-    let _ = studio.job_change(mut j,"pause")
+    let _ = j.apply(.Pause)
     j.error = reason.clone()
 }
 

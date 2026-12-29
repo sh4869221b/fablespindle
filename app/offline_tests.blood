@@ -75,7 +75,7 @@ test "scroll and autosave between Mozc deletion and preedit leave a cancelled co
         defer app.model.release(move models)
         let l = app.layout.Layout {}
         let c = app.wire.open(-1)?
-        defer app.wire.close(c)
+        defer app.wire.close(move c)
         let w = app.wire.Window {base:1,shm:2,surface:3,shell:4,top:5,seat:6,cursor_manager:7,input:8,
             data:9,manager:10,viewport:11,fractional:12,width:1200,height:800}
         let ctl = Controls {ime:app.ime.Input {active:true,entered:true,serial:2},pointer:app.layout.Point {x:300.0,y:212.0}}

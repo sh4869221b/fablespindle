@@ -2,7 +2,7 @@ namespace studio.chronology
 
 // A reference uses the persisted analysis run, original chapter and the
 // observed field. Facts remain in the analysis history after later reviews.
-@derive(std.Json)
+@derive(Eq, std.Json)
 pub struct Source {
     pub run_id:str = ""
     pub chapter_id:str = ""
@@ -81,12 +81,16 @@ pub fn source(f:studio.Fact) -> Source {
 }
 
 pub fn same_source(a:Source,b:Source) -> bool {
-    a.run_id == b.run_id && a.chapter_id == b.chapter_id && a.start == b.start &&
-        a.name == b.name && a.category == b.category && a.key == b.key && a.value == b.value
+    a == b
 }
 
 pub fn find_source(p:studio.Project,s:Source) -> u64 {
-    for i in 0..p.facts.len() { if same_source(source(p.facts[i]),s) { return i } }
+    for i in 0..p.facts.len() {
+        let f = p.facts[i]
+        if f.run_id != s.run_id || f.start != s.start { continue }
+        let chapter_matches = if f.detached_from.is_empty() { f.chapter_id == s.chapter_id } else { f.detached_from == s.chapter_id }
+        if chapter_matches && f.name == s.name && f.category == s.category && f.key == s.key && f.value == s.value { return i }
+    }
     p.facts.len()
 }
 

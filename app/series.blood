@@ -127,7 +127,7 @@ priv fn compare_plan(mut b:Book,disk:app.disk.Bus,id:str) fails {store.Error} {
     if studio.pending_unchanged(b.work.jobs[i]) {
         let n = outline_find(b.work.project,b.work.jobs[i].chapter_id)
         if n >= b.work.project.chapters.len() { fail store.Error { message:"対象の章が見つかりません" } }
-        if fetch_chapters(mut b.work,disk,Action {id:"job-plan-loaded",name:id.clone()},n) { return }
+        if fetch_chapters(mut b.work,disk,Action {id:"job-plan-loaded",name:id.clone()},.One(n)) { return }
         b.work.confirm_text = if b.work.project.chapters[n].body != b.work.jobs[i].source {
             "本文が変更されました。現在の原稿から状態を再生成してください。"
         } else { unchanged_text(b.work.project,n) }

@@ -66,7 +66,7 @@ test "a manuscript click retires only the IME context at the old caret" {
         defer std.os.close(move a)?
         defer std.os.close(move z)?
         let c = app.wire.open(a.borrow().raw_fd())?
-        defer app.wire.close(c)
+        defer app.wire.close(move c)
         let w = app.wire.Window {base:1,shm:2,surface:3,shell:4,top:5,seat:6,cursor_manager:7,input:8,
             data:9,manager:10,viewport:11,fractional:12,width:1200,height:800}
         let b = Book {doc:app.editor.new("海と山。"),field:app.editor.new("")}
@@ -109,7 +109,7 @@ test "a manuscript click retires only the IME context at the old caret" {
 test "clicks and drags in a scrolled input follow the rendered Japanese text" {
     provide {std.sys.Host,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,app.mapgfx.Gpu,app.paint.Cairo,app.wire.Unix,app.keys.Xkb} {
         let c = app.wire.open(-1)?
-        defer app.wire.close(c)
+        defer app.wire.close(move c)
         let w = app.wire.Window {base:1,shm:2,surface:3,shell:4,top:5,seat:6,cursor_manager:7,input:8,
             data:9,manager:10,viewport:11,fractional:12,width:1000,height:720}
         let pixels = app.wire.buffer(w)?
@@ -306,8 +306,9 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
         let button = if e.opcode == 3 { app.wire.arg(e,2) } else { 0u32 }
         let pressed = e.opcode == 3 && app.wire.arg(e,3) != 0
         let delta = if e.opcode == 4 { app.wire.signed(app.wire.arg(e,2)).to_f64() } else { 0.0 }
-        let ctrl = ctl.keyboard != 0 && app.keys.Xkb.active(ctl.keyboard,c"Control",8) > 0
-        let shift = ctl.keyboard != 0 && app.keys.Xkb.active(ctl.keyboard,c"Shift",8) > 0
+        let (ctrl,shift) = if ctl.keyboard is .Some(state) {
+            (app.keys.Xkb.active(state,c"Control",8) > 0,app.keys.Xkb.active(state,c"Shift",8) > 0)
+        } else { (false,false) }
         if map_pointer(mut b,ctl.pointer,e.opcode,button,pressed,delta,ctrl,shift) { return true }
     }
     if e.opcode == 3 && app.wire.arg(e,2) == 273 && app.wire.arg(e,3) != 0 && manuscript(b) {
