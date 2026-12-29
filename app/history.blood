@@ -173,6 +173,13 @@ priv fn record_run(mut s:AppState,disk:app.disk.Bus,run:studio.Generation) {
     if s.project.id == run.project_id { show_history(mut s,run) }
 }
 
+priv fn record_runs(mut s:AppState,disk:app.disk.Bus,move runs:Vec<studio.Generation>) {
+    if runs.len()==1 {record_run(mut s,disk,runs[0]);return}
+    if runs.is_empty() {return}
+    for g in runs {if s.project.id==g.project_id {show_history(mut s,g)}}
+    send_disk(mut s,disk,.HistoryGroup(move runs))
+}
+
 priv fn show_history(mut s:AppState,run:studio.Generation) {
     if s.history_loaded==run.id {s.history_loaded.clear()}
     let _=s.history_deferred.remove(run.id)

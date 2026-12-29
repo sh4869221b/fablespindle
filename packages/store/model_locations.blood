@@ -1,0 +1,142 @@
+namespace store
+
+pub struct ModelLocation {
+    pub path:str
+    pub registered:bool = false
+    pub embedding:bool = false
+    pub projector:bool = false
+    pub available:bool = false
+}
+
+pub struct ModelIdentity {
+    pub old:str
+    pub candidate:str
+    pub comparison:str
+    pub bytes:u64
+    pub device:u64
+    pub inode:u64
+    pub modified:i64
+}
+
+priv fn location_index(mut rows:Vec<ModelLocation>,path:str) -> u64 needs {std.sys.Fs} {
+    if rows.find_index({x=>x.path==path}) is .Some(i) {return i}
+    let available=(try std.sys.Fs.stat(path)).ok() is .Some(info) && info.kind==.File
+    rows.push(ModelLocation {path:path.clone(),available})
+    rows.len()-1
+}
+
+pub fn model_locations(s:ProjectStore) -> Vec<ModelLocation> needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    let prefs=settings(s)?
+    let result=Vec.new<ModelLocation>()
+    for m in prefs.registered {
+        let i=location_index(mut result,m.path)
+        result[i].registered=true
+    }
+    for field in prefs.options {
+        if field.value.is_empty() {continue}
+        if field.key=="Semantic Model" {
+            let i=location_index(mut result,field.value)
+            result[i].embedding=true
+        } else if field.key.starts_with("Image Projector: ") {
+            let i=location_index(mut result,field.value)
+            result[i].projector=true
+        }
+    }
+    result
+}
+
+priv fn same_model_bytes(old:str,new:str,bytes:u64) -> bool needs {std.sys.Fs} fails {std.sys.IoError} {
+    let a=std.sys.Fs.open(old,.Read)?
+    defer std.sys.Fs.close_quiet(move a)
+    let b=std.sys.Fs.open(new,.Read)?
+    defer std.sys.Fs.close_quiet(move b)
+    let offset=0u64
+    while offset<bytes {
+        let size=std.num.min(1_048_576u64,bytes-offset)
+        if !std.bytes.eq(std.sys.Fs.read_exact_at(a,offset,size)?,std.sys.Fs.read_exact_at(b,offset,size)?) {return false}
+        offset+=size
+    }
+    true
+}
+
+pub fn model_identity(old:str,new:str) -> ModelIdentity needs {std.sys.Fs} fails {Error} {
+    try {
+        let info=std.sys.Fs.stat(new)?
+        if info.kind!=.File {fail Error {message:"通常のGGUFファイルを指定してください"}}
+        let comparison="旧ファイルが見つからないため内容の同一性は確認できません"
+        if (try std.sys.Fs.stat(old)).ok() is .Some(original) && original.kind==.File {
+            if original.len!=info.len {comparison="旧ファイルと容量が異なります"}
+            else if original.dev==info.dev && original.inode==info.inode {comparison="同一のファイルです"}
+            else {
+                comparison=if same_model_bytes(old,new,info.len)? {"旧ファイルと全バイトが一致します"} else {"旧ファイルと内容が異なります"}
+            }
+        }
+        ModelIdentity {old:old.clone(),candidate:new.clone(),comparison,bytes:info.len,device:info.dev,inode:info.inode,modified:info.modified.ns}
+    } catch {
+        Error {message}=>fail Error {message},
+        std.sys.IoError {kind,..}=>fail Error {message:"モデルのファイルを確認できません: $kind"}
+    }
+}
+
+pub fn commit_model_relocation(s:ProjectStore,expected:studio.Settings,prefs:studio.Settings,identity:ModelIdentity,
+    expected_jobs:[studio.Job],changed_jobs:[studio.Job]) -> str needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    if std.json.encode(settings(s)?)!=std.json.encode(expected) {
+        fail Error {message:"設定が変わりました。再指定の影響を確認し直してください"}
+    }
+    try {
+        let info=std.sys.Fs.stat(identity.candidate)?
+        if info.kind!=.File || info.len!=identity.bytes || info.dev!=identity.device ||
+            info.inode!=identity.inode || info.modified.ns!=identity.modified {
+            fail Error {message:"検査したモデルファイルが変更されました。再検査してください"}
+        }
+    } catch {
+        Error {message}=>fail Error {message},
+        std.sys.IoError {kind,..}=>fail Error {message:"新しいモデルファイルが見つかりません: $kind"}
+    }
+    let current=jobs(s)?
+    for before in expected_jobs {
+        if !current.any({j=>j.id==before.id && std.json.encode(j)==std.json.encode(before)}) {
+            fail Error {message:"処理状況が変わりました。再指定の影響を確認し直してください"}
+        }
+    }
+    set_settings(s,prefs,changed_jobs)?
+}
+
+test "model relocation rolls back both assignments and job changes if settings write fails" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("model-relocation-atomic")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(std.path.join(tmp.path(),"library"))?
+        let from=std.path.join(tmp.path(),"old.gguf")
+        let to=std.path.join(tmp.path(),"new.gguf")
+        std.sys.write_text(from,"model")?
+        std.sys.Fs.rename(from,to)?
+        let previous=settings(s)?
+        previous.registered=[studio.Model {path:from.clone(),name:"合成"}]
+        previous.default_model=from.clone()
+        let _=set_settings(s,previous)?
+        let p=studio.Project {id:new_id()?,title:"作品"}
+        save(s,p)?
+        let before=studio.Job {id:new_id()?,project_id:p.id.clone(),operation:"本文",status:"Pending",model:from.clone()}
+        update_jobs(s,[before.clone()],[])?
+        let changed=before.clone()
+        changed.status="Paused"
+        studio.set(mut changed.options,"モデル再指定先",to)
+        let next=settings(s)?
+        next.default_model=to.clone()
+        next.registered[0].path=to.clone()
+        let expected=settings(s)?
+        let identity=model_identity(from,to)?
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            sql.exec_script("CREATE TRIGGER reject_relocation BEFORE UPDATE ON settings WHEN NEW.id=1 BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END")?
+        }
+        assert (try commit_model_relocation(s,expected,next,identity,[before.clone()],[changed.clone()])).is_err()
+        assert settings(s)?.default_model==from && jobs(s)?[0].status=="Pending"
+        assert studio.get(jobs(s)?[0].options,"モデル再指定先").is_empty()
+        provide {sql.sqlite.Open(db_path(s),.{})} {sql.exec_script("DROP TRIGGER reject_relocation")?}
+        let _=commit_model_relocation(s,expected,next,identity,[before],[changed])?
+        let reopened=open(s.root)?
+        assert settings(reopened)?.default_model==to && jobs(reopened)?[0].status=="Paused"
+        assert jobs(reopened)?[0].model==from
+    }
+}

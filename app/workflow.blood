@@ -418,6 +418,40 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 b.work.retired_caches=move rows
                 dialog(mut b,"cache-old","旧意味検索索引の確認","",0)
             },
+            .ModelLocations(locations) => {
+                if b.work.nav.dialog=="model-locations-loading" {
+                    b.work.model_locations=move locations
+                    dialog(mut b,"model-locations","モデルの保存先を確認","",0)
+                }
+            },
+            .ModelIdentity {source,inspection,identity} => {
+                if b.work.nav.dialog=="model-relocation-loading" {
+                    try {
+                        b.work.model_relocation=.Some(relocation_preview(b.work,source,inspection,identity)?)
+                        dialog(mut b,"model-relocation-confirm","モデル移動先の確認","",0)
+                    } catch {
+                        store.Error {message}=>{dismiss(mut b);notice(mut b.work,message,true)}
+                    }
+                }
+            },
+            .JobReassigned(job) => {
+                let i=studio.job_index(b.work.jobs,job.id)
+                if i<b.work.jobs.len() {b.work.jobs[i]=move job}
+                b.work.opening=false
+                dismiss(mut b)
+                notice(mut b.work,"ジョブのモデル再指定を保存しました。再開できます。",false)
+            },
+            .ModelRelocated {prefs,jobs,warning} => {
+                if b.work.model_relocation is .Some(plan) && studio.get(b.work.batch_fields,"モデル")==plan.source.path {
+                    studio.set(mut b.work.batch_fields,"モデル",plan.identity.candidate)
+                }
+                b.work.settings=move prefs
+                b.work.jobs=move jobs
+                b.work.model_relocation=.None
+                b.work.opening=false
+                dismiss(mut b)
+                notice(mut b.work,if warning.is_empty() {"モデルの再指定を保存しました"} else {warning.clone()},!warning.is_empty())
+            },
             .SettingsFailed(message) => {
                 b.work.settings_pending-=1
                 if b.work.settings_pending==0 {
@@ -717,6 +751,7 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
     if publication_transfer_action(mut b,disk,cmd)? { return }
     if publishing_action(mut b,cmd)? { return }
     if recovery_action(mut b,mut l,disk,cmd) { return }
+    if relocation_action(mut b,models,disk,cmd)? { return }
     if vision_accept(mut b,disk,cmd)? { return }
     if vision_action(mut b,models,disk,cmd)? { return }
     if models_action(mut b,models,disk,cmd)? { return }
@@ -805,7 +840,10 @@ priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, dis
         b.work.frame.narrow_left = !b.work.frame.narrow_left
         b.work.frame.narrow_right = false
     } else if cmd.id == "stop" {
-        if !b.work.running.is_empty() {
+        if b.work.model.load_kind.is_some() {
+            b.work.queue_active=false
+            app.model.stop(models,mut b.work.model)
+        } else if !b.work.running.is_empty() {
             let _ = jobs_action(mut b,models,disk,Action {id:"job-stop-current"})?
         } else { app.model.stop(models,mut b.work.model) }
     }
@@ -833,6 +871,7 @@ priv fn tick(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk:
     let configuring_vision = b.work.model.status == .Loading && b.work.loading_path.is_empty()
     if app.model.poll(models,mut b.work.model) {
         changed = true
+        relocation_inspected(mut b,disk)
         models_update(mut b.work,disk,configuring_vision)
         semantic_history_update(mut b.work,disk)
         if b.work.model.failure is .Some(error) {

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+if [[ $# == 1 && ( $1 == --install-menu || $1 == --remove-menu ) ]]; then
+    data=${XDG_DATA_HOME:-$HOME/.local/share}
+    if [[ $data != /* ]]; then data=$HOME/.local/share; fi
+    entry="$data/applications/fablespindle.desktop"
+    icon="$data/icons/hicolor/scalable/apps/fablespindle-appimage.svg"
+    marker=X-FableSpindle-AppImage=true
+    if [[ -L $entry || -L $icon || ( -e $icon && ! -e $entry ) ]] ||
+            { [[ -e $entry ]] && ! grep -Fxq "$marker" "$entry"; }; then
+        echo "Another application owns $entry. No changes made." >&2
+        exit 1
+    fi
+    if [[ $1 == --remove-menu ]]; then
+        if [[ -f $entry ]]; then rm -f -- "$icon"; rm -- "$entry"; fi
+        exit
+    fi
+    image=${APPIMAGE:?Run the AppImage directly to register it}
+    if [[ -e /usr/share/applications/fablespindle.desktop ]]; then
+        echo "The system package already provides a menu entry." >&2
+        exit 1
+    fi
+    # Desktop Entry Exec uses both string and argument escaping.
+    for path in "$image" "$data"; do
+        if [[ $path != /* || $path == *[[:cntrl:]]* || $path == *['"\$`']* ]]; then
+            echo "Use an absolute path without control characters, quotes, backslashes, dollars or backticks." >&2
+            exit 1
+        fi
+    done
+    mkdir -p -- "${entry%/*}" "${icon%/*}"
+    temp=$(mktemp "${entry%/*}/.fablespindle.XXXXXXXX")
+    trap 'rm -f -- "$temp"' EXIT
+    while IFS= read -r line; do
+        case $line in
+            Exec=*) printf 'Exec="%s" --appimage-extract-and-run\n' "${image//%/%%}" ;;
+            Icon=*) echo 'Icon=fablespindle-appimage' ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done < "$here/fablespindle.desktop" > "$temp"
+    echo "$marker" >> "$temp"
+    install -m644 "$here/fablespindle.svg" "$icon"
+    chmod 644 "$temp"
+    if ! mv -fT -- "$temp" "$entry"; then
+        if [[ ! -e $entry ]]; then rm -f -- "$icon"; fi
+        exit 1
+    fi
+    exit
+fi
+export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$here/usr/bin/fablespindle" "$@"

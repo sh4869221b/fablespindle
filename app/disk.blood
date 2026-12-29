@@ -51,10 +51,15 @@ pub enum Request {
     RemovedBackups,
     ArchiveWork(str),
     Settings(studio.Settings),
+    ModelLocations,
+    ModelIdentity {source:store.ModelLocation,inspection:app.model.Inspection},
+    CommitModelRelocation(app.ModelRelocation),
+    ReassignJob {previous:studio.Job,next:studio.Job},
     RetiredCaches,
     RegisterRetiredCache(str),
     CleanOldCache(str),
     ReadHistory {project_id:str,id:str},
+    HistoryGroup(Vec<studio.Generation>),
     History(studio.Generation)
 }
 
@@ -88,6 +93,10 @@ pub enum Reply {
     Removed { id:str, works:Vec<studio.Project>, warning:str },
     Preferences {prefs:studio.Settings,warning:str},
     SettingsFailed(str),
+    ModelLocations(Vec<store.ModelLocation>),
+    ModelIdentity {source:store.ModelLocation,inspection:app.model.Inspection,identity:store.ModelIdentity},
+    ModelRelocated {prefs:studio.Settings,jobs:Vec<studio.Job>,warning:str},
+    JobReassigned(studio.Job),
     RetiredCaches(Vec<store.RetiredCache>),
     Recorded,
     Drafted,
@@ -210,9 +219,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             .BatchCreated { id,jobs:store.jobs(s)?,works:store.list(s)? }
         },
         .BeginJob(job) => {
-            if store.recovery(s,job.project_id)?.is_some() { fail store.Error { message:"未保存の下書きを先に確認してください" } }
-            let project = store.load(s,job.project_id)?
-            store.update_jobs(s,[job.clone()],[])?
+            let project=store.begin_job(s,job)?
             if job.stage == "整合性検査" {
                 let next = job.clone()
                 let (findings,coverage) = studio.checks.inspect_with_scope(project)
@@ -378,6 +385,22 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             store.clean_retired_cache(s,path)?
             .RetiredCaches(store.retired_semantic_caches(s)?)
         },
+        .ModelLocations => .ModelLocations(store.model_locations(s)?),
+        .ModelIdentity {source,inspection} => {
+            let identity=store.model_identity(source.path,inspection.path)?
+            .ModelIdentity {source:source.clone(),inspection:inspection.clone(),identity}
+        },
+        .ReassignJob {previous,next} => {
+            if !store.jobs(s)?.any({j=>j.id==previous.id && std.json.encode(j)==std.json.encode(previous)}) {
+                fail store.Error {message:"ジョブの状態が変わりました。再確認してください"}
+            }
+            store.update_jobs(s,[next.clone()],[])?
+            .JobReassigned(next.clone())
+        },
+        .CommitModelRelocation(plan) => {
+            let warning=store.commit_model_relocation(s,plan.expected,plan.prefs,plan.identity,plan.expected_jobs,plan.changed_jobs)?
+            .ModelRelocated {prefs:store.settings(s)?,jobs:store.jobs(s)?,warning}
+        },
         .Settings(prefs) => {
             let warning = store.set_settings(s,prefs)?
             .Preferences {prefs:store.settings(s)?,warning}
@@ -385,6 +408,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         .ReadHistory {project_id,id} => try { .HistoryDetail(store.history_detail(s,id,project_id)?) } catch {
             store.Error {message}=> .HistoryUnavailable {project_id:project_id.clone(),id:id.clone(),message}
         },
+        .HistoryGroup(runs) => {store.record_group(s,runs)?;.Recorded},
         .History(g) => { store.record(s,g)?; .Recorded }
     }
 }

@@ -94,7 +94,7 @@ priv fn access_nodes(b: Book, focus: bool) -> Vec<app.a11y.Node> {
         let height=std.num.max(0.0,std.num.min(r.y+r.h,c.y+c.h)-y)
         let bounds=[(x*zoom).to_i32(),(y*zoom).to_i32(),(width*zoom).to_i32(),(height*zoom).to_i32()]
         let identity=if app.ui.selectable(f,i) {
-            if widget.role==.Paper {"$scope:paper"} else {"$scope:${widget.action}:${widget.index}:${widget.name}:${i}"}
+            if widget.role==.Paper {"$scope:paper"} else {"$scope:${widget.action}:${widget.index}:${if widget.stable_action {""} else {widget.name}}:${i}"}
         } else {""}
         let actionable=!widget.action.is_empty() && widget.action!="paper" && widget.action!="window-move" && widget.action!="window-resize" &&
             widget.role!=.Split && widget.role!=.Paper
@@ -127,8 +127,8 @@ priv fn accessible(mut conn:app.a11y.Connection,focus:bool,mut b:Book,receive:bo
 
 priv fn a11y_status_text(status:app.a11y.Status) -> str {
     match status {
-        .Unavailable => "未接続。読み上げサービスを起動して再接続してください。",
+        .Unavailable => "未接続。読み上げサービスを起動して F12 で再接続してください。",
         .Connected => "専用バスに接続中。位置はウィンドウ内の論理ピクセルで返します。",
-        .Disconnected => "接続が切れました。原稿は編集中のまま保持されています。読み上げサービスを確認して再接続してください。"
+        .Disconnected => "接続が切れました。原稿は編集中のまま保持されています。読み上げサービスを確認して F12 で再接続してください。"
     }
 }

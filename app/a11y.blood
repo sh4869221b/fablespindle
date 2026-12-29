@@ -5,7 +5,8 @@ priv struct Bus { priv raw: u64 }
 @repr(transparent) @derive(Copy)
 priv struct Message { priv raw: u64 }
 
-pub extern service Native {
+// Each sd-bus instance is confined to one thread until ownership is transferred.
+pub shareable extern service Native {
     fn open_user(@ptr mut bus: [u64]) -> i32 = "sd_bus_open_user"
     fn new_bus(@ptr mut bus: [u64]) -> i32 = "sd_bus_new"
     fn set_address(bus: Bus, raw: u64) -> i32 = "sd_bus_set_address"
@@ -124,6 +125,7 @@ pub linear struct Connection {
     priv manuscript: str = "",
     priv status:Status = .Unavailable,
     priv next_node:u64 = 0,
+    priv reconnecting:bool = false,
 }
 
 // AT-SPI text offsets count Unicode code points, not UTF-8 bytes.
@@ -407,7 +409,7 @@ pub fn init() -> Connection needs { Native, std.sys.Stdio } {
 }
 
 pub fn close(move connection: Connection) needs { Native } {
-    let Connection { bus, nodes: _, manuscript: _, status:_, next_node:_ } = move connection
+    let Connection { bus, .. } = move connection
     if bus is .Some(handle) { let _ = Native.unref(handle) }
 }
 
@@ -503,15 +505,58 @@ priv fn text_events(bus: Bus, previous: Node, node: Node, before: str, after: st
 
 pub fn status(connection:Connection) -> Status { connection.status }
 
-pub fn retry(mut connection:Connection) needs {Native} {
-    if connection.bus.is_some() { return }
-    let connected:Option<Bus> = try connect()
+// The worker only discovers and embeds a new bus. The UI owns every bus
+// after receiving it, and never waits for discovery or registry replies.
+pub struct Reconnect {
+    priv requests:std.sync.Channel<bool>,
+    priv results:std.sync.Channel<Option<Bus>>,
+}
+
+pub fn reconnect_bus() -> Reconnect {
+    Reconnect {requests:std.sync.Channel.new<bool>(1),results:std.sync.Channel.new<Option<Bus>>(1)}
+}
+
+pub fn shutdown_reconnect(worker:Reconnect) {
+    worker.requests.close()
+    // The result channel remains open until the worker has joined.
+}
+
+pub fn release_reconnect(move worker:Reconnect) needs {Native} {
+    let Reconnect {requests,results}=move worker
+    if results.try_recv() is .Ok(.Some(bus)) {let _=Native.unref(bus)}
+    std.sync.Channel.release(move requests)
+    std.sync.Channel.release(move results)
+}
+
+pub fn reconnect_worker(worker:Reconnect) needs {Native} {
+    loop {
+        let .Ok(_) = try worker.requests.recv() else {break}
+        if worker.requests.is_closed() {break}
+        let connected:Option<Bus>=try connect()
+        if !worker.results.try_send(connected).is_ok() {
+            if connected is .Some(bus) {let _=Native.unref(bus)}
+        }
+    }
+}
+
+pub fn reconnecting(connection:Connection) -> bool {connection.reconnecting}
+
+pub fn retry(mut connection:Connection, worker:Reconnect) {
+    if connection.bus.is_some() || connection.reconnecting {return}
+    connection.reconnecting=worker.requests.try_send(true).is_ok()
+}
+
+pub fn poll_retry(mut connection:Connection, worker:Reconnect) -> Option<bool> {
+    let .Ok(connected)=worker.results.try_recv() else {return .None}
+    connection.reconnecting=false
     if connected is .Some(bus) {
         connection.bus=.Some(bus)
         connection.status=.Connected
         connection.nodes.clear()
         connection.manuscript.clear()
+        return .Some(true)
     }
+    .Some(false)
 }
 
 pub fn process(mut connection: Connection, move nodes: Vec<Node>, manuscript: str, receive:bool) -> Option<Request> needs { Native, std.sys.Stdio } {

@@ -3,7 +3,7 @@ namespace inference
 pub bundle Native = { Llama, std.Unsafe, std.mem.Arena }
 
 @derive(Copy, Eq, Show)
-pub enum ErrorKind { Model, Memory, Context, OutputLimit, Busy, Settings, Generation, Timeout, Unsupported, Corrupt }
+pub enum ErrorKind { Model, Memory, Context, OutputLimit, Busy, Settings, Generation, Timeout, Unsupported, Corrupt, Cancelled }
 @derive(Show)
 pub struct Error { pub message: str, pub kind: ErrorKind = .Generation }
 pub struct Options {
@@ -157,8 +157,43 @@ pub fn close(mut engine: Engine) needs { Native } {
     }
 }
 
+// The callback runs synchronously within llama.cpp. The opaque shared box
+// belongs to the worker bus and is retired only after the worker has joined.
+@derive(Copy)
+pub struct LoadProgress {
+    pub percent:i32 = -1
+    pub stopped:bool = false
+}
+
+pub fn load_control() -> u64 { std.hot.box_new_shared(LoadProgress {}) }
+pub fn release_load_control(control:u64) { std.hot.box_drop<LoadProgress>(control) }
+pub fn reset_load_control(control:u64) {
+    std.hot.with_box_mut<LoadProgress,()>(control,{mut state=>state=LoadProgress {}})
+}
+pub fn reset_load_percent(control:u64) {
+    while std.hot.try_with_box_mut<LoadProgress,()>(control,{mut state=>state.percent=-1}).is_none() {}
+}
+pub fn request_load_stop(control:u64) -> bool {
+    std.hot.try_with_box_mut<LoadProgress,()>(control,{mut state=>state.stopped=true}).is_some()
+}
+pub fn load_progress(control:u64) -> Option<LoadProgress> {
+    std.hot.try_with_box<LoadProgress,LoadProgress>(control,{state=>state})
+}
+
+priv fn check_load_stop(control:u64) fails {Error} {
+    if control!=0 && load_progress(control) is .Some(state) && state.stopped {
+        fail Error {kind:.Cancelled,message:"モデルの読み込みを停止しました"}
+    }
+}
+
 @c_fn("fablespindle_quiet_progress")
-fn quiet_progress(_value: f32, _data: u64) -> bool { true }
+fn quiet_progress(value:f32,control:u64) -> bool {
+    if control==0 {return true}
+    std.hot.try_with_box_mut<LoadProgress,bool>(control,{mut state=>
+        if std.f32.is_finite(value) {state.percent=std.num.max(state.percent,(std.f32.clamp(value,0.0,1.0)*100.0).to_i32())}
+        !state.stopped
+    }) ?? true
+}
 
 fn meta(model: Model, key: std.ffi.CStr) -> str needs { Llama } fails { std.Malformed } {
     let buf = Vec.filled<u8>(1024, 0)
@@ -176,8 +211,10 @@ pub fn load_model(mut engine: Engine, selected: str, path: str) needs { Native, 
     load_device(mut engine,selected,path,0)?
 }
 
-pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64) needs {Native,std.sys.Fs,std.sys.Stdio} fails {Error} {
+pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64,control:u64=0) needs {Native,std.sys.Fs,std.sys.Stdio} fails {Error} {
+    check_load_stop(control)?
     unload_model(mut engine)?
+    check_load_stop(control)?
     if selected == "fake" {
         engine.info = .Some(Capabilities {
             backend: "fake", device: "偽推論", model_name: "決定的偽推論",
@@ -208,6 +245,7 @@ pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64) needs {Nat
         }
         let params = Llama.model_params()
         params.progress_callback = Llama.quiet_load().raw()
+        params.progress_callback_user_data=control
         params.split_mode = 0
         params.n_gpu_layers = if gpu { -1 } else { 0 }
         // Device list is consumed synchronously by llama_model_load_from_file.
@@ -218,11 +256,14 @@ pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64) needs {Nat
         ptr.write(if gpu { dev.raw } else { 0 })
         ptr.write_at(1,0)
         params.devices = devices
+        check_load_stop(control)?
         let .Some(model) = Llama.load(std.ffi.CStr.from_str(path)?, move params) else {
+            check_load_stop(control)?
             fail Error { kind: .Model, message: "モデルを読み込めません" }
         }
         engine.model = .Some(model)
         errdefer release_model(mut engine)
+        check_load_stop(control)?
         if gpu { engine.gpu_device = .Some(dev) }
         let architecture = meta(model,c"general.architecture")?
         if architecture != "gemma4" || Llama.model_context(model) <= 0 {
@@ -238,6 +279,7 @@ pub fn load_device(mut engine:Engine,selected:str,path:str,index:u64) needs {Nat
             model_bytes:file_size, kv_bytes_per_token:kv,
             max_sessions: if gpu && kv != 0 && total>0 { 4u64 } else { 1u64 }
         })
+        check_load_stop(control)?
     } catch {
         Error { message, kind } => fail Error { message, kind },
         ProbeError { message, .. } => fail Error { kind: .Model, message },

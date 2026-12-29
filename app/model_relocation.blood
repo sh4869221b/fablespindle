@@ -1,0 +1,245 @@
+namespace app
+
+pub struct ModelRelocation {
+    pub source:store.ModelLocation
+    pub inspection:app.model.Inspection
+    pub identity:store.ModelIdentity
+    pub expected:studio.Settings
+    pub prefs:studio.Settings
+    pub expected_jobs:Vec<studio.Job> = []
+    pub changed_jobs:Vec<studio.Job> = []
+    pub effects:Vec<str> = []
+    pub warning:str = ""
+}
+
+priv fn model_location_effects(p:studio.Settings,source:store.ModelLocation) -> Vec<str> {
+    let effects=Vec.new<str>()
+    if source.registered {effects.push("登録情報と選択バックエンド")}
+    if p.default_model==source.path {effects.push("既定モデル")}
+    for use in studio.profiles.uses() {
+        if studio.profiles.assigned(p,use)==source.path {effects.push("用途: $use")}
+    }
+    for field in p.options {
+        if field.key=="Semantic Model" && field.value==source.path {effects.push("意味検索の埋め込みモデル")}
+        if field.key=="Image Projector: ${source.path}" {effects.push("画像プロジェクター: ${field.value}")}
+        else if field.key.starts_with("Image Projector: ") && field.value==source.path {
+            effects.push("画像の組み合わせ: ${field.key[17..]}")
+        }
+    }
+    for template in p.batch_templates {
+        if studio.get(template.fields,"モデル")==source.path {effects.push("一括制作テンプレート: ${template.name}")}
+    }
+    effects
+}
+
+priv fn relocation_job(s:AppState,j:studio.Job,source:store.ModelLocation,identity:store.ModelIdentity) -> Option<studio.Job> {
+    if j.status is "Completed" | "Cancelled" || j.kind is "Export" | "MapExport" {return .None}
+    let role=""
+    if j.model==source.path || job_model(s,j)==source.path {role="model"}
+    else if source.projector && studio.get(j.options,"画像プロジェクター")==source.path {role="projector"}
+    else if source.embedding && semantic_enabled(s) {role="embedding"}
+    if role.is_empty() {return .None}
+    let updated=j.clone()
+    studio.set(mut updated.options,"モデル再指定対象",role)
+    studio.set(mut updated.options,"モデル再指定元",source.path)
+    studio.set(mut updated.options,"モデル再指定先",identity.candidate)
+    if updated.status=="Pending" {updated.status="Paused"}
+    updated.error="モデルを再指定したため、再開前に処理状況で実行条件を確認してください。"
+    .Some(updated)
+}
+
+priv fn relocation_preview(s:AppState,source:store.ModelLocation,inspection:app.model.Inspection,identity:store.ModelIdentity) -> ModelRelocation fails {store.Error} {
+    if source.path!=identity.old || inspection.path!=identity.candidate || inspection.bytes!=identity.bytes {
+        fail store.Error {message:"モデルファイルが変わりました。検査し直してください"}
+    }
+    if identity.old==identity.candidate {fail store.Error {message:"現在と同じモデルのパスです"}}
+    let p=s.settings.clone()
+    if source.registered && p.registered.any({m=>m.path==identity.candidate && m.path!=source.path}) {
+        fail store.Error {message:"別のモデルとして登録済みのパスです。重複する参照を確認してください"}
+    }
+    if source.projector && (source.registered || source.embedding) {
+        fail store.Error {message:"同じファイルが画像と別用途に指定されています。用途の設定を確認してください"}
+    }
+    if source.registered && !studio.get(p.options,"Image Projector: ${source.path}").is_empty() &&
+        !studio.get(p.options,"Image Projector: ${identity.candidate}").is_empty() {
+        fail store.Error {message:"新しいモデルのパスにも画像プロジェクターの設定があります。組み合わせを確認してください"}
+    }
+    let warning=identity.comparison.clone()
+    if source.registered {
+        let .Some(index)=p.registered.find_index({m=>m.path==source.path}) else {fail store.Error {message:"登録情報が変更されています"}}
+        let previous=p.registered[index]
+        let new_model=studio.Model {path:inspection.path.clone(),name:if inspection.info.model_name.is_empty() {previous.name.clone()} else {inspection.info.model_name.clone()},
+            backend:previous.backend.clone(),architecture:inspection.info.architecture.clone(),quantization:inspection.info.quantization.clone(),
+            context:inspection.info.context,bytes:inspection.bytes}
+        if p.default_model==source.path && !profile_supported(new_model,"執筆") {
+            fail store.Error {message:"既定の文章生成モデルの用途に適合しません"}
+        }
+        for use in studio.profiles.uses() {
+            if studio.profiles.assigned(p,use)==source.path && !profile_supported(new_model,use) {
+                fail store.Error {message:"再指定したモデルは用途 $use に適合しません"}
+            }
+        }
+        for template in p.batch_templates {
+            if studio.get(template.fields,"モデル")==source.path && !profile_supported(new_model,"一括制作") {
+                fail store.Error {message:"一括制作テンプレートの用途に適合しません"}
+            }
+        }
+        if previous.architecture!=new_model.architecture || previous.quantization!=new_model.quantization ||
+            previous.bytes!=new_model.bytes || previous.context!=new_model.context || previous.name!=new_model.name {
+            warning.push("\n登録済みの構造・量子化・容量・文脈量・名称の情報と一致しない項目があります。別モデルの可能性があります。")
+        }
+        p.registered[index]=move new_model
+    }
+    let effects=model_location_effects(s.settings,source)
+    if p.default_model==source.path {p.default_model=identity.candidate.clone()}
+    for use in studio.profiles.uses() {
+        let key=studio.profiles.model_key(use)
+        if studio.get(p.options,key)==source.path {studio.set(mut p.options,key,identity.candidate)}
+    }
+    if studio.get(p.options,"Semantic Model")==source.path {
+        studio.set(mut p.options,"Semantic Model",identity.candidate)
+        warning.push("\n埋め込みメタデータを検査しました。変更後は既存の索引を新しいモデルの情報に応じて再構築します。")
+    }
+    for field in mut p.options {
+        if field.key=="Image Projector: ${source.path}" {
+            field.key="Image Projector: ${identity.candidate}"
+            warning.push("\n画像プロジェクターの組み合わせを引き継ぎます。実行前に対応能力を再確認してください。")
+        } else if field.key.starts_with("Image Projector: ") && field.value==source.path {
+            field.value=identity.candidate.clone()
+            warning.push("\n画像プロジェクターの組み合わせが変更されます。実際のロードで適合を再確認してください。")
+        }
+    }
+    for template in mut p.batch_templates {
+        if studio.get(template.fields,"モデル")==source.path {studio.set(mut template.fields,"モデル",identity.candidate)}
+    }
+    let result=ModelRelocation {source:source.clone(),inspection:inspection.clone(),identity:identity.clone(),expected:s.settings.clone(),prefs:move p,
+        effects:move effects,warning:move warning}
+    for job in s.jobs {
+        if relocation_job(s,job,source,identity) is .Some(next) {
+            if job.status=="Running" {fail store.Error {message:"対象のジョブを停止してから再指定してください"}}
+            if !studio.get(job.options,"モデル再指定先").is_empty() {fail store.Error {message:"先に対象ジョブの以前の再指定を確認してください"}}
+            result.expected_jobs.push(job.clone())
+            result.changed_jobs.push(move next)
+        }
+    }
+    result
+}
+
+priv fn relocation_overlay(mut f:app.ui.Frame,s:AppState,mut y:f64) -> bool {
+    if s.nav.dialog=="model-locations-loading" {paragraph(mut f,.Overlay,mut y,"保存済みのモデルファイルを確認中…")}
+    else if s.nav.dialog=="model-locations" {
+        paragraph(mut f,.Overlay,mut y,"登録情報を維持したまま移動後のローカルGGUFを指定できます。")
+        for i in 0..s.model_locations.len() {
+            let location=s.model_locations[i]
+            caption(mut f,.Overlay,mut y,if location.available {"利用可能"} else {"ファイルが見つかりません"})
+            paragraph(mut f,.Overlay,mut y,location.path)
+            for use in model_location_effects(s.settings,location) {paragraph(mut f,.Overlay,mut y,use)}
+            row(mut f,.Overlay,mut y,36.0,card_item(.Button,"移動先を指定…","","model-location-select",i))
+        }
+    } else if s.nav.dialog=="model-relocation-loading" {
+        paragraph(mut f,.Overlay,mut y,"新しいGGUFと旧ファイルの情報を検査しています…")
+    } else if s.nav.dialog=="model-relocation-confirm" {
+        if s.model_relocation is .Some(plan) {
+            paragraph(mut f,.Overlay,mut y,"元のパス: ${plan.source.path}\n新しいパス: ${plan.identity.candidate}")
+            paragraph(mut f,.Overlay,mut y,"${plan.inspection.info.model_name} · ${plan.inspection.info.architecture} · ${plan.inspection.info.quantization}\n容量: ${plan.identity.bytes} バイト · 文脈量: ${plan.inspection.info.context}")
+            paragraph(mut f,.Overlay,mut y,plan.warning)
+            caption(mut f,.Overlay,mut y,"変更する保存済みの割り当て")
+            for effect in plan.effects {paragraph(mut f,.Overlay,mut y,effect)}
+            if !plan.changed_jobs.is_empty() {
+                caption(mut f,.Overlay,mut y,"再開前に再指定が必要なジョブ")
+                for job in plan.changed_jobs {paragraph(mut f,.Overlay,mut y,"${job.operation} · ${job.status} · ${job.id}")}
+            }
+            paragraph(mut f,.Overlay,mut y,"環境設定を保存します。過去の生成履歴とジョブの元のモデル指定は保持します。")
+            button(mut f,.Overlay,mut y,"モデルの再指定を保存","model-relocation-confirm",true)
+        }
+    } else if s.nav.dialog=="job-model-confirm" {
+        let i=studio.job_index(s.jobs,s.nav.key)
+        if i<s.jobs.len() {
+            let job=s.jobs[i]
+            paragraph(mut f,.Overlay,mut y,"${job.operation} · ${job.id}")
+            paragraph(mut f,.Overlay,mut y,"以前の指定: ${studio.get(job.options,"モデル再指定元")}\n新しい指定: ${studio.get(job.options,"モデル再指定先")}")
+            paragraph(mut f,.Overlay,mut y,"このジョブのモデル指定を変更します。過去の生成履歴、原稿、完了済みの処理は保持します。")
+            button(mut f,.Overlay,mut y,"実行条件の変更を保存する","job-reassign-confirm",true)
+        }
+    } else {return false}
+    true
+}
+
+priv fn relocation_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Action) -> bool needs {std.sys.Fs} fails {store.Error} {
+    if cmd.id=="model-locations" {
+        if !safe_switch(mut b.work) {return true}
+        notice(mut b.work,"モデルの保存先を確認中…",false)
+        dialog(mut b,"model-locations-loading","モデルの保存先を確認","",0)
+        send_disk(mut b.work,disk,.ModelLocations)
+    } else if cmd.id=="model-location-select" {
+        if cmd.index>=b.work.model_locations.len() {return true}
+        let source=b.work.model_locations[cmd.index]
+        b.work.relocation_source=.Some(source.clone())
+        input(mut b,"移動したGGUFのパス","model-relocate",cmd.index,source.path)
+    } else if cmd.id=="apply" && b.work.nav.key=="model-relocate" {
+        if !safe_switch(mut b.work) {return true}
+        let .Some(source)=b.work.relocation_source else {return true}
+        if b.work.loaded_path==source.path || b.work.loading_path==source.path || b.work.model.embedding_path==source.path ||
+            (b.work.model.loaded is .Some(info) && info.projector_path==source.path) {
+            fail store.Error {message:"関連するモデルをアンロードしてから再指定してください"}
+        }
+        let path=b.field.body.trim()
+        if !std.text.lower(path).ends_with(".gguf") {fail store.Error {message:"GGUFファイルを指定してください"}}
+        let full=try {std.sys.Fs.resolve(path)?} catch {
+            std.sys.IoError {..}=>fail store.Error {message:"モデルのパスを解決できません"}
+        }
+        if full==source.path {fail store.Error {message:"移動先の異なるパスを選択してください"}}
+        let request:app.model.Request=if source.projector {.InspectProjector(full)} else if source.embedding {.InspectEmbedding(full)} else {.Inspect(full)}
+        if !app.model.submit(models,mut b.work.model,request) {fail store.Error {message:"モデル処理の終了をお待ちください"}}
+        notice(mut b.work,"GGUFを検査中…",false)
+        b.work.relocation_inspecting=true
+        b.work.model_relocation=.None
+        dialog(mut b,"model-relocation-loading","GGUFを検査中","",0)
+    } else if cmd.id=="model-relocation-confirm" && b.work.nav.dialog=="model-relocation-confirm" {
+        if !safe_switch(mut b.work) {return true}
+        if b.work.model_relocation is .Some(plan) {
+            b.work.opening=true
+            send_disk(mut b.work,disk,.CommitModelRelocation(plan.clone()))
+        }
+    } else {return false}
+    true
+}
+
+priv fn relocation_inspected(mut b:Book,disk:app.disk.Bus) {
+    if !b.work.relocation_inspecting {return}
+    if b.work.model.inspected is .Some(info) {
+        let inspected=info.clone()
+        b.work.model.inspected=.None
+        b.work.relocation_inspecting=false
+        if b.work.nav.dialog!="model-relocation-loading" {return}
+        if b.work.relocation_source is .Some(source) {
+            send_disk(mut b.work,disk,.ModelIdentity {source:source.clone(),inspection:move inspected})
+        }
+    } else if b.work.model.failure.is_some() {
+        b.work.relocation_inspecting=false
+        if b.work.nav.dialog=="model-relocation-loading" {dismiss(mut b)}
+    }
+}
+
+
+priv fn reassign_job(s:AppState,j:studio.Job) -> studio.Job fails {store.Error} {
+    let role=studio.get(j.options,"モデル再指定対象")
+    let path=studio.get(j.options,"モデル再指定先")
+    if role.is_empty() || path.is_empty() {fail store.Error {message:"再指定するモデルがありません"}}
+    let next=j.clone()
+    if role=="model" {
+        let .Some(model)=s.settings.registered.find({m=>m.path==path}) else {fail store.Error {message:"再指定先のモデルが登録されていません"}}
+        if !profile_supported(model,studio.profiles.purpose(j)) {fail store.Error {message:"ジョブの用途に適合しません"}}
+        next.model=path.clone()
+    } else if role=="projector" {
+        if studio.get(s.settings.options,"Image Projector: ${j.model}")!=path {
+            fail store.Error {message:"ジョブの画像プロジェクターの組み合わせを環境設定で確認してください"}
+        }
+        studio.set(mut next.options,"画像プロジェクター",path)
+    } else if role=="embedding" {
+        if semantic_model(s)!=path {fail store.Error {message:"意味検索の埋め込みモデルを確認してください"}}
+    } else {fail store.Error {message:"再指定の対象を確認できません"}}
+    next.options.retain({x=>!(x.key is "モデル再指定対象" | "モデル再指定元" | "モデル再指定先")})
+    next.error=""
+    next
+}

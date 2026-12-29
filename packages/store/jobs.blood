@@ -19,6 +19,32 @@ pub fn update_jobs(s:ProjectStore,changed:[studio.Job],removed:[str])
     } catch { e => fail Error { message:"処理状況を保存できませんでした $e" } }
 }
 
+// The worker first checks the recovery draft and loads the saved work.
+// Reuse the same verified writer connection to publish the running job.
+pub fn begin_job(s:ProjectStore,j:studio.Job) -> studio.Project needs {std.sys.Fs,std.sys.Clock} fails {Error} {
+    try {
+        provide {sql.sqlite.Open(db_path(s),.{})} {
+            let recovery=try {read_recovery(j.project_id)?} catch {
+                Error {message}=>fail Error {message},
+                std.json.Bad {at,..}=>fail Error {message:"下書きデータが不正です: ${at}"},
+                e=>fail Error {message:"下書きを読み込めませんでした: ${e}"}
+            }
+            if recovery.is_some() {fail Error {message:"未保存の下書きを先に確認してください"}}
+            let (p,_)=try {catalogued_project(j.project_id,.All)?} catch {
+                Error {message}=>fail Error {message},
+                std.json.Bad {at,..}=>fail Error {message:"構造化データが不正です: ${at}"},
+                e=>fail Error {message:"作品を読み込めませんでした: ${j.project_id}: ${e}"}
+            }
+            sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+            sql.tx_write(|mut tx:sql.Tx| -> () {put_job(mut tx,j)?})?
+            p
+        }
+    } catch {
+        Error {message}=>fail Error {message},
+        e=>fail Error {message:"処理状況を保存できませんでした $e"}
+    }
+}
+
 pub fn jobs(s:ProjectStore) -> Vec<studio.Job> needs { std.sys.Fs,std.sys.Clock } fails { Error } {
     try {
         provide { sql.sqlite.Open(db_path(s),.{}) } {

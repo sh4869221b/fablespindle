@@ -23,7 +23,10 @@ fn gguf_number(gguf: Gguf, key: std.ffi.CStr) -> Option<u32> needs { Llama } fai
 }
 
 // Metadata and tensor descriptors are read without allocating or reading model tensors.
-pub fn inspect(path: str) -> Capabilities needs { Native, std.sys.Fs } fails { Error } {
+@derive(Copy,Eq)
+pub enum InspectKind { Language, Projector, Embedding }
+
+pub fn inspect(path: str, mode:InspectKind=.Language) -> Capabilities needs { Native, std.sys.Fs } fails { Error } {
     try {
         let file = std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?
         if file.kind != .File { fail Error { kind: .Model, message: "モデルファイルを選んでください" } }
@@ -54,11 +57,24 @@ pub fn inspect(path: str) -> Capabilities needs { Native, std.sys.Fs } fails { E
         }
         let architecture = gguf_text(gguf,c"general.architecture")?
         if architecture.is_empty() { fail Error { kind: .Unsupported, message: "GGUF にモデルアーキテクチャがありません" } }
+        if mode==.Projector && (architecture!="clip" || gguf_text(gguf,c"clip.vision.projector_type")?!="gemma4v" ||
+            (gguf_number(gguf,c"clip.vision.projection_dim")? ?? 0u32)==0) {
+            fail Error {kind:.Unsupported,message:"Gemma 4 画像プロジェクター用GGUFの構造を確認できません"}
+        }
         let key = std.ffi.CStr.from_str("${architecture}.context_length")?
         let context = gguf_number(gguf,key)? ?? 0u32
-        if context == 0 { fail Error { kind: .Unsupported, message: "GGUF に言語モデルのコンテキスト長がありません" } }
-        let kind = gguf_number(gguf,c"general.file_type")?
-        let quantization = if kind is .Some(value) {
+        if mode!=.Projector && context == 0 { fail Error { kind: .Unsupported, message: "GGUF に言語モデルのコンテキスト長がありません" } }
+        if mode==.Embedding {
+            if architecture!="bert" {fail Error {kind:.Unsupported,message:"意味検索は検証済みの E5/BERT エンコーダーに対応します"}}
+            let basename=std.text.lower(gguf_text(gguf,c"general.basename")?)
+            let name=std.text.lower(gguf_text(gguf,c"general.name")?)
+            if (!basename.contains("e5") && !name.contains("e5")) ||
+                (gguf_number(gguf,c"bert.pooling_type")? ?? 0u32)!=1 || context<500 {
+                fail Error {kind:.Unsupported,message:"E5 の mean pooling 対応 GGUF を指定してください"}
+            }
+        }
+        let file_type = gguf_number(gguf,c"general.file_type")?
+        let quantization = if file_type is .Some(value) {
             if value > 2147483647u32 { fail Error { kind: .Unsupported, message: "未対応の GGUF 量子化形式です" } }
             let name = quantization_name(value.to_i32())?
             if name == "unknown, may not work" { fail Error { kind: .Unsupported, message: "未対応の GGUF 量子化形式です" } }

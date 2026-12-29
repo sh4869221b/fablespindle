@@ -1,0 +1,15 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=FableSpindle
+GenericName=Novel editor
+GenericName[ja]=小説エディター
+Comment=Write and publish novels from a local library
+Comment[ja]=本棚で作品を管理し、執筆・出版します
+Exec=fablespindle
+Icon=fablespindle
+StartupWMClass=fablespindle
+Terminal=false
+Categories=Office;WordProcessor;
+Keywords=novel;writing;EPUB;
+Keywords[ja]=小説;執筆;原稿;出版;

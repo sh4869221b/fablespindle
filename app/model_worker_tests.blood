@@ -74,3 +74,67 @@ test "inspection failure preserves the loaded session for subsequent generation"
         }
     }
 }
+
+test "model loading cancellation before execution preserves the old model and a completed load can be reused" {
+    provide {std.sys.Host,inference.Llama,std.Unsafe,std.mem.Arena} {
+        let b=bus()
+        defer release(move b)
+        let engine=inference.new()
+        defer inference.close(mut engine)
+        inference.load_model(mut engine,"fake","")?
+        let m=Manager {loaded:inference.live_capabilities(engine),status:.Ready}
+        assert submit(b,mut m,.Load {backend:"fake",path:"synthetic",device:0})
+        assert m.load_kind==.Some(.Model) && m.load_target=="synthetic" && m.load_percent==-1
+        stop(b,mut m)
+        assert m.status==.Stopping && busy(m)
+        let .Ok(req)=b.requests.try_recv() else {assert false;return}
+        let event=execute(b,mut engine,req)?
+        assert event is .LoadCancelled(.Some(_))
+        assert b.updates.try_send(move event).is_ok()
+        assert poll(b,mut m) && m.status==.Ready && m.load_cancelled && m.loaded.is_some()
+        assert submit(b,mut m,.Load {backend:"fake",path:"synthetic",device:0})
+        let .Ok(second)=b.requests.try_recv() else {assert false;return}
+        let event=execute(b,mut engine,second)?
+        assert event is .Loaded(_)
+        assert b.updates.try_send(move event).is_ok()
+        // The worker finished before the user's request arrived. The completed
+        // load remains usable rather than reporting an invented cancellation.
+        stop(b,mut m)
+        assert poll(b,mut m) && !m.load_cancelled && m.status==.Ready && !busy(m)
+        assert inference.generate(mut engine,"test",inference.Options {fake_text:["海"]})?=="海"
+    }
+}
+
+namespace app
+
+test "closing during model loading pauses the associated job and releases its work lock" {
+    provide {std.sys.Host,app.mapgfx.Cairo,inference.Llama,std.Unsafe,std.mem.Arena} {
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.project=studio.Project {id:"p",title:"試験"}
+        let job=studio.Job {id:"j",project_id:"p",kind:"Analyze",operation:"本文解析",status:"Running",attempts:1}
+        b.work.jobs=[job.clone()]
+        b.work.working=[Work {project:b.work.project.clone(),job:job.clone()}]
+        b.work.locked=["p"]
+        b.work.running="j"
+        b.work.model_job="j"
+        b.work.queue_active=true
+        b.work.loading_path="synthetic"
+        assert app.model.submit(models,mut b.work.model,.Load {backend:"fake",path:"synthetic",device:0})
+        let l=app.layout.Layout {}
+        request_quit(mut b)
+        let _=tick(mut b,mut l,models,disk)
+        assert app.model.busy(b.work.model) && b.work.model.status==.Stopping
+        let engine=inference.new()
+        defer inference.close(mut engine)
+        app.model.answer(models,mut engine,"")?
+        assert tick(mut b,mut l,models,disk)
+        assert b.work.quitting && !app.model.busy(b.work.model)
+        assert b.work.jobs[0].status=="Paused" && b.work.jobs[0].attempts==0
+        assert b.work.locked.is_empty() && b.work.working.is_empty() && b.work.model_job.is_empty()
+        assert !b.work.queue_active && b.work.loading_path.is_empty()
+    }
+}

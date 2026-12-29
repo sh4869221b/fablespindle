@@ -1,0 +1,54 @@
+namespace store
+
+test "job admission preserves the running checkpoint only when the saved work is readable and has no draft" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("job-admission-connection")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(tmp.path())?
+        let p=studio.Project {id:new_id()?,title:"合成作品",chapters:[studio.Chapter {id:"a",title:"一章",body:"原稿"}]}
+        save(s,p)?
+        let queued=studio.Job {id:new_id()?,project_id:p.id.clone(),operation:"本文",status:"Pending"}
+        update_jobs(s,[queued.clone()],[])?
+        let running=queued.clone()
+        running.status="Running"
+        draft(s,p)?
+        assert (try begin_job(s,running)).is_err()
+        assert jobs(s)?[0].status=="Pending" && recovery(s,p.id)?.is_some()
+        discard_draft(s,p.id)?
+        assert begin_job(s,running)?.chapters[0].body=="原稿"
+        assert jobs(s)?[0].status=="Running"
+        update_jobs(s,[queued],[])?
+        let folder=std.path.join(project_dir(s,p.id)?,"manuscript")
+        let file=std.sys.Fs.list(folder)?[0].name.clone()
+        std.sys.Fs.remove(std.path.join(folder,file))?
+        assert (try begin_job(s,running)).is_err()
+        assert jobs(s)?[0].status=="Pending"
+    }
+}
+
+test "grouped generation writes preserve independent commits and history headers when one row fails" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("history-group-connection")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(tmp.path())?
+        let p=studio.Project {id:new_id()?,title:"作品"}
+        save(s,p)?
+        let first=studio.Generation {id:"first",project_id:p.id.clone(),operation:"本文",status:"生成中",output:"一"}
+        let invalid=studio.Generation {id:"invalid",project_id:"missing-project",operation:"本文",status:"生成中"}
+        let last=studio.Generation {id:"last",project_id:p.id.clone(),operation:"章要約",status:"生成完了",output:"二"}
+        assert (try record_group(s,[first.clone(),invalid,last.clone()])).is_err()
+        let reopened=open(tmp.path())?
+        assert history(reopened,p.id)?.len()==2
+        assert history_detail(reopened,first.id,p.id)?.output=="一"
+        assert history_detail(reopened,last.id,p.id)?.output=="二"
+        let updated=first.clone()
+        updated.status="採用"
+        updated.output="改稿"
+        record_group(reopened,[updated,last])?
+        let catalogue=history_catalogue(reopened,p.id)?
+        assert catalogue.rows.len()==2 && catalogue.deferred.len()==2
+        assert catalogue.rows[0].status=="採用"
+        assert history_detail(reopened,first.id,p.id)?.output=="改稿"
+        assert rescue_catalogue(tmp.path())?.warning.is_empty()
+    }
+}
