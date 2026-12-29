@@ -1,0 +1,74 @@
+namespace storage
+
+priv fn validation_tool(program:str,args:[str],directory:str="") -> std.sys.Output
+    needs {std.sys.Process} fails {std.sys.IoError} {
+    let command=std.sys.command(program)
+    command.args=args.to_vec()
+    command.cwd=directory.clone()
+    command.stdout=.Capture
+    command.stderr=.Capture
+    command.timeout_ns=60000000000
+    std.sys.Process.run_status(command)?
+}
+
+priv fn checked_output(result:std.sys.Output,description:str)
+    needs {std.sys.Stdio} fails {store.Error} {
+    if !result.stderr.is_empty() { std.sys.Stdio.eprintln(result.stderr) }
+    if !result.stdout.is_empty() { std.sys.Stdio.eprintln(result.stdout) }
+    if result.timed_out || result.status!=(.Code {code:0}) {
+        fail store.Error {message:"$description に失敗しました"}
+    }
+}
+
+priv fn validate_book(book:str,java:str,checker:str) needs {std.sys.Process,std.sys.Stdio}
+    fails {store.Error,std.sys.IoError} {
+    checked_output(validation_tool("unzip",["-tq",book.clone()])?,"ZIP の検査")?
+    let mime=validation_tool("unzip",["-p",book.clone(),"mimetype"])?
+    if mime.status!=(.Code {code:0}) || mime.stdout!="application/epub+zip" {
+        fail store.Error {message:"mimetype が一致しません: $book"}
+    }
+    checked_output(validation_tool(java,["-jar",checker.clone(),"--failonwarnings",book.clone()])?,"EPUBCheck")?
+}
+
+pub fn epub_validation(root:str,java:str,checker:str)
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Process,std.sys.Stdio,store.ImportArchive,store.ImportXml,std.mem.Arena,std.Unsafe}
+    fails {store.Error,std.sys.IoError} {
+    let books=epub_example(std.path.join(root,"library"))?
+    if books.len()!=4 { fail store.Error {message:"検証用の4冊を出版できませんでした"} }
+    let comparison=store.open(std.path.join(root,"comparison"))?
+    for book in books {
+        validate_book(book,java,checker)?
+        let _=compare_example(comparison,book)?
+    }
+    // Make the TOC target invalid while keeping the rest of the archive intact.
+    let broken=std.path.join(root,"broken-nav.epub")
+    let _=std.sys.Fs.copy_file(books[0],broken)?
+    let directory=std.path.join(root,"broken")
+    let entries=std.path.join(directory,"EPUB")
+    std.sys.Fs.create_dir(directory)?
+    std.sys.Fs.create_dir(entries)?
+    let original=validation_tool("unzip",["-p",books[0].clone(),"EPUB/nav.xhtml"])?
+    if original.status!=(.Code {code:0}) || !original.stdout.contains(r#"href="chapter1.xhtml""#) {
+        fail store.Error {message:"目次負例の作成に失敗しました"}
+    }
+    let nav=original.stdout.replace(r#"href="chapter1.xhtml""#,r#"href="missing.xhtml""#)
+    std.sys.Fs.write(std.path.join(entries,"nav.xhtml"),std.bytes.of_str(nav))?
+    checked_output(validation_tool("zip",["-q",broken.clone(),"EPUB/nav.xhtml"],directory)?,"目次負例の ZIP 書き込み")?
+    let result=validation_tool(java,["-jar",checker.clone(),"--failonwarnings",broken])?
+    let messages="${result.stdout}${result.stderr}"
+    std.sys.Stdio.eprintln(messages)
+    if result.timed_out || result.status==(.Code {code:0}) || !messages.contains("ERROR(RSC-007)") || !messages.contains("missing.xhtml") {
+        fail store.Error {message:"EPUBCheck が欠落した目次参照を検出しませんでした"}
+    }
+    // A structurally valid book with reversed chapters must fail content comparison.
+    let wrong=epub_example(std.path.join(root,"wrong-library"),true)?[0].clone()
+    checked_output(validation_tool(java,["-jar",checker.clone(),"--failonwarnings",wrong.clone()])?,"章順負例の EPUBCheck")?
+    let rejected=try { let _=compare_example(comparison,wrong)?; false } catch {
+        store.Error {message} => {
+            std.sys.Stdio.eprintln(message)
+            message.contains("順序・タイトル・本文が一致しません")
+        }
+    }
+    if !rejected { fail store.Error {message:"章順の照合で反転した章順を検出しませんでした"} }
+    std.sys.Stdio.eprintln("EPUBCheck and content comparison passed all positive and negative cases")
+}

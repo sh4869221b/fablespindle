@@ -151,13 +151,38 @@ test "Japanese substring search uses a bigram index after unicode61 misses a wor
 pub fn main() fails { sql.Error, std.sys.IoError, std.os.Errno, store.Error } {
     provide { std.sys.Host } {
         let args = std.os.args()
+        if args.len()==4 && args[0]=="epub-check" {
+            provide {store.ImportArchive,store.ImportXml,std.mem.Arena,std.Unsafe} {
+                try { epub_validation(args[1],args[2],args[3])? } catch {
+                    store.Error {message} => { std.sys.Stdio.eprintln(message); fail store.Error {message} },
+                    e => fail e
+                }
+            }
+            return
+        }
         if args.len() != 2 {
-            std.sys.Stdio.eprintln("usage: storage crash-write|recover|project-crash|project-recover|epub-example PATH")
+            std.sys.Stdio.eprintln("usage: storage crash-write|recover|project-crash|project-recover|epub-example|epub-verify|epub-candidate PATH; epub-check ROOT JAVA JAR")
             fail sql.Error.Usage
         }
         let path = args[1]
         if args[0] == "epub-example" {
-            for file in epub_example(path)? { std.sys.Stdio.write_out("$file\n")? }
+            provide {store.ImportArchive,store.ImportXml,std.mem.Arena,std.Unsafe} {
+                try {
+                    for file in epub_example(path)? { std.sys.Stdio.write_out("$file\n")? }
+                } catch {
+                    store.Error {message} => { std.sys.Stdio.eprintln(message); fail store.Error {message} },
+                    e => fail e
+                }
+            }
+        } else if args[0] == "epub-verify" {
+            provide {store.ImportArchive,store.ImportXml,std.mem.Arena,std.Unsafe} {
+                try { epub_verify(path)? } catch {
+                    store.Error {message} => { std.sys.Stdio.eprintln(message); fail store.Error {message} },
+                    e => fail e
+                }
+            }
+        } else if args[0]=="epub-candidate" {
+            epub_candidate(path)?
         } else if args[0] == "project-crash" {
             crash_project(path)?
         } else if args[0] == "project-recover" {

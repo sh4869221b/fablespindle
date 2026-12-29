@@ -41,3 +41,52 @@ test "EPUB preflight identifies chapter and field locations and preserves earlie
         assert load(s,p.id)?.chapters[1].body=="海へ。"
     }
 }
+
+test "EPUB preflight fully decodes PNG JPEG and GIF before completing publication" {
+    provide {std.sys.Host} {
+        let tmp=std.test.TempDir.with_prefix("spindle-epub-images")?
+        defer std.test.TempDir.close(move tmp)?
+        let s=open(tmp.path())?
+        let png=std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")?
+        let jpeg=std.text.from_hex("ffd8ffe000104a46494600010100000100010000ffdb0043000503040404030504040405050506070c08070707070f0b0b090c110f1212110f111113161c1713141a1511111821181a1d1d1f1f1f13172224221e241c1e1f1effdb0043010505050706070e08080e1e1411141e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1effc0001108000c000803012200021101031101ffc4001500010100000000000000000000000000000007ffc40014100100000000000000000000000000000000ffc4001501010100000000000000000000000000000607ffc40014110100000000000000000000000000000000ffda000c03010002110311003f009a806a9ebfffd9")?
+        let gif=std.text.from_hex("47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b")?
+        let p=studio.Project {id:new_id()?,title:"旅",chapters:[studio.Chapter {id:"a",title:"港",body:"朝。\n\n![海](<assets/epub/海.gif>)"}]}
+        let cover=std.path.join(tmp.path(),"cover.png")
+        let front=std.path.join(tmp.path(),"front.jpg")
+        studio.set(mut p.meta,"EPUB 表紙",cover)
+        studio.set(mut p.meta,"EPUB 口絵",front)
+        save(s,p)?
+        let directory=project_dir(s,p.id)?
+        let assets=std.path.join(directory,"assets/epub")
+        std.sys.Fs.create_dir(assets)?
+        let inline=std.path.join(assets,"海.gif")
+        std.sys.Fs.write(cover,png)?
+        std.sys.Fs.write(front,jpeg)?
+        std.sys.Fs.write(inline,gif)?
+        let initial=try { publish_epub(s,p.id)? } catch { Error {message} => { std.test.fail_msg(message); "" } }
+        let good=std.sys.Fs.read(initial)?
+        std.sys.Fs.write(cover,png[..png.len()-12].to_vec())?
+        let error=try { let _=publish_epub(s,p.id)?; "" } catch { Error {message} => message }
+        assert error.contains("表紙") && error.contains("破損")
+        std.sys.Fs.write(cover,png)?
+        std.sys.Fs.write(front,jpeg[..jpeg.len()-4].to_vec())?
+        let error=try { let _=publish_epub(s,p.id)?; "" } catch { Error {message} => message }
+        assert error.contains("口絵") && error.contains("破損")
+        std.sys.Fs.write(front,jpeg)?
+        // The first frame is valid, but an unterminated second frame is present.
+        let incomplete=gif[..gif.len()-1].to_vec()
+        incomplete.push_bytes([0x2cu8,0,0,0])
+        std.sys.Fs.write(inline,incomplete)?
+        let error=try { let _=publish_epub(s,p.id)?; "" } catch { Error {message} => message }
+        if !(error.contains("第1章「港」") && error.contains("3行目の挿絵") && error.contains("破損") && error.contains("海.gif")) { std.test.fail_msg(error) }
+        std.sys.Fs.write(inline,b"not an image")?
+        let error=try { let _=publish_epub(s,p.id)?; "" } catch { Error {message} => message }
+        assert error.contains("海.gif") && error.contains("PNG、JPEG または GIF")
+        assert std.sys.Fs.read(initial)?==good
+        assert std.sys.Fs.list(std.path.join(directory,"exports"))?.len()==1
+        std.sys.Fs.write(inline,gif)?
+        let corrected=try { publish_epub(s,p.id)? } catch { Error {message} => { std.test.fail_msg(message); "" } }
+        assert corrected!=initial && std.sys.Fs.read(initial)?==good
+        assert std.sys.Fs.read(inline)?==gif && load(s,p.id)?.chapters[0].body==p.chapters[0].body
+    }
+}
