@@ -95,6 +95,11 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
             else { app.wire.request(c,w.top,12,[])? }
             return true
         }
+        // Allow reconnecting without changing focus or cancelling a preedit.
+        if key==65481 && b.work.a11y_status!=.Connected {
+            queue(mut b.work,"a11y-reconnect",0)
+            return true
+        }
         let ctrl = app.keys.Xkb.active(state,c"Control",8) > 0
         if key != 65307 && !(key >= 65505 && key <= 65518) && !(ctrl && key == 113) { finish_deletion(mut b) }
         if ctrl && key == 99 && b.work.nav.dialog == "publication-path" {
@@ -240,6 +245,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
     let pending_import = start is .Import(_)
     let l = app.layout.Layout {}
     let a11y_pending=false
+    let retry_access=0u64
     loop {
         let changed = false
         b.focus_changed = false
@@ -247,7 +253,20 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
         let range = selection(b)
         let edits = b.doc.edits
         let field_edits = b.field.edits
+        // An IME can consume every shortcut while composing. Reconnect a lost
+        // bus without asking the writer to commit or cancel the pending text.
+        if b.work.a11y_status==.Disconnected && composing(b) && !b.work.quitting {
+            let now=std.perf.now_ns()
+            if retry_access==0 {retry_access=now+3_000_000_000}
+            else if now>=retry_access {
+                app.a11y.retry(mut a11y)
+                b.work.a11y_status=app.a11y.status(a11y)
+                retry_access=std.perf.now_ns()+3_000_000_000
+                if b.work.a11y_status==.Connected {w.dirty=true;a11y_pending=true}
+            }
+        } else {retry_access=0}
         let wait_until = if a11y_pending {std.perf.now_ns()} else {deadline(b.work,ctl.repeat.deadline)}
+        if retry_access!=0 && (wait_until==0 || retry_access<wait_until) {wait_until=retry_access}
         match app.wire.clipboard_wait(c,mut board,app.a11y.fd(a11y),wait_until)? {
             .Wayland => {
                 let e = app.wire.next(mut c)?
@@ -307,11 +326,12 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus, start:Launch) needs {
             }
         }
         if focused && !ctl.focus { finish_deletion(mut b) }
-        if b.work.action.id=="a11y-retry" {
+        if b.work.action.id is "a11y-retry" | "a11y-reconnect" {
+            if b.work.action.id=="a11y-retry" && b.work.nav.dialog=="commands" {dismiss(mut b)}
             b.work.action=Action {}
-            if b.work.nav.dialog=="commands" {dismiss(mut b)}
             app.a11y.retry(mut a11y)
             b.work.a11y_status=app.a11y.status(a11y)
+            if b.work.a11y_status!=.Connected {notice(mut b.work,"読み上げ連携を再開できません。サービスを起動して F12 で再試行してください。",true)}
             changed=true
         }
         if b.work.action.id=="window-normal" {

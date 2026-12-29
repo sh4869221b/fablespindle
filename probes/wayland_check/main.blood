@@ -233,8 +233,7 @@ priv fn reconnect(mut s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,s
     require(disconnected,"Timed out waiting for accessibility disconnection")?
     s.address=bus_address()?
     require(s.address.starts_with("unix:path=$runtime/"),"Replacement AT-SPI bus must be private")?
-    // Keep one virtual keyboard through focus transfer to the command palette.
-    key(["-M","ctrl","-k","k","-m","ctrl","-s","400","-k","Return"])?
+    // No shortcut or click may interrupt the active conversion.
     wait_application(mut s)?
 }
 
@@ -293,11 +292,24 @@ priv fn first_run(mut s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,s
         let paper=node_for(s,"Chapter",61)?
         convert_text(s,paper,Conversion {before:"",expected:"今日は雨の日",label:"manuscript"})?
         ctrl("a")?
+        let initial=screenshot(s,paper)?
+        let _=remote(["-s","mozc"])?
+        let _=remote(["-o"])?
+        key(["-d","35","yamano"])?
+        std.tasks.sleep(std.time.millis(250))?
+        let preedit=screenshot(s,paper)?
+        require(!initial.view_of().eq(preedit.view_of()),"Missing preedit before AT-SPI disconnect")?
         reconnect(mut s)?
         let paper=node_for(s,"Chapter",61)?
+        require(screenshot(s,paper)?.view_of().eq(preedit.view_of()),"AT-SPI reconnect interrupted composition")?
         expect_text(s,paper,"今日は雨の日")?
         let selected=bus_call(s,["call",s.destination.clone(),paper.clone(),"org.a11y.atspi.Text","GetSelection","i","0"])?
         require(selected=="ii 0 6","The reconnected selection changed")?
+        key(["-k","Return"])?
+        wait_text(s,paper,"やまの","commit after accessibility reconnection")?
+        let _=remote(["-c"])?
+        ctrl("z")?
+        wait_text(s,paper,"今日は雨の日","single undo after accessibility reconnection")?
         ctrl("s")?
         std.tasks.sleep(std.time.millis(400))?
         ctrl("m")?

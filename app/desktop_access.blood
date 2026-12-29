@@ -127,8 +127,8 @@ priv fn accessible(mut conn:app.a11y.Connection,focus:bool,mut b:Book,receive:bo
 
 priv fn a11y_status_text(status:app.a11y.Status) -> str {
     match status {
-        .Unavailable => "未接続。読み上げサービスを起動して再接続してください。",
+        .Unavailable => "未接続。読み上げサービスを起動して F12 で再接続してください。",
         .Connected => "専用バスに接続中。位置はウィンドウ内の論理ピクセルで返します。",
-        .Disconnected => "接続が切れました。原稿は編集中のまま保持されています。読み上げサービスを確認して再接続してください。"
+        .Disconnected => "接続が切れました。原稿は編集中のまま保持されています。読み上げサービスを確認して F12 で再接続してください。"
     }
 }
