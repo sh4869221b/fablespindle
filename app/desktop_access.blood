@@ -38,10 +38,11 @@ priv fn access_nodes(b: Book, focus: bool) -> Vec<app.a11y.Node> {
     let target = text_target(b)
     // The dialog occupies a separate path namespace. Even a saved reference to the
     // manuscript cannot resolve to a background control while a dialog is open.
-    let modal = !b.work.nav.dialog.is_empty()
+    let modal = f.modal
     let group = if modal { "dialog" } else { "item" }
     let nav=b.work.nav
     let scope="${b.work.project.id}:${page_index(nav.page)}:${nav.dialog}:${nav.key}:${nav.title}:${nav.index}:${nav.chapter}:${nav.entity}:${nav.model}"
+    if b.guide.previous.is_some() {scope.push(":${b.guide.topic}")}
     if nav.page==.Library || nav.page==.Project {
         for project in b.work.library { scope.push(":${project.id.len()}:${project.id}") }
     }

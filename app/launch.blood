@@ -7,10 +7,11 @@ priv const BUILD:str = "source (commit unknown)"
 priv fn version_text() -> str { "FableSpindle $VERSION · linux-x86_64 · $BUILD" }
 
 priv const USAGE:str = """
-    使い方: fablespindle [--help | --version | --check-fonts | [--] 原稿ファイル]
+    使い方: fablespindle [--help | --version | --check-fonts | --diagnostics | [--] 原稿ファイル]
     引数なしで本棚を開きます。TXT、Markdown、EPUB、.fspkg を1件指定すると
     新規作品への取り込みを確認します。元ファイルは変更しません。
     - で始まるファイル名の前には -- を付けてください。
+    --diagnostics は本棚を開かず、共有前に確認できる環境情報だけを出力します。
     --check-fonts は画面を開かず、既定フォントで日本語を表示できるか確認します。
     fablespindle --backup-library 元の本棚 退避先の親フォルダー
     fablespindle --inspect-library 退避した本棚 復元先
@@ -22,7 +23,7 @@ priv const USAGE:str = """
 """
 
 priv enum Launch {
-    Info(str), Fonts, Library, Import(str), LibraryAt(str),
+    Info(str), Fonts, Diagnostics, Library, Import(str), LibraryAt(str),
     BackupLibrary {source:str,base:str},
     InspectLibrary {archive:str,destination:str},
     RestoreLibrary {archive:str,destination:str}
@@ -31,6 +32,7 @@ priv enum Launch {
 priv fn launch(args:[str]) -> Launch needs { std.sys.Fs } fails {store.Error} {
     if args.is_empty() { return .Library }
     if args.len()==1 && args[0]=="--version" { return .Info(version_text()) }
+    if args.len()==1 && args[0]=="--diagnostics" {return .Diagnostics}
     if args.len()==1 && args[0]=="--check-fonts" {return .Fonts}
     if args.len()==1 && args[0]=="--help" { return .Info("$USAGE\n${version_text()}") }
     if args.len()==2 && args[0]=="--library" {

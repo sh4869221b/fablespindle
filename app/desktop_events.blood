@@ -195,6 +195,7 @@ priv fn selection_menu(mut b:Book) -> bool {
 }
 
 priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ctrl: bool, shift: bool) -> bool {
+    if b.guide.previous.is_some() {guide_key(mut b,key,shift);return true}
     if b.work.quitting || b.work.opening { return true }
     if b.quit_form.is_some() { return true }
     if b.quit_confirm {
@@ -211,6 +212,7 @@ priv fn desktop_key(mut b: Book, mut l: app.layout.Layout, key: u32, ch: u32, ct
         }
         return true
     }
+    if key==65470 {open_guide(mut b,"guide");return true}
     if !b.work.locked.contains(b.work.project.id) && (key != 65307 || b.work.model.status != .Generating) && map_key(mut b,key,ctrl,shift) { return true }
     let enter = key == 65293 || key == 65421
     if key == 65307 {
@@ -322,7 +324,8 @@ priv fn desktop_pointer(c: app.wire.Connection, w: app.wire.Window, mut ctl: Con
         ctl.pointer_scale = zoom
         ctl.drag = false
     }
-    if b.work.nav.page == .Map && !b.work.locked.contains(b.work.project.id) && !b.work.frame.resize && e.opcode >= 1 && e.opcode <= 4 {
+    if b.guide.previous.is_some() {ctl.drag=false}
+    if b.guide.previous.is_none() && b.work.nav.page == .Map && !b.work.locked.contains(b.work.project.id) && !b.work.frame.resize && e.opcode >= 1 && e.opcode <= 4 {
         if e.opcode == 2 { ctl.pointer = desktop_coords(e,1,zoom) }
         let button = if e.opcode == 3 { app.wire.arg(e,2) } else { 0u32 }
         let pressed = e.opcode == 3 && app.wire.arg(e,3) != 0

@@ -24,8 +24,7 @@ priv fn caption(mut f: app.ui.Frame, area: app.ui.Region, mut y: f64, label: str
 
 priv fn paragraph(mut f: app.ui.Frame, area: app.ui.Region, mut y: f64, value: str) {
     if value.is_empty() { return }
-    let columns = std.num.max(1.0,(content_width(f,area)-8.0)/7.0).to_u64()
-    let h = app.layout.wrap(value,columns).len().to_f64()*24.0+8.0
+    let h = app.layout.paragraph_rows(value,content_width(f,area)).len().to_f64()*24.0+8.0
     row(mut f,area,mut y,h,card_item(.Paragraph,value,"","",0))
 }
 
@@ -58,6 +57,7 @@ priv fn navigation(mut f: app.ui.Frame, s: AppState) {
     let current = s.nav.page
     nav_link(mut f,mut y,.Library,current)
     if !(s.library_startup is .Ready) || !s.recovery_root.is_empty() { return }
+    if f.width <= 540.0 { button(mut f,.Left,mut y,"使い方と操作キー","guide",false) }
     if has_project(s) {
         y += 10.0
         caption(mut f,.Left,mut y,s.project.title)
@@ -180,6 +180,7 @@ priv fn status_bar(mut f: app.ui.Frame, s: AppState) {
 priv fn overlay(mut f: app.ui.Frame, b: Book) {
     let nav = b.work.nav
     let y = 21.0
+    if b.guide.previous.is_some() {guide_view(mut f,b,mut y);return}
     if b.quit_confirm {
         heading(mut f,.Overlay,mut y,"未適用の入力があります")
         paragraph(mut f,.Overlay,mut y,"「${nav.title}」の入力を確認してください。日本語変換中の文字列は確定されません。")
@@ -338,7 +339,7 @@ priv fn arrange(mut b: Book, w: app.wire.Window) {
     let previous = text_target(b)
     let f = std.mem.replace(mut b.work.frame,app.ui.Frame {})
     let zoom=interface_scale(b.work.settings)
-    app.ui.begin(mut f,w.width.to_f64()/zoom,w.height.to_f64()/zoom,.{ light:light(b.work),modal:!b.work.nav.dialog.is_empty() })
+    app.ui.begin(mut f,w.width.to_f64()/zoom,w.height.to_f64()/zoom,.{ light:light(b.work),modal:b.guide.previous.is_some() || !b.work.nav.dialog.is_empty() })
     bar(mut f,b.work)
     navigation(mut f,b.work)
     let y = 20.0
@@ -425,6 +426,8 @@ priv fn commands(b:Book) -> Vec<Action> {
     if s.generation.review.is_some() { entries.push(Action { name:"生成候補を確認", id:"review" }) }
     entries.push(Action { name:"新規作品", id:"new" })
     entries.push(Action { name:"本棚を開く    Ctrl O", id:"library" })
+    entries.push(Action { name:"使い方と操作キー    F1",id:"guide" })
+    entries.push(Action { name:"診断情報を選んでコピー…",id:"guide-diagnostics" })
     entries.push(Action { name:"FableSpindle について・版情報",id:"about" })
     entries.push(Action { name:"作品横断検索    Ctrl Shift F",id:"global_search" })
     entries.push(Action { name:"モデルを開く    Ctrl M", id:"models" })

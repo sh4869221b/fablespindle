@@ -299,7 +299,7 @@ priv fn item_paint(cr: u64, r: app.ui.Rect, item: app.ui.Item, p: Palette, hover
         .Paragraph => {
             if focused { box(cr,r.x,r.y,2.0,r.h,p.focus) }
             font_ui(cr,14.0,false)
-            let rows = app.layout.wrap(item.name,std.num.max(1u64,(std.num.max(0.0,r.w-8.0)/7.0).to_u64()))
+            let rows = app.layout.paragraph_rows(item.name,r.w)
             for k in 0..rows.len() {
                 let row = rows[k]
                 let baseline = r.y+17.0+k.to_f64()*24.0

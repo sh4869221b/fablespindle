@@ -155,6 +155,8 @@ priv fn library_view(mut f: app.ui.Frame, s: AppState, mut y: f64, mut side: f64
             heading(mut f,.Center,mut y,"物語の始まり")
             paragraph(mut f,.Center,mut y,"新しい作品を作って、アイデアや原稿をここから育てましょう。")
             button(mut f,.Center,mut y,"最初の作品を作る","new",true)
+            button(mut f,.Center,mut y,"使い方と操作キー    F1","guide",false)
+            button(mut f,.Center,mut y,"作品の保存場所と共有範囲","guide-privacy",false)
             button(mut f,.Center,mut y,"バックアップから復元…","restore_menu",false)
             caption(mut f,.Right,mut side,"保存先")
             paragraph(mut f,.Right,mut side,s.root)

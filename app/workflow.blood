@@ -620,7 +620,16 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
 
 priv fn action(mut b: Book, mut l: app.layout.Layout, models: app.model.Bus, disk: app.disk.Bus, cmd: Action)
     needs { std.sys.Clock, std.sys.Random, std.sys.Fs } fails { store.Error } {
-    if b.work.nav.dialog == "commands" { dismiss(mut b) }
+    if cmd.id=="guide-close" {close_guide(mut b);return}
+    if cmd.id=="guide-toggle" {
+        b.guide.include[cmd.index]=!b.guide.include[cmd.index]
+        return
+    }
+    if b.work.nav.dialog == "commands" && b.guide.previous.is_none() { dismiss(mut b) }
+    if cmd.id is "guide" | "guide-keys" | "guide-models" | "guide-privacy" | "guide-diagnostics" {
+        open_guide(mut b,cmd.id)
+        return
+    }
     if cmd.id == "about" { dialog(mut b,"about","FableSpindle について","",0); return }
     if cmd.id=="window-controls" { dialog(mut b,"window-controls","ウィンドウ操作","",0); return }
     if cmd.id=="window-close" { request_quit(mut b); return }

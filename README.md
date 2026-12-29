@@ -2,27 +2,31 @@
 
 日本語の小説をローカルで執筆・整理・出版する Linux 用アプリです。執筆・保存・書き出しにはモデルが不要です。一般向けの正式版はまだありません。試験中の版には合成データを使ってください。
 
+初めての方は [配布元の確認とインストール](docs/install.md) から [モデルなしで最初の章を書く](docs/guide.md) へ進んでください。アプリ内では F1 で手引きとショートカットを開けます。[保存と復元](docs/backup.md)、[症状別の対処](docs/troubleshooting.md)、[長編と一括制作の実測](docs/performance.md) もオフラインで読めます。
+
 ## 対応環境と検証状況
 
-配布候補の対象は Linux x86-64（x86-64-v3、AVX2 対応）、Wayland、AMD GPU です。まず CachyOS / Arch Linux 系で、AppImage とシステム依存版を検証します。Ubuntu 24.04 は CI でソースのビルド、ディスプレイなしの試験、仮想 Wayland と日本語入力の回帰試験を行う環境です。X11 単独、他の CPU アーキテクチャ、他の GPU は未検証です。
+配布候補の対象は Linux x86-64（x86-64-v3、AVX2 対応）、Wayland、AMD GPU です。CachyOS / Arch Linux 系向けの AppImage とシステム依存版を用意しています。OS 側のパッケージにさらに新しい命令セットが必要な場合があります。Ubuntu 24.04 は CI でソースのビルド、ディスプレイなしの試験、仮想 Wayland と日本語入力の回帰試験を行う環境です。X11 単独、他の CPU アーキテクチャ、他の GPU は未検証です。
 
 - 画面には wl_compositor v4、wl_shm v1、xdg_wm_base v1、wl_seat v5、wl_data_device_manager v3、wp_cursor_shape_manager_v1 v1、zwp_text_input_manager_v3 v1、wp_fractional_scale_manager_v1 v1、wp_viewporter v1 以上が必要です。`wayland-info` でコンポジターの提供する版を確認できます。
 - 日本語の表示には Noto Sans CJK JP と Noto Serif CJK JP を推奨します。Arch 系では `noto-fonts-cjk`、Ubuntu では `fonts-noto-cjk` を導入してください。日本語変換の検証対象は Fcitx5 と Mozc です。
 - **Japanese text missing?** Install `noto-fonts-cjk` (Arch) or `fonts-noto-cjk` (Ubuntu), run `fablespindle --check-fonts` and restart. The check uses the actual fontconfig substitutes, including alternate Japanese fonts. 本文フォントを変更した場合は、環境設定から日本語を表示できる書体に戻せます。自動で設定を書き換えることはありません。
 - 本体以外に Cairo、libxkbcommon、libsystemd、EGL、GLESv2、libarchive、libxml2、llama.cpp・ggml・mtmd が必要です。モデルなしの起動にも動的リンク先は必要です。マップは EGL が使えない場合にソフトウェア描画を使えます。
-- 開発ビルドの実行ファイルは約9 MiBです。共有ライブラリとフォントのほか、作品・保存履歴・下書き・書き出し・バックアップの各複製分を別に確保してください。モデルを使う場合はそのファイルと作業領域も必要です。一律の推奨空き容量やメモリ量は未確定です。
+- 初期候補の AppImage は約14 MiB、pacman 版は約4 MiB（展開後約10 MiB）です。更新用の一時領域を含む本体の目安は100 MiBで、共有ライブラリ・フォント・作品・保存履歴・下書き・書き出し・バックアップの各複製分は別に確保してください。モデルを使う場合はそのファイルと作業領域も必要です。
 
 | 用途 | 条件と確認範囲 |
 | --- | --- |
-| 執筆・保存 | 2026-12-29 の開発版で CachyOS、Hyprland 0.57.2、glibc 2.44、libxml2.so.16、libarchive.so.13、libcairo.so.2、libxkbcommon.so.0、libsystemd.so.0 で起動・終了を確認。配布版での実キーボード入力は検証中 |
+| 執筆・保存 | 2026-12-29 に CachyOS、glibc 2.44、libxml2.so.16、libarchive.so.13、libcairo.so.2、libxkbcommon.so.0、libsystemd.so.0 で確認。Hyprland 0.57.2 の開発版のほか、仮想 Sway 1.12 で 0.1.0-dev（61847ad）の pacman 版と AppImage のメニュー起動、共通の本棚と二重起動時の案内を確認 |
 | 日本語入力・読み上げ連携 | 仮想 Sway、Fcitx5・Mozc と AT-SPI の独立クライアントで、合成原稿・フォームの変換範囲、確定・取消、Undo・Redo、保存再開を検証。配布候補での物理キーボード、日本語音声による読み上げ操作は未確認 |
-| 文章生成 | ローカルの対応 Gemma 4 GGUF と CPU バックエンドが必要。開発版の推論プローブで E2B Q4_K_M の CPU と AMD HIP / ROCm による構造化生成を確認。GPU は対応するドライバーと ggml モジュールが必要。Vulkan は別途検証 |
-| 画像入力 | 本体と組み合わせの合う mmproj が必要。配布候補では未検証 |
+| 文章生成 | ローカルの対応 Gemma 4 GGUF と CPU バックエンドが必要。開発版で E2B IT Q4_K_M の CPU、AMD Radeon RX 9070 XT の Vulkan・HIP / ROCm による生成を確認。GPU は対応ドライバーと ggml モジュールが必要 |
+| 画像入力 | 本体と組み合わせの合う mmproj が必要。開発版で E2B IT と BF16 のプロジェクターによる PNG・JPEG の人物候補を HIP で確認 |
 | 意味検索 | 多言語 E5 の BERT・mean pooling モデルを CPU で使用。開発版で E5 small Q8_0 の埋め込みと再利用を確認 |
 
 ## 利用条件と問い合わせ
 
 FableSpindle 本体と付属文書は [MIT License](LICENSE)（Copyright © 2026 sh4869221b）です。利用・改変・再配布時は著作権表示と許諾文を保持してください。無保証です。第三者のライブラリ、フォント、別途取得するモデルにはそれぞれの条件が適用されます。利用者の作品に本体のライセンスは適用されません。
+
+[配布候補の構成と第三者通知](packaging/COMPONENTS.md) と [候補の判定・公開停止手順](docs/release.md) も確認できます。
 
 通常の不具合は [GitHub Issues の報告フォーム](https://github.com/sh4869221b/fablespindle/issues/new?template=bug_report.md) へ。現在は最新の開発版で再現できる問題を対象とします。復旧代行や回答期限はお約束できません。
 
@@ -52,7 +56,7 @@ blood --frozen build app.main -o .blood/fablespindle
 ./.blood/fablespindle
 ```
 
-コミット済みのソースから版とビルド元を埋め込むには `bash packaging/build.sh` を使います。作業中の変更を直接 `blood build` した場合は、誤ったコミットを表示しないよう `source (commit unknown)` と表示します。開発版には `-dev` が付きます。
+コミット済みのソースから版とビルド元を埋め込むには `bash packaging/build.sh` を使います。作業中の変更を直接 `blood build` した場合は、誤ったコミットを表示しないよう `source (commit unknown)` と表示します。開発版には `-dev` が付きます。配布物のビルドと照合は [候補の判定手順](docs/release.md) を参照してください。
 
 `./.blood/fablespindle --version` と `--help` は本棚も画面も開きません。画面では Ctrl+K →「FableSpindle について・版情報」を選び、Ctrl+C で版情報をコピーします。通常は引数なしで起動してください。`./.blood/fablespindle -- "原稿 本文.md"` のように1件だけ渡すと、元ファイルを編集せず、新しい作品に取り込むための確認画面が開きます。UTF-8 の TXT・Markdown、EPUB、作品パッケージ（.fspkg）に対応します。
 
