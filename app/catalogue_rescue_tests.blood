@@ -1,0 +1,60 @@
+namespace app
+
+test "ordinary startup rescues readable drafts into a separately locked library when job identity is damaged" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp=std.test.TempDir.with_prefix("spindle-rescue-ui")?
+        defer std.test.TempDir.close(move tmp)?
+        let root=tmp.path().clone()
+        let s=store.open(root)?
+        let p=studio.Project {id:store.new_id()?,title:"旅",chapters:[studio.Chapter {id:"c",title:"朝",body:"保存稿"}]}
+        let other=studio.Project {id:store.new_id()?,title:"島"}
+        store.save(s,p)?
+        store.save(s,other)?
+        let draft=p.clone()
+        draft.chapters[0].body="下書き"
+        store.draft(s,draft)?
+        let job=studio.Job {id:"damaged",project_id:p.id.clone(),operation:"一括制作",status:"Running"}
+        store.update_jobs(s,[job.clone()],[])?
+        // A conflicting legacy job update leaves the SQL project ID and
+        // the encoded job referring to different existing works.
+        job.project_id=other.id.clone()
+        store.update_jobs(s,[job],[])?
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        b.work.enabled=true
+        let l=app.layout.Layout {}
+        scope {
+            let worker=fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move worker)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk,true)?
+            assert b.work.library.len()==2 && b.work.root.is_empty() && b.work.storage_warning.contains("damaged")
+            arrange(mut b,map_window(1280))
+            assert b.work.frame.items.any({item=>item.action=="rescue_saved"})
+            assert (try action(mut b,mut l,models,disk,Action {id:"new"})).is_err()
+            let index=b.work.library.find_index({work=>work.id==p.id}) ?? 2
+            action(mut b,mut l,models,disk,Action {id:"rescue_draft",index})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.nav.dialog=="rescue"
+            let .Some(preview)=b.work.recovery else {assert false;return}
+            assert preview.chapters[0].body=="下書き"
+            arrange(mut b,map_window(1280))
+            assert b.work.frame.items.any({item=>item.action=="rescue_copy"})
+            action(mut b,mut l,models,disk,Action {id:"rescue_copy"})?
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_recovered"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.work.root==std.path.join(root,"recovered") && b.work.library.len()==1
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            assert b.doc.body=="下書き" && b.work.project.id!=p.id
+        }
+        assert store.load(s,p.id)?.chapters[0].body=="保存稿"
+        assert store.recovery(s,p.id)? is .Some(_)
+        assert store.jobs(s)?[0].status=="Running"
+    }
+}

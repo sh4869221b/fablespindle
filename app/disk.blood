@@ -5,6 +5,8 @@ pub bundle DiskIO = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app
 pub enum Request {
     Start,
     OpenRecovered,
+    RescueRead {id:str,draft_version:bool},
+    RepairSettings(studio.Settings),
     Create(studio.Project),
     Search { query:str,project_id:str },
     Import(str),
@@ -44,7 +46,9 @@ pub enum Reply {
     Compared(app.AnalysisComparison),
     BatchCreated { id:str,jobs:Vec<studio.Job>,works:Vec<studio.Project> },
     JobError { id:str, message:str, runs:Vec<studio.Generation> },
-    RecoveryOnly { destination:str, message:str },
+    RecoveryOnly { destination:str, message:str, works:Vec<studio.Project>, settings_damaged:bool },
+    RescueSaved(str),
+    SettingsRepaired,
     Started { jobs:Vec<studio.Job>,root: str, prefs: studio.Settings, works: Vec<studio.Project>, warning:str, open_id:str },
     Opened { project: studio.Project, directory: str, history: Vec<studio.Generation>, recovery: Option<studio.Project>, works: Vec<studio.Project> },
     Rescue { project:studio.Project, message:str },
@@ -184,6 +188,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             .JobSaved { job:job.clone(), project:project.clone(), runs:runs.clone(),comparison:.{} }
         },
         .Start => start_library(s,root,"")?,
+        .RescueRead {..} | .RepairSettings(_) => fail store.Error {message:"救出モードの操作です"},
         .OpenRecovered => fail store.Error {message:"本棚は既に開いています"},
         .Create(project) => {
             store.save(s,project)?
@@ -341,14 +346,41 @@ priv fn open_recovered(b:Bus,root:str,destination:str,source:Option<str>)
     }?
 }
 
-priv fn recovery_only(b:Bus,root:str,message:str)
+priv fn save_rescued(b:Bus,root:str,destination:str,p:studio.Project)
+    needs {DiskIO} fails {store.Error,std.sys.IoError} {
+    if !std.sys.Fs.exists(destination)? {std.sys.Fs.create_dir(destination)?}
+    let lock=std.path.join(destination,"library.lock")
+    if std.sys.Fs.lstat(destination)?.kind != .Dir ||
+        (std.sys.Fs.exists(lock)? && std.sys.Fs.lstat(lock)?.kind != .File) {
+        fail store.Error {message:"復旧先を確認してください"}
+    }
+    std.sys.Fs.with_lock(lock,.ExclusiveNonBlocking) {
+        let target=store.rescue_destination(destination)?
+        let copy=store.rescue_into(root,target,p)?
+        let _=b.replies.send(.RescueSaved("${copy.title} を復旧用の本棚に保存しました。前に復旧した本棚を開く操作で確認できます。"))
+    }?
+}
+
+priv fn recovery_only(b:Bus,root:str,message:str,report:store.RescueCatalogue = store.RescueCatalogue {})
     needs { DiskIO } {
     let destination = std.path.join(root,"recovered")
-    let _ = b.replies.send(.RecoveryOnly {destination:destination.clone(),message:message.clone()})
+    let _ = b.replies.send(.RecoveryOnly {destination:destination.clone(),message:message.clone(),works:report.works.clone(),settings_damaged:report.settings_damaged})
     loop {
         let .Ok(command) = try b.commands.recv() else { break }
         try {
             match command {
+                .RescueRead {id,draft_version} => {
+                    let p=store.rescue_read(root,id,draft_version)?
+                    let _=b.replies.send(.Rescue {project:move p,message:if draft_version {"保存されていた下書き（閲覧専用）"} else {"保存稿（閲覧専用）"}})
+                },
+                .RescueCopy(p) => {
+                    save_rescued(b,root,destination,p)?
+                },
+                .RepairSettings(prefs) => {
+                    if !report.settings_damaged {fail store.Error {message:"修復する環境設定がありません"}}
+                    store.repair_settings(root,prefs)?
+                    let _=b.replies.send(.SettingsRepaired)
+                },
                 .InspectBackup(path) => {
                     let prefs = store.backup_settings(path)?
                     let _ = b.replies.send(.BackupSettings(move prefs))
@@ -374,12 +406,24 @@ pub fn run(b: Bus, root: str) needs { DiskIO } {
         // A second process must not publish a stale in-memory copy of the library.
         std.sys.Fs.with_lock(std.path.join(root,"library.lock"),.ExclusiveNonBlocking) {
             try {
+                if first is .Start {
+                    let report=store.rescue_catalogue(root)?
+                    if !report.warning.is_empty() {
+                        recovery_only(b,root,report.warning,report)
+                        return
+                    }
+                }
                 let s = store.open(root)?
                 serve(b,s,root,execute(s,root,first)?)
             } catch {
                 store.Error {message} => {
-                    if first is .Start { recovery_only(b,root,message) }
-                    else { fail store.Error {message} }
+                    if first is .Start {
+                        let report = try { store.rescue_catalogue(root)? } catch {
+                            store.Error {..} => store.RescueCatalogue {}
+                        }
+                        let detail = if report.warning.is_empty() { message.clone() } else { "$message\n${report.warning}" }
+                        recovery_only(b,root,detail,report)
+                    } else { fail store.Error {message} }
                 }
             }
         }?

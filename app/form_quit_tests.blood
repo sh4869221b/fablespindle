@@ -1,0 +1,142 @@
+namespace app
+
+test "closing a changed creation form offers resume discard or durable save" {
+    provide {std.sys.Host,std.tasks.PoolTasks,std.Unsafe,std.mem.Arena,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml} {
+        let tmp = std.test.TempDir.with_prefix("spindle-form-quit")?
+        defer std.test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let s = store.open(root)?
+        let p = studio.Project {id:store.new_id()?,title:"海",idea:[studio.Field {key:"基本アイデア",value:"元の企画"}],
+            chapters:[studio.Chapter {id:"c",title:"第一章",body:"潮風。"}]}
+        store.save(s,p)?
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l=app.layout.Layout {}
+        b.work.enabled=true
+        scope {
+            let files=fork {provide {std.mem.Arena} {app.disk.run(disk,root)}}
+            defer std.tasks.Task.join_ok(move files)
+            defer app.disk.shutdown(disk)
+            send_disk(mut b.work,disk,.Start)
+            idle_disk(mut b,mut l,disk)?
+            action(mut b,mut l,models,disk,Action {id:"open_project"})?
+            idle_disk(mut b,mut l,disk)?
+            go(mut b,.Idea)
+            action(mut b,mut l,models,disk,Action {id:"planning-idea",name:"基本アイデア"})?
+            assert !pending_form(b)
+            app.editor.insert(mut b.field,"新しい企画。\n島を訪れる。")
+            app.editor.compose(mut b.field,"みかくてい",15)
+            request_quit(mut b)
+            assert !b.work.quitting && tick(mut b,mut l,models,disk)
+            assert b.quit_confirm && b.field.preedit.is_empty() && !text_target(b)
+            assert b.field.body=="新しい企画。\n島を訪れる。"
+            assert studio.get(b.work.project.idea,"基本アイデア")=="元の企画"
+            let w=app.wire.Window {base:1,shm:2,surface:3,shell:4,top:5,seat:6,cursor_manager:7,input:8,data:9,manager:10,viewport:11,fractional:12,width:1200,height:800}
+            arrange(mut b,w)
+            assert b.work.frame.items.any({i => i.action=="quit-form-back"})
+            assert b.work.frame.items.any({i => i.action=="quit-form-discard"})
+            assert b.work.frame.items.any({i => i.action=="quit-form-apply"})
+            assert desktop_key(mut b,mut l,65307,0,false,false)
+            assert tick(mut b,mut l,models,disk)
+            assert !b.quit_confirm && b.mode==.Form && b.field.body=="新しい企画。\n島を訪れる。"
+            request_quit(mut b)
+            let _=tick(mut b,mut l,models,disk)
+            queue(mut b.work,"quit-form-discard",0)
+            let _=tick(mut b,mut l,models,disk)
+            assert b.work.quitting && studio.get(b.work.project.idea,"基本アイデア")=="元の企画"
+            b.work.quitting=false
+            assert studio.get(store.load(s,p.id)?.idea,"基本アイデア")=="元の企画"
+            action(mut b,mut l,models,disk,Action {id:"planning-idea",name:"基本アイデア"})?
+            app.editor.insert(mut b.field,"保存する企画。\n島を訪れる。")
+            b.work.settings.autosave=false
+            request_quit(mut b)
+            let _=tick(mut b,mut l,models,disk)
+            queue(mut b.work,"quit-form-apply",0)
+            let _=tick(mut b,mut l,models,disk)
+            assert b.work.quitting
+            idle_disk(mut b,mut l,disk)?
+            let saved=store.load(s,p.id)?
+            assert studio.get(saved.idea,"基本アイデア")=="保存する企画。\n島を訪れる。"
+            assert saved.chapters[0].body=="潮風。"
+        }
+    }
+}
+
+test "quit form validation or failed persistence preserves input and cancels exit" {
+    provide {std.sys.Host} {
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let b=Book {doc:app.editor.new(""),field:app.editor.new("")}
+        let l=app.layout.Layout {}
+        b.work.enabled=true
+        b.work.root="/synthetic"
+        b.work.project=studio.Project {id:"p",title:"旅",idea:[studio.Field {key:"基本アイデア",value:"元の企画"}],
+            entities:[studio.Entity {id:"e",kind:"Character",name:"澪",created:0,updated:0}]}
+        go(mut b,.Characters)
+        action(mut b,mut l,models,disk,Action {id:"planning-entity-name",index:0})?
+        app.editor.insert(mut b.field,"")
+        request_quit(mut b)
+        let _=tick(mut b,mut l,models,disk)
+        queue(mut b.work,"quit-form-apply",0)
+        let _=tick(mut b,mut l,models,disk)
+        assert !b.work.quitting && b.work.error && b.mode==.Form && b.field.body.is_empty()
+        assert b.work.project.entities[0].name=="澪"
+        dismiss(mut b)
+        go(mut b,.Idea)
+        action(mut b,mut l,models,disk,Action {id:"planning-idea",name:"基本アイデア"})?
+        app.editor.insert(mut b.field,"未保存の企画")
+        app.disk.shutdown(disk)
+        request_quit(mut b)
+        let _=tick(mut b,mut l,models,disk)
+        queue(mut b.work,"quit-form-apply",0)
+        let _=tick(mut b,mut l,models,disk)
+        assert !b.work.quitting && b.work.error && b.work.dirty && b.quit_form.is_none()
+        assert studio.get(b.work.project.idea,"基本アイデア")=="未保存の企画"
+        input(mut b,"検索","library_search",0,"")
+        app.editor.insert(mut b.field,"海")
+        assert !pending_form(b)
+        request_quit(mut b)
+        assert b.work.quitting
+    }
+}
+
+test "a failed settings write after choosing to apply and quit restores the multiline prompt" {
+    provide {std.sys.Host} {
+        let models=app.model.bus()
+        defer app.model.release(move models)
+        let disk=app.disk.bus()
+        defer app.disk.release(move disk)
+        let b=Book {doc:app.editor.new("原稿"),field:app.editor.new("")}
+        let l=app.layout.Layout {}
+        b.work.enabled=true
+        b.work.root="/synthetic"
+        b.choices=["指示"]
+        input(mut b,"執筆の指示","profile-text",0,"以前の指示")
+        app.editor.insert(mut b.field,"新しい指示\n日本語で書く")
+        request_quit(mut b)
+        let _=tick(mut b,mut l,models,disk)
+        queue(mut b.work,"quit-form-apply",0)
+        let _=tick(mut b,mut l,models,disk)
+        assert b.work.pending==1 && !b.work.quitting && b.quit_form.is_some()
+        // Report the failed write through the same reply handling as the real storage worker.
+        app.disk.test_quit_failure(disk)
+        let _=tick(mut b,mut l,models,disk)
+        assert b.work.pending==0 && !b.work.quitting && b.work.error
+        assert b.quit_form.is_none() && b.mode==.Form && b.work.nav.key=="profile-text"
+        assert b.field.body=="新しい指示\n日本語で書く" && b.field_initial=="以前の指示"
+        assert b.choices==["指示"] && b.work.settings.prompts.is_empty() && b.doc.body=="原稿"
+    }
+}
+
+namespace app.disk
+
+pub fn test_quit_failure(b: Bus) {
+    let .Ok(request)=b.commands.try_recv() else {assert false;return}
+    assert request is .Settings(_)
+    assert b.replies.send(.Failed {message:"保存に失敗しました",saving:false}).is_ok()
+}

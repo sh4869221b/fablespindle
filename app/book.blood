@@ -15,6 +15,9 @@ pub struct Book {
     pub editor_project: str = ""
     pub editor_chapter: str = ""
     pub field: app.editor.Editor
+    pub field_initial: str = ""
+    pub quit_confirm: bool = false
+    pub quit_form: Option<QuitForm> = .None
     pub mode: Mode = .Body
     pub focus_changed: bool = false
     pub notice: str = ""
@@ -23,6 +26,49 @@ pub struct Book {
     pub browse_dir: str = ""
     pub browse_dirs: Vec<str> = []
     pub browse_files: Vec<str> = []
+}
+
+pub struct QuitForm {
+    pub nav: NavigationState
+    pub editor: app.editor.Editor
+    pub initial: str
+    pub choices: Vec<str>
+    pub saved: bool = false
+}
+
+priv fn pending_form(b:Book) -> bool {
+    if b.mode != .Form { return false }
+    if b.work.nav.key is "library_search" | "library_tag" | "library_genre" |
+        "chronology-filter" | "relations-filter" | "relations-chapter" |
+        "semantic-query" | "find" | "find_replace" | "import_text" | "restore_path" { return false }
+    b.field.body != b.field_initial || app.editor.composing(b.field)
+}
+
+priv fn quit_form_dialog(mut b:Book) {
+    b.quit_confirm = true
+    // Discard the input method's uncommitted composition, leaving the
+    // author's committed editor buffer and its undo history intact.
+    app.editor.cancel(mut b.field)
+    b.focus_changed = true
+    app.ui.clear_focus(mut b.work.frame,true)
+    app.ui.scroll(mut b.work.frame,.Overlay,-1.0e9)
+}
+
+priv fn cancel_quit_form(mut b:Book) {
+    b.quit_confirm = false
+    b.focus_changed = true
+    app.ui.clear_focus(mut b.work.frame,true)
+}
+
+priv fn restore_quit_form(mut b:Book) {
+    let .Some(form) = std.mem.replace(mut b.quit_form,.None) else { return }
+    b.work.nav = move form.nav
+    b.field = move form.editor
+    b.field_initial = move form.initial
+    b.choices = move form.choices
+    b.mode = .Form
+    b.focus_changed = true
+    app.ui.clear_focus(mut b.work.frame,true)
 }
 
 priv fn sample(mut b: Book, name: str, body: str) {

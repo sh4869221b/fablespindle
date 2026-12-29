@@ -62,6 +62,7 @@ pub struct AppState {
     pub generation: GenerationManager = GenerationManager {}
     pub root: str = ""
     pub recovery_root: str = ""
+    pub settings_damaged: bool = false
     pub storage_warning: str = ""
     pub directory: str = ""
     pub pending: u64 = 0
@@ -119,6 +120,7 @@ pub fn manuscript(b: Book) -> bool {
 
 pub fn text_target(b: Book) -> bool {
     if !b.work.enabled { return true }
+    if b.quit_confirm || b.quit_form.is_some() { return false }
     if b.work.opening || b.work.quitting || b.work.locked.contains(b.work.project.id) { return false }
     if b.mode == .Form {
         let f = b.work.frame
@@ -150,6 +152,7 @@ pub fn go(mut b: Book, page: Page) {
     b.mode = .Body
     b.work.nav.page = page
     b.work.nav.dialog = ""
+    b.field_initial.clear()
     b.work.frame.narrow_right = false
     b.work.frame.narrow_left = false
     app.ui.reset(mut b.work.frame)
@@ -163,6 +166,7 @@ pub fn dismiss(mut b: Book) {
     b.focus_changed = true
     b.mode = .Body
     b.field = app.editor.new("")
+    b.field_initial.clear()
 }
 
 pub fn dialog(mut b: Book, kind: str, title: str, key: str, index: u64) {
@@ -182,6 +186,7 @@ pub fn input(mut b: Book, title: str, key: str, index: u64, value: str) {
     dialog(mut b,"edit",title,key,index)
     b.mode = .Form
     b.field = app.editor.new(value)
+    b.field_initial = value.clone()
     app.editor.select_all(mut b.field)
 }
 

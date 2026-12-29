@@ -129,6 +129,11 @@ pub fn open(root: str) -> ProjectStore needs { std.sys.Fs, std.sys.Clock } fails
             migrate()?
             let paths = configured_dirs(s, read_settings()?)
             s.startup_warning = create_dirs(paths,paths)?
+            let imports_warning = recover_imports(s)
+            if !imports_warning.is_empty() {
+                if !s.startup_warning.is_empty() { s.startup_warning.push("\n") }
+                s.startup_warning.push(imports_warning)
+            }
         }
     } catch {
         Error { message } => fail Error { message: message },
@@ -272,14 +277,18 @@ pub fn project_dir(s: ProjectStore, id: str) -> str needs { std.sys.Fs, std.sys.
     }
 }
 
-priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generation], job:Option<studio.Job>, registration_count:u64=0) needs { sql.Db, std.sys.Fs, std.sys.Random } fails { sql.Error, std.json.Bad, std.sys.IoError, std.Malformed, Error } {
+priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generation], job:Option<studio.Job>, registration_count:u64=0, importing:Option<ImportSession>=.None) needs { sql.Db, std.sys.Fs, std.sys.Random } fails { sql.Error, std.json.Bad, std.sys.IoError, std.Malformed, Error } {
     let _ = std.Uuid.parse(p.id)?
     let directory = match sql.scalar_opt<str>("SELECT directory FROM projects WHERE id=?", [sql.text(p.id)])? {
         .Some(path) => path,
         .None => std.path.join(configured_dirs(s, read_settings()?).projects, p.id)
     }
+    if importing is .Some(session) && session.directory!=directory {
+        fail Error {message:"取り込み中に新規作品の保存先が変わりました"}
+    }
     for name in ["manuscript", "assets", "images", "snapshots", "exports"] {
-        ensure_dir(std.path.join(directory, name))?
+        if importing is .Some(session) { import_make_dir(session,name)? }
+        else { ensure_dir(std.path.join(directory, name))? }
     }
     let saved_chapters = sql.query_as<ChapterRow>("SELECT id,file,data FROM chapters WHERE project_id=?", [sql.text(p.id)])?
     let filenames = Vec.new<str>()
@@ -305,7 +314,8 @@ priv fn save_project(s: ProjectStore, p: studio.Project, runs: [studio.Generatio
             file = "${new_id()?}.md"
             let path = chapter_path(directory, file)
             if std.sys.Fs.exists(path)? { fail Error { message: "原稿ファイルが既に存在します: ${path}" } }
-            std.sys.write_text(path, chapter.body)?
+            if importing is .Some(session) { import_write_file(session,"manuscript/$file",std.bytes.of_str(chapter.body))? }
+            else { std.sys.write_text(path, chapter.body)? }
         }
         filenames.push(file)
     }
