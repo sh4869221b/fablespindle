@@ -150,14 +150,21 @@ priv fn ctrl(letter:str) needs {std.sys.Process,std.tasks.Tasks} fails {CheckErr
 
 priv fn remote(args:[str]) -> str needs {std.sys.Process} fails {CheckError} {call("fcitx5-remote",args)?}
 
-priv fn screenshot(s:Session,node:str) -> Vec<u8> needs {std.sys.Process,std.sys.Fs} fails {CheckError} {
+priv fn geometry(s:Session,node:str) -> str needs {std.sys.Process} fails {CheckError} {
     let result=bus_call(s,["call",s.destination.clone(),node.clone(),"org.a11y.atspi.Component","GetExtents","u","1"])?
     let values=result.split_whitespace()
     require(values.len()==5 && values[0]=="(iiii)" && values[3]!="0" && values[4]!="0","Invalid visible element extent")?
-    let geometry="${values[1]},${values[2]} ${values[3]}x${values[4]}"
+    "${values[1]},${values[2]} ${values[3]}x${values[4]}"
+}
+
+priv fn screenshot_region(s:Session,geometry:str) -> Vec<u8> needs {std.sys.Process,std.sys.Fs} fails {CheckError} {
     let image=std.path.join(s.work,"region.png")
-    let _=call("grim",["-g",geometry,image.clone()])?
+    let _=call("grim",["-g",geometry.clone(),image.clone()])?
     try {std.sys.Fs.read(image)?} catch {_=>fail CheckError {message:"Cannot read screenshot"}}
+}
+
+priv fn screenshot(s:Session,node:str) -> Vec<u8> needs {std.sys.Process,std.sys.Fs} fails {CheckError} {
+    screenshot_region(s,geometry(s,node)?)?
 }
 
 priv struct Conversion {before:str,expected:str,label:str}
@@ -214,8 +221,8 @@ priv fn convert_text(s:Session,field:str,test_case:Conversion)
     wait_text(s,field,expected,"$label cancelled preedit")?
 }
 
-priv fn reconnect(mut s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,std.tasks.Tasks}
-    fails {CheckError,std.tasks.Cancelled} {
+priv fn isolated_launcher(s:Session) -> u64 needs {std.sys.Process,std.sys.Fs,std.sys.Env}
+    fails {CheckError} {
     let runtime=std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? ""
     require(!runtime.is_empty() && s.address.starts_with("unix:path=$runtime/"),"AT-SPI bus must belong to the isolated runtime")?
     let reply=call("busctl",["--user","call","org.freedesktop.DBus","/org/freedesktop/DBus","org.freedesktop.DBus","GetConnectionUnixProcessID","s","org.a11y.Bus"])?
@@ -224,18 +231,82 @@ priv fn reconnect(mut s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,s
     let launcher=try {std.num.parse_u64(tokens[1])?} catch {_=>fail CheckError {message:"Invalid launcher PID"}}
     let env=try {std.text.from_utf8_lossy(std.sys.Fs.read("/proc/$launcher/environ")?)} catch {_=>fail CheckError {message:"Cannot verify AT-SPI launcher"}}
     require(env.split("\0").contains("XDG_RUNTIME_DIR=$runtime"),"AT-SPI launcher is outside the isolated runtime")?
+    launcher
+}
+
+priv fn disconnect(s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,std.tasks.Tasks}
+    fails {CheckError,std.tasks.Cancelled} {
+    let launcher=isolated_launcher(s)?
+    let log_path=std.path.join(s.work,"app.log")
+    let previous=try {std.sys.Fs.read_text(log_path)?} catch {_=>fail CheckError {message:"Cannot read application connection status"}}
+    let count=previous.split("AT-SPI 接続が切れました").len()
     try {std.sys.Process.kill(launcher,15)?} catch {_=>fail CheckError {message:"Cannot disconnect the isolated accessibility bus"}}
     let disconnected=for _ in 0..150 {
         let log=try {std.sys.Fs.read_text(std.path.join(s.work,"app.log"))?} catch {_=>fail CheckError {message:"Cannot read application connection status"}}
-        if log.contains("AT-SPI 接続が切れました") {break true}
+        if log.split("AT-SPI 接続が切れました").len()>count {break true}
         std.tasks.sleep(std.time.millis(100))?
     } else {false}
     require(disconnected,"Timed out waiting for accessibility disconnection")?
+}
+
+priv fn replacement(mut s:Session) needs {std.sys.Process,std.sys.Env} fails {CheckError} {
+    let runtime=std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? ""
     s.address=bus_address()?
     require(s.address.starts_with("unix:path=$runtime/"),"Replacement AT-SPI bus must be private")?
-    // Keep one virtual keyboard through focus transfer to the command palette.
-    key(["-M","ctrl","-k","k","-m","ctrl","-s","400","-k","Return"])?
+}
+
+priv fn reconnect(mut s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,std.tasks.Tasks} fails {CheckError,std.tasks.Cancelled} {
+    disconnect(s)?
+    replacement(mut s)?
+    // No shortcut or click may interrupt the active conversion.
     wait_application(mut s)?
+}
+
+// Exercise an unanswered GetAddress while the writer types in a modal form.
+priv fn slow_reconnect(mut s:Session,field:str) needs {std.sys.Process,std.sys.Fs,std.sys.Env,std.tasks.Tasks,std.sys.Stdio} fails {CheckError,std.tasks.Cancelled} {
+    let area=geometry(s,field)?
+    key(["CancelX"])?
+    wait_text(s,field,"CancelX","initial modal input")?
+    std.tasks.sleep(std.time.millis(150))?
+    let expected=screenshot_region(s,area)?
+    key(["-k","BackSpace"])?
+    wait_text(s,field,"Cancel","initial modal deletion")?
+    std.tasks.sleep(std.time.millis(150))?
+    let before=screenshot_region(s,area)?
+    require(!before.view_of().eq(expected.view_of()),"Missing initial modal edit")?
+    disconnect(s)?
+    replacement(mut s)?
+    let launcher=isolated_launcher(s)?
+    // Pause only the launcher verified to belong to this isolated runtime.
+    try {std.sys.Process.kill(launcher,19)?} catch {_=>fail CheckError {message:"Cannot pause the isolated accessibility launcher"}}
+    try {
+        let disconnected=screenshot_region(s,area)?
+        let begin=std.perf.now_ns()
+        key(["-k","F12"])?
+        std.tasks.sleep(std.time.millis(150))?
+        key(["-k","F12"])?
+        key(["X"])?
+        std.tasks.sleep(std.time.millis(200))?
+        let actual=screenshot_region(s,area)?
+        let elapsed=(std.perf.now_ns()-begin)/1_000_000
+        require(elapsed<900,"Delayed access test exceeded its observation window ($elapsed ms)")?
+        require(!actual.view_of().eq(disconnected.view_of()),"Modal input was not painted while GetAddress was outstanding")?
+        std.sys.Stdio.eprintln("Modal input painted during delayed AT-SPI request ($elapsed ms).")
+        std.tasks.sleep(std.time.millis(1000))?
+    } catch {
+        CheckError {message}=>{try {std.sys.Process.kill(launcher,18)?} catch {_=>fail CheckError {message:"Cannot resume isolated launcher after failure"}};fail CheckError {message}}
+        std.tasks.Cancelled {}=>{try {std.sys.Process.kill(launcher,18)?} catch {_=>fail CheckError {message:"Cannot resume isolated launcher after cancellation"}};fail std.tasks.Cancelled {}}
+    }
+    try {std.sys.Process.kill(launcher,18)?} catch {_=>fail CheckError {message:"Cannot resume the isolated accessibility launcher"}}
+    key(["-k","F12"])?
+    wait_application(mut s)?
+    let reopened=node_for(s,"新しい作品のタイトル",79)?
+    expect_text(s,reopened,"CancelX")?
+    ctrl("a")?
+    let selected=bus_call(s,["call",s.destination.clone(),reopened.clone(),"org.a11y.atspi.Text","GetSelection","i","0"])?
+    require(selected=="ii 0 7","Modal selection after reconnect failed")?
+    key(["-k","Escape"])?
+    std.tasks.sleep(std.time.millis(200))?
 }
 
 priv fn open_application(mut s:Session) -> std.sys.IoChild
@@ -281,6 +352,10 @@ priv fn first_run(mut s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,s
         let stale=bus(s,["call",s.destination.clone(),new.clone(),"org.a11y.atspi.Action","DoAction","i","0"])?
         require(!success(stale),"A stale reference executed an action")?
         focus(s,title)?
+        slow_reconnect(mut s,title)?
+        activate(s,"新規作品",43)?
+        let title=node_for(s,"新しい作品のタイトル",79)?
+        focus(s,title)?
         key(["WaylandBook"])?
         activate(s,"決定    Enter",43)?
         activate(s,"原稿",35)?
@@ -293,11 +368,24 @@ priv fn first_run(mut s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,s
         let paper=node_for(s,"Chapter",61)?
         convert_text(s,paper,Conversion {before:"",expected:"今日は雨の日",label:"manuscript"})?
         ctrl("a")?
+        let initial=screenshot(s,paper)?
+        let _=remote(["-s","mozc"])?
+        let _=remote(["-o"])?
+        key(["-d","35","yamano"])?
+        std.tasks.sleep(std.time.millis(250))?
+        let preedit=screenshot(s,paper)?
+        require(!initial.view_of().eq(preedit.view_of()),"Missing preedit before AT-SPI disconnect")?
         reconnect(mut s)?
         let paper=node_for(s,"Chapter",61)?
+        require(screenshot(s,paper)?.view_of().eq(preedit.view_of()),"AT-SPI reconnect interrupted composition")?
         expect_text(s,paper,"今日は雨の日")?
         let selected=bus_call(s,["call",s.destination.clone(),paper.clone(),"org.a11y.atspi.Text","GetSelection","i","0"])?
         require(selected=="ii 0 6","The reconnected selection changed")?
+        key(["-k","Return"])?
+        wait_text(s,paper,"やまの","commit after accessibility reconnection")?
+        let _=remote(["-c"])?
+        ctrl("z")?
+        wait_text(s,paper,"今日は雨の日","single undo after accessibility reconnection")?
         ctrl("s")?
         std.tasks.sleep(std.time.millis(400))?
         ctrl("m")?
@@ -323,7 +411,7 @@ priv fn first_run(mut s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,s
     close_application(move child)?
 }
 
-priv fn second_run(mut s:Session) needs {std.sys.Process,std.sys.Env,std.tasks.Tasks,std.sys.Stdio} fails {CheckError,std.tasks.Cancelled} {
+priv fn second_run(mut s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,std.tasks.Tasks,std.sys.Stdio} fails {CheckError,std.tasks.Cancelled} {
     let child=open_application(mut s)?
     try {
         activate(s,"WaylandBook",32)?
@@ -344,7 +432,30 @@ priv fn second_run(mut s:Session) needs {std.sys.Process,std.sys.Env,std.tasks.T
         CheckError {message}=>{std.sys.IoChild.abort(move child);fail CheckError {message}}
         std.tasks.Cancelled {}=>{std.sys.IoChild.abort(move child);fail std.tasks.Cancelled {}}
     }
+    // Exit while discovery is still outstanding. The worker must retire its
+    // private resources before the channels and application are destroyed.
+    let launcher=try {
+        disconnect(s)?
+        replacement(mut s)?
+        let pid=isolated_launcher(s)?
+        try {std.sys.Process.kill(pid,19)?} catch {_=>fail CheckError {message:"Cannot pause launcher for shutdown"}}
+        pid
+    } catch {
+        CheckError {message}=>{std.sys.IoChild.abort(move child);fail CheckError {message}}
+        std.tasks.Cancelled {}=>{std.sys.IoChild.abort(move child);fail std.tasks.Cancelled {}}
+    }
+    defer {
+        try {std.sys.Process.kill(launcher,18)?} catch {_=>std.sys.Stdio.eprintln("Cannot resume isolated launcher after shutdown")}
+    }
+    try {
+        key(["-k","F12"])?
+        std.tasks.sleep(std.time.millis(150))?
+    } catch {
+        CheckError {message}=>{std.sys.IoChild.abort(move child);fail CheckError {message}}
+        std.tasks.Cancelled {}=>{std.sys.IoChild.abort(move child);fail std.tasks.Cancelled {}}
+    }
     close_application(move child)?
+    std.sys.Stdio.eprintln("Exit during pending accessibility discovery verified.")
 }
 
 pub fn main() -> u8 {
