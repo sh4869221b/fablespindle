@@ -147,7 +147,7 @@ test "serial manuscript generation pauses after one saved body and resumes with 
             go(mut b,.Manuscript)
             app.editor.place(mut b.doc,3,false)
             let c = app.wire.open(-1)?
-            defer app.wire.close(c)
+            defer app.wire.close(move c)
             let ime = app.ime.Input {entered:true,active:true,serial:1}
             let done = app.wire.Event {id:8,opcode:5,data:app.wire.words([1]).into_vec()}
             assert text_target(b)
@@ -518,10 +518,10 @@ test "stop targets the actual working job and a rapid resume does not cancel it"
         assert (try jobs_action(mut b,models,disk,Action {id:"job-delete"})).is_err()
         action(mut b,mut l,models,disk,Action {id:"job-resume"})?
         let run = Run {record:studio.Generation {id:"r",project_id:"p2",job_id:"two",operation:"本文",status:"停止"}}
-        checkpoint_work(mut b.work,disk,Work {job:second,project:studio.Project {id:"p2",title:"試験"}},run)
+        checkpoint_work(mut b.work,disk,Work {job:second,project:studio.Project {id:"p2",title:"試験"}},run.clone())
         assert b.work.jobs[1].status == "Pending" && !b.work.locked.contains("p2")
         b.work.quitting = true
-        checkpoint_work(mut b.work,disk,Work {job:j,project:studio.Project {id:"p1",title:"試験"}},run)
+        checkpoint_work(mut b.work,disk,Work {job:j,project:studio.Project {id:"p1",title:"試験"}},move run)
         assert b.work.jobs[0].status == "Cancelled"
     }
 }

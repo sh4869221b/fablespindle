@@ -23,9 +23,9 @@ test "self-paste handles a full pipe and dispatches cancellation during transfer
         defer std.os.close(move a)?
         defer std.os.close(move b)?
         let c = open(a.borrow().raw_fd())?
-        defer close(c)
+        defer close(move c)
         let server = open(b.borrow().raw_fd())?
-        defer close(server)
+        defer close(move server)
         let w = test_window()
         let board = clipboard()
         defer close_clipboard(board)
@@ -62,9 +62,9 @@ test "external selection is read only on request and released on replacement" {
         defer std.os.close(move a)?
         defer std.os.close(move b)?
         let c = open(a.borrow().raw_fd())?
-        defer close(c)
+        defer close(move c)
         let server = open(b.borrow().raw_fd())?
-        defer close(server)
+        defer close(move server)
         let w = test_window()
         let board = clipboard()
         defer close_clipboard(board)
@@ -116,9 +116,9 @@ test "a clipboard offer with invalid UTF8 or a NUL leaves a new paste available 
         defer std.os.close(move a)?
         defer std.os.close(move b)?
         let client = open(a.borrow().raw_fd())?
-        defer close(client)
+        defer close(move client)
         let server = open(b.borrow().raw_fd())?
-        defer close(server)
+        defer close(move server)
         let board = clipboard()
         defer close_clipboard(board)
         offer_text(server,mut client,test_window(),mut board)?

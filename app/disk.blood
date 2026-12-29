@@ -1,5 +1,7 @@
 namespace app.disk
 
+pub bundle DiskIO = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, std.mem.Arena }
+
 pub enum Request {
     Start,
     OpenRecovered,
@@ -111,7 +113,7 @@ priv fn start_library(s:store.ProjectStore,root:str,open_id:str) -> Reply
 }
 
 priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, std.mem.Arena } fails { store.Error } {
+    needs { DiskIO } fails { store.Error } {
     match cmd {
         .Compare {project,prefs} => .Compared(app.compare_analysis(project,prefs)),
         .AnalyzeEmpty {project,job,chapter,prefs} => {
@@ -285,7 +287,7 @@ priv fn checkpoint_failed(s:store.ProjectStore,job:studio.Job,runs:[studio.Gener
 }
 
 priv fn serve(b:Bus,s:store.ProjectStore,root:str,move first:Reply)
-    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.Unsafe,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,std.mem.Arena} {
+    needs { DiskIO } {
     let _ = b.replies.send(move first)
     loop {
         let .Ok(command) = try b.commands.recv() else { break }
@@ -305,7 +307,7 @@ priv fn serve(b:Bus,s:store.ProjectStore,root:str,move first:Reply)
 // to it. Once the user confirms a destination, hold its lock for the entire
 // normal worker session as well.
 priv fn open_recovered(b:Bus,root:str,destination:str,source:Option<str>)
-    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.Unsafe,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,std.mem.Arena} fails {store.Error,std.sys.IoError} {
+    needs { DiskIO } fails {store.Error,std.sys.IoError} {
     let db = std.path.join(destination,"app.db")
     let lock = std.path.join(destination,"library.lock")
     if source is .Some(path) {
@@ -340,7 +342,7 @@ priv fn open_recovered(b:Bus,root:str,destination:str,source:Option<str>)
 }
 
 priv fn recovery_only(b:Bus,root:str,message:str)
-    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.Unsafe,app.mapgfx.Cairo,store.ImportArchive,store.ImportXml,std.mem.Arena} {
+    needs { DiskIO } {
     let destination = std.path.join(root,"recovered")
     let _ = b.replies.send(.RecoveryOnly {destination:destination.clone(),message:message.clone()})
     loop {
@@ -365,7 +367,7 @@ priv fn recovery_only(b:Bus,root:str,message:str)
 }
 
 // All SQLite and manuscript I/O runs serially here, including the final flush.
-pub fn run(b: Bus, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Unsafe, app.mapgfx.Cairo, store.ImportArchive, store.ImportXml, std.mem.Arena } {
+pub fn run(b: Bus, root: str) needs { DiskIO } {
     let .Ok(first) = try b.commands.recv() else { return }
     try {
         std.sys.Fs.make_dir_all(root)?

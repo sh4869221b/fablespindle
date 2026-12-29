@@ -202,7 +202,7 @@ pub fn publish_batch(s:ProjectStore,j:studio.Job,one_format:bool=false) -> studi
         }
     }
     if changed {
-        let _ = studio.job_change(mut updated,"pause")
+        let _ = updated.apply(.Pause)
         updated.error = "予定した章構成と原稿が一致しないか、未執筆の章があります。章と本文を確認してから再開してください"
         update_jobs(s,[updated.clone()],[])?
         return updated

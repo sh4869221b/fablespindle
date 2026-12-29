@@ -1,7 +1,7 @@
 namespace app
 
 priv fn cleanup(ctl: Controls) needs { app.keys.Xkb } {
-    if ctl.keyboard != 0 { app.keys.Xkb.drop_state(ctl.keyboard) }
+    if ctl.keyboard is .Some(state) { app.keys.Xkb.drop_state(state) }
 }
 
 priv fn selection(b: Book) -> (u64,u64) {
@@ -52,26 +52,25 @@ priv fn begin_keypress(mut repeat:app.keys.Repeat,key:u32) -> bool {
 }
 
 priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.wire.Clipboard, mut ctl: Controls, mut b: Book, mut l: app.layout.Layout, e: app.wire.Event, mut changed:bool) -> bool needs { app.wire.IO, app.wire.ClipboardIO, app.keys.Xkb, std.sys.Fs, std.os.Libc } fails { app.wire.Protocol, std.os.Errno } {
-    let state = ctl.keyboard
     if e.opcode == 0 {
         app.keys.stop(mut ctl.repeat)
         let fd = app.wire.take_fd(mut c)?
         if app.wire.arg(e,0) == 0 {
             app.wire.close_fd(fd)
             cleanup(ctl)
-            ctl.keyboard = 0
+            ctl.keyboard = .None
             return true
         }
         let next = app.keys.load(fd, app.wire.arg(e,1).to_u64())?
-        if state != 0 { app.keys.Xkb.drop_state(state) }
-        ctl.keyboard = next
+        cleanup(ctl)
+        ctl.keyboard = .Some(next)
     } else if e.opcode == 1 || e.opcode == 2 {
         app.keys.stop(mut ctl.repeat)
         ctl.focus = e.opcode == 1
         changed = true
     } else if e.opcode == 5 {
         app.keys.configure(mut ctl.repeat,app.wire.arg(e,0),app.wire.arg(e,1))
-    } else if e.opcode == 3 && state != 0 {
+    } else if e.opcode == 3 && ctl.keyboard is .Some(state) {
         let code = app.wire.arg(e,2)+8
         if app.wire.arg(e,3) == 0 {
             if ctl.repeat.code == code { app.keys.stop(mut ctl.repeat) }
@@ -108,7 +107,7 @@ priv fn keyboard(mut c: app.wire.Connection, w: app.wire.Window, mut board: app.
             app.keys.start(mut ctl.repeat,code,std.perf.now_ns())
         }
         return keypress(mut b,mut l,state,code)
-    } else if e.opcode == 4 && state != 0 {
+    } else if e.opcode == 4 && ctl.keyboard is .Some(state) {
         let _ = app.keys.Xkb.modifiers(state,app.wire.arg(e,1),app.wire.arg(e,2),app.wire.arg(e,3),0,0,app.wire.arg(e,4))
     }
     true
@@ -170,7 +169,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
     let socket = std.os.unix_connect(path)?
     defer std.os.close(move socket)?
     let c = app.wire.open(socket.borrow().raw_fd())?
-    defer app.wire.close(c)
+    defer app.wire.close(move c)
     let w = app.wire.window(mut c)?
     let ctl = Controls {}
     defer cleanup(ctl)
@@ -207,7 +206,7 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
                     if w.keyboard == 0 {
                         app.keys.stop(mut ctl.repeat)
                         cleanup(ctl)
-                        ctl.keyboard = 0
+                        ctl.keyboard = .None
                         ctl.focus = false
                         w.dirty = true
                     }
@@ -240,8 +239,8 @@ priv fn run(models: app.model.Bus, disk: app.disk.Bus) needs {
             },
             .Extra => accessible(mut a11y,ctl.focus,b),
             .Repeat => {
-                if ctl.repeat.deadline != 0 && std.perf.now_ns() >= ctl.repeat.deadline {
-                    if !keypress(mut b,mut l,ctl.keyboard,ctl.repeat.code) { request_quit(mut b) }
+                if ctl.keyboard is .Some(state) && ctl.repeat.deadline != 0 && std.perf.now_ns() >= ctl.repeat.deadline {
+                    if !keypress(mut b,mut l,state,ctl.repeat.code) { request_quit(mut b) }
                     ctl.repeat.deadline = std.perf.now_ns() + ctl.repeat.period
                     changed = true
                 }

@@ -25,7 +25,7 @@ priv fn batch_setup(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
     for i in 0..keys.len() {
         let key = keys[i]
         let value = studio.get(fields,key)
-        if key == "変奏する項目" && studio.get(fields,"モード") != "Variation" { continue }
+        if key == "変奏する項目" && studio.get_view(fields,"モード") != "Variation" { continue }
         let label = if key == "作品数" { "作品数（1〜100）" } else { key.clone() }
         entry(mut f,.Center,mut y,label,value,"batch-field",i)
         if key == "モード" && value == "Shared World" {
@@ -131,7 +131,7 @@ priv fn batch_view(mut f:app.ui.Frame,s:AppState,mut y:f64,mut side:f64) {
 // Count saved stages, including post-processing, rather than estimating time.
 priv fn batch_percent(j:studio.Job) -> u64 {
     if j.status == "Completed" { return 100 }
-    let stages:Vec<str> = if studio.get(j.options,"モード") == "Shared World" { ["企画","人物","プロット"] }
+    let stages:Vec<str> = if studio.get_view(j.options,"モード") == "Shared World" { ["企画","人物","プロット"] }
         else { ["企画","設定","人物","プロット"] }
     let written = stages.len()+4*j.total
     let reconstruct = studio.batch.enabled(j.options,"最終設定再構築")
@@ -143,7 +143,7 @@ priv fn batch_percent(j:studio.Job) -> u64 {
     let exported = 0u64
     for key in ["TXT","Markdown","EPUB"] {
         if studio.batch.enabled(j.options,key) { publishing += 1 }
-        if !studio.get(j.options,"出力済み $key").is_empty() { exported += 1 }
+        if !studio.get_view(j.options,"出力済み $key").is_empty() { exported += 1 }
     }
     let checks = if studio.batch.enabled(j.options,"整合性検査") { 1+j.total*2 } else { 0u64 }
     let total = written+analysis+metadata+checks+publishing
@@ -174,18 +174,20 @@ priv fn batch_control(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus,oper
     if id.is_empty() { return }
     let changes = Vec.new<studio.Job>()
     let remove = Vec.new<str>()
+    let change = studio.job_action(operation)
     for j in mut s.jobs {
         if j.batch_id != id { continue }
         if selected_only && !s.retry_selection.contains(j.id) { continue }
         if operation == "delete" && j.status == "Pending" && !s.locked.contains(j.project_id) { remove.push(j.id.clone()); continue }
-        if studio.job_change(mut j,operation) {
-            if operation == "retry" { j.attempts = 0 }
-            if j.id == s.running && j.stage != "一括出力" && (operation == "cancel" || operation == "pause") { app.model.stop(models,mut s.model) }
+        let .Some(action) = change else { continue }
+        if j.apply(action) {
+            if action == .Retry { j.attempts = 0 }
+            if j.id == s.running && j.stage != "一括出力" && (action is .Cancel | .Pause) { app.model.stop(models,mut s.model) }
             if !s.committing.contains(j.id) { changes.push(j.clone()) }
         }
     }
-    if operation == "retry" { s.retry_selection.clear() }
-    if operation == "resume" || (operation == "retry" && !changes.is_empty()) { s.queue_active = true }
+    if change == .Some(.Retry) { s.retry_selection.clear() }
+    if change == .Some(.Resume) || (change == .Some(.Retry) && !changes.is_empty()) { s.queue_active = true }
     s.jobs.retain({ job => !remove.contains(job.id) })
     if !changes.is_empty() || !remove.is_empty() {
         send_disk(mut s,disk,.UpdateJobs { changed:move changes,removed:move remove })
@@ -287,7 +289,7 @@ priv fn batch_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Actio
         let plan = try { studio.batch.configure(fields)? } catch { studio.batch.Invalid {message} => fail store.Error {message} }
         let _ = probability("Temperature",studio.get(fields,"Temperature"))?
         let _ = probability("Top P",studio.get(fields,"Top P"))?
-        if studio.get(fields,"モデル").is_empty() && b.work.model.loaded.is_none() { fail store.Error {message:"先にモデルを登録して指定してください"} }
+        if studio.get_view(fields,"モデル").is_empty() && b.work.model.loaded.is_none() { fail store.Error {message:"先にモデルを登録して指定してください"} }
         if !confirm {
             b.work.confirm_text = "新規作品を${plan.count}件作成して、各${plan.chapters}章の下書きを生成します。完了後の処理は右欄で確認できます。"
             dialog(mut b,"confirm","一括制作を開始","batch-start",0)
@@ -306,7 +308,7 @@ priv fn batch_action(mut b:Book,models:app.model.Bus,disk:app.disk.Bus,cmd:Actio
         let enabled = studio.batch.enabled(fields,key)
         studio.set(mut fields,"完了後 $key",if enabled { "Off" } else { "On" })
     } else if id == "batch-direction" {
-        let vertical = studio.get(fields,"EPUB 文字組み") == "縦書き"
+        let vertical = studio.get_view(fields,"EPUB 文字組み") == "縦書き"
         studio.set(mut fields,"EPUB 文字組み",if vertical { "横書き" } else { "縦書き" })
     } else if id == "batch-field" && cmd.index < keys.len() {
         let key = keys[cmd.index]

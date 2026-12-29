@@ -12,12 +12,15 @@ pub enum Request {
     GenerateGroup(Vec<GroupInput>)
 }
 
+@derive(Copy,Eq)
+pub enum SearchScope { Search, BeforeChapter(u64), AllChapters }
+
 pub struct SemanticInput {
     pub root:str
     pub project:studio.Project
     pub model:str
     pub query:str
-    pub chapter:u64 = std.u64.MAX
+    pub scope:SearchScope = .Search
 }
 
 pub struct GroupInput {
@@ -290,12 +293,13 @@ priv fn execute_group(b:Bus,mut engine:inference.Engine,inputs:[GroupInput]) -> 
             group_done(b,index,inference.Stats {cancelled:true},.None)
             continue
         }
-        match try semantic_prompt(b,mut engine,inputs[index],index) {
-            .Ok(prompt)=>prompts.push(.Some(prompt.clone())),
+        let prepared = try semantic_prompt(b,mut engine,inputs[index],index)
+        match move prepared {
+            .Ok(prompt)=>prompts.push(.Some(move prompt)),
             .Err(error)=>{
                 prompts.push(.None)
                 if group_stopped(b,index) {group_done(b,index,inference.Stats {cancelled:true},.None)}
-                else {group_done(b,index,inference.Stats {},.Some(error.clone()))}
+                else {group_done(b,index,inference.Stats {},.Some(move error))}
             }
         }
     }

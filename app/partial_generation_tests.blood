@@ -76,7 +76,7 @@ test "regenerating a single field checks the requested value before review and a
             b.work.generation.current = .Some(run.clone())
             completed_generation(mut b,disk)
             assert b.work.generation.proposals.len() == 1 && b.work.generation.proposals[0].fields.len() == 1
-            accept_proposal(mut b,mut l,models,disk,false,false)?
+            accept_proposal(mut b,mut l,models,disk,.Accept)?
         }
         assert studio.get(b.work.project.plot,"結末") == "沖の島へ向かう" && studio.get(b.work.project.plot,"前提") == "灯台の町"
         assert b.work.project.entities[0].name == "澪" && studio.get(b.work.project.entities[0].fields,"経歴") == "港で船を修理していた"

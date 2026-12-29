@@ -245,13 +245,18 @@ pub fn page(mut l: Layout, doc: app.editor.Editor, r: app.ui.Rect, prefs: studio
 priv fn compose_rows(mut l: Layout, doc: app.editor.Editor, wrapping: bool) {
     l.edits = doc.edits
     l.caret = caret(doc)
-    let text = display(doc)
     l.preedit_start = app.editor.start(doc)
     l.preedit_end = l.preedit_start + doc.preedit.len()
     l.replaced_end = if doc.preedit.is_empty() { l.preedit_start } else { app.editor.end(doc) }
     let columns = if wrapping { std.num.max(1.0,l.width/l.col).to_u64() } else { std.u64.MAX }
-    if l.wrap_columns != columns || l.text != text {
-        l.text = move text
+    let changed = if app.editor.composing(doc) {
+        let text = display(doc)
+        if l.text == text { false } else { l.text = move text; true }
+    } else if l.text != doc.body {
+        l.text = doc.body.clone()
+        true
+    } else { false }
+    if l.wrap_columns != columns || changed {
         l.rows = wrap(l.text,columns)
         l.wrap_columns = columns
     }

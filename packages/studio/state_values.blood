@@ -45,13 +45,14 @@ pub fn merge_state(key:str,previous:str,value:str) -> str {
     let values = Vec.new<str>()
     let positions = Map.new<str,u64>()
     let joined = "$previous\n$value"
-    let lines = joined.replace("。","。\n")
+    let separated = joined.replace("。","。\n")
+    let lines = separated.split_views("\n")
     let labels = Set.new<str>()
     let subjects = Set.new<str>()
     if !secrets {
         let empty = Set.new<str>()
-        for line in lines.split("\n") {
-            let item = line.trim()
+        for line in lines {
+            let item = line.trim_view()
             let label = state_label(item)
             if !label.is_empty() { let _ = labels.insert(move label) }
             else {
@@ -60,15 +61,15 @@ pub fn merge_state(key:str,previous:str,value:str) -> str {
             }
         }
     }
-    for line in lines.split("\n") {
-        let item = line.trim()
+    for line in lines {
+        let item = line.trim_view()
         if item.is_empty() || item == "なし" { continue }
         let subject = if secrets { "" } else { state_subject(item,labels,subjects) }
         let identity = if subject.is_empty() { "fact/$item" } else { "subject/$subject" }
-        if positions.lookup(identity) is .Some(i) { values[i] = item.clone() }
+        if positions.lookup(identity) is .Some(i) { values[i] = item.to_owned() }
         else {
             positions.insert(move identity,values.len())
-            values.push(item.clone())
+            values.push(item.to_owned())
         }
     }
     std.text.join(values,"\n")

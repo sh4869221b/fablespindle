@@ -14,8 +14,7 @@ priv fn read_manuscript(directory:str,row:ChapterRow,index:u64) -> str needs {st
 }
 
 pub fn has_deferred(p:studio.Project) -> bool {
-    for c in p.chapters { if !c.deferred_revision.is_empty() { return true } }
-    false
+    p.chapters.any({ c => !c.deferred_revision.is_empty() })
 }
 
 // Look up the saved row again. A reference from a draft is an identity
@@ -28,9 +27,9 @@ pub fn chapter_texts(s:ProjectStore,project_id:str,requests:[ChapterText]) -> Ve
     } catch { e => fail Error {message:"章の一覧を読み込めません: $e"} }
     let result = Vec.new<ChapterText>()
     for request in requests {
-        let i = for n in 0..rows.len() { if rows[n].id == request.id { break n } } else { rows.len() }
-        if i >= rows.len() || request.revision.is_empty() || rows[i].file != request.revision {
-            fail Error {message:"未取得の原稿の版が変わりました。作品を開き直してください: ${request.id}"}
+        let i = match rows.find_index({ row => row.id == request.id }) {
+            .Some(n) if !request.revision.is_empty() && rows[n].file == request.revision => n,
+            _ => fail Error {message:"未取得の原稿の版が変わりました。作品を開き直してください: ${request.id}"}
         }
         result.push(ChapterText {id:request.id.clone(),revision:request.revision.clone(),body:read_manuscript(directory,rows[i],i)?})
     }
@@ -40,12 +39,11 @@ pub fn chapter_texts(s:ProjectStore,project_id:str,requests:[ChapterText]) -> Ve
 pub fn apply_texts(mut p:studio.Project,texts:[ChapterText]) fails {Error} {
     let positions = Vec.new<u64>()
     for item in texts {
-        let i = for n in 0..p.chapters.len() { if p.chapters[n].id == item.id { break n } } else { p.chapters.len() }
-        if i >= p.chapters.len() || item.revision.is_empty() ||
-            p.chapters[i].deferred_revision != item.revision || !p.chapters[i].body.is_empty() {
-            fail Error {message:"読み込み中に章が変更されました。もう一度操作してください"}
+        match p.chapters.find_index({ c => c.id == item.id }) {
+            .Some(i) if !item.revision.is_empty() && p.chapters[i].deferred_revision == item.revision &&
+                p.chapters[i].body.is_empty() => positions.push(i),
+            _ => fail Error {message:"読み込み中に章が変更されました。もう一度操作してください"}
         }
-        positions.push(i)
     }
     for i in 0..positions.len() {
         p.chapters[positions[i]].body = texts[i].body.clone()
@@ -55,10 +53,8 @@ pub fn apply_texts(mut p:studio.Project,texts:[ChapterText]) fails {Error} {
 
 priv fn complete_project(s:ProjectStore,p:studio.Project) -> studio.Project needs {std.sys.Fs,std.sys.Clock} fails {Error} {
     let copy = p.clone()
-    let requests = Vec.new<ChapterText>()
-    for c in p.chapters {
-        if !c.deferred_revision.is_empty() { requests.push(ChapterText {id:c.id.clone(),revision:c.deferred_revision.clone()}) }
-    }
+    let requests = [ChapterText {id:c.id.clone(),revision:c.deferred_revision.clone()}
+        for c in p.chapters if !c.deferred_revision.is_empty()]
     if !requests.is_empty() { apply_texts(mut copy,chapter_texts(s,p.id,requests)?)? }
     copy
 }

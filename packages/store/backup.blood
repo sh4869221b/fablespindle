@@ -163,7 +163,7 @@ priv fn read_archive(path: str) -> Backup needs { std.sys.Fs } fails { Error } {
         expect_kind(std.path.join(path, "manuscript"), .Dir)?
         let ids = Set.new<str>()
         for i in 0..meta.project.chapters.len() {
-            let chapter = meta.project.chapters[i].clone()
+            let chapter = meta.project.chapters[i]
             if chapter.id == "" || !ids.insert(chapter.id.clone()) {
                 fail Error { message: "バックアップ内の章IDが不正です: ${chapter.id}" }
             }

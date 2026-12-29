@@ -34,8 +34,7 @@ fn vector_bytes(vector:[f32]) -> Vec<u8> {
     let bytes=Vec.new<u8>()
     bytes.reserve(vector.len()*4)
     for value in vector {
-        let bits=std.f32.to_bits(value)
-        for i in 0u32..4u32 {bytes.push(((bits>>(i*8))&255).to_u8())}
+        bytes.push_u32_le(std.f32.to_bits(value))
     }
     bytes
 }
@@ -45,8 +44,7 @@ fn decoded_vector(bytes:[u8]) -> Vec<f32> {
     let values=Vec.new<f32>()
     values.reserve(bytes.len()/4)
     for i in 0..bytes.len()/4 {
-        let at=i*4
-        let bits=bytes[at].to_u32() | (bytes[at+1].to_u32()<<8) | (bytes[at+2].to_u32()<<16) | (bytes[at+3].to_u32()<<24)
+        let bits=std.bytes.load_u32_le(bytes,i*4)
         let value=std.f32.from_bits(bits)
         if !std.f32.is_finite(value) {return []}
         values.push(value)
@@ -79,8 +77,8 @@ pub fn semantic_cached(cache:SemanticCache) -> Vec<SemanticEntry> needs {std.sys
             let rows=sql.query_as<SemanticRow>("SELECT chunk_key,model,source_text,vector FROM semantic_index WHERE library_root=? AND project_id=?",
                 [sql.text(s.root),sql.text(cache.project_id)])?
             let result=Vec.new<SemanticEntry>()
-            for entry in rows {
-                result.push(SemanticEntry {key:entry.chunk_key.clone(),model:entry.model.clone(),source_text:entry.source_text.clone(),
+            for entry in move rows {
+                result.push(SemanticEntry {key:move entry.chunk_key,model:move entry.model,source_text:move entry.source_text,
                     vector:decoded_vector(entry.vector)})
             }
             result

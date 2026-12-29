@@ -247,7 +247,7 @@ pub fn import_package(s:ProjectStore,path:str) -> studio.Project
         std.json.Bad {..} => fail Error {message:"Project Package の作品情報が不正です"}
     }
     if data.version != 1 { fail Error {message:"Project Package のバージョンが未対応です"} }
-    let p = data.project.clone()
+    let p = move data.project
     package_load_chapters(mut p,index,files)?
     package_validate(p,index,files)?
     package_clean_fields(mut p)

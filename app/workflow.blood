@@ -140,8 +140,8 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 } else {
                     b.work.hits.retain({ hit => hit.project_id != project_id })
                     b.work.unread_chapters.retain({ chapter => chapter.project_id != project_id })
-                    for hit in result.hits { b.work.hits.push(hit.clone()) }
-                    for chapter in result.unread { b.work.unread_chapters.push(chapter.clone()) }
+                    b.work.hits.append_move(move result.hits)
+                    b.work.unread_chapters.append_move(move result.unread)
                 }
             },
             .JobReady { project,job } => {
@@ -231,7 +231,7 @@ priv fn replies(mut b: Book, mut l: app.layout.Layout, disk: app.disk.Bus) -> bo
                 } else if b.work.importing {
                     go(mut b,.Outline)
                     notice(mut b.work,"取り込みました。章の区切りと本文を確認してください",false)
-                    if studio.get(b.work.settings.options,"Auto Analyze") == "On" {
+                    if studio.get_view(b.work.settings.options,"Auto Analyze") == "On" {
                         b.work.action = Action { id:"analyze",name:"Full Analysis" }
                     }
                 } else { search_with_chapter(mut b,mut l,disk) }

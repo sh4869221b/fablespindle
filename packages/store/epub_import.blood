@@ -339,11 +339,11 @@ pub fn import_epub(s:ProjectStore,path:str) -> studio.Project
             if writing.is_empty() { writing = mode }
             else if !mode.is_empty() && writing != mode { writing = "判別不能" }
         }
-        for chapter in mut chapters {
+        for chapter in move chapters {
             chapter.id = new_id()?
             chapter.created = now
             chapter.updated = now
-            p.chapters.push(chapter.clone())
+            p.chapters.push(move chapter)
         }
     }
     studio.set(mut p.meta,"EPUB 文字組み",if writing.is_empty() { "判別不能" } else { writing })

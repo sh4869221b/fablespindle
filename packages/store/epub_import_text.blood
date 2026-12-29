@@ -60,8 +60,10 @@ priv fn epub_break(mut out:EpubText,blank:bool) {
             if ch != 10 && ch != 13 && ch != 32 && ch != 9 { break }
             end -= 1
         }
-        out.body = out.body[..end].clone()
-        if !out.body.is_empty() { out.body.push(if blank { "\n\n" } else { "\n" }) }
+        let separator = if blank { "\n\n" } else { "\n" }
+        if end > 0 && out.body[end..] == separator { return }
+        if end < out.body.len() { out.body = out.body[..end].clone() }
+        if end > 0 { out.body.push(separator) }
     }
 }
 
@@ -83,7 +85,7 @@ priv fn epub_chars(mut out:EpubText,text:str,verbatim:bool) {
             out.pending_space = !out.body.is_empty() && !out.body.ends_with("\n")
         } else {
             if out.pending_space && !out.body.ends_with(" ") && !out.body.ends_with("\n") { out.body.push(" ") }
-            out.body.push(std.text.from_scalar(ch))
+            out.body.push_scalar(ch)
             out.pending_space = false
         }
     }

@@ -237,7 +237,7 @@ test "standalone IME deletion settles once and direct commits include text outsi
 test "leaving a text input settles a bare deletion but cancels an active preedit" {
     provide {std.sys.Host,std.os.Libc,std.Unsafe,app.wire.Unix} {
         let c = app.wire.open(-1)?
-        defer app.wire.close(c)
+        defer app.wire.close(move c)
         let leave = app.wire.Event {id:8,opcode:1,data:app.wire.words([3]).into_vec()}
         for editing in [false,true] {
             let input = Input {entered:true,active:true}
@@ -279,7 +279,7 @@ test "a wrapped preedit updates its rectangle on resize without repeated notific
         defer std.os.close(move a)?
         defer std.os.close(move b)?
         let c = app.wire.open(a.borrow().raw_fd())?
-        defer app.wire.close(c)
+        defer app.wire.close(move c)
         let input = Input {active:true,entered:true,notify:true}
         let doc = app.editor.new("海辺の町と白い灯台。")
         app.editor.navigate(mut doc,.Finish,false)
@@ -303,7 +303,7 @@ test "a new editor rejects the previous input context's delayed deletion and com
         defer std.os.close(move a)?
         defer std.os.close(move b)?
         let c = app.wire.open(a.borrow().raw_fd())?
-        defer app.wire.close(c)
+        defer app.wire.close(move c)
         let input = Input { entered: true, active: true, serial: 4, pending: Pending { commit: .Some("前") } }
         let doc = app.editor.new("本文")
         app.editor.place(mut doc,3,false)

@@ -55,20 +55,41 @@ pub fn pending_plan(j: Job) -> bool {
     pending_unchanged(j) || (j.kind == "Batch" && get(j.options,"候補の確認") == "On")
 }
 
-pub fn job_change(mut j: Job, action: str) -> bool {
-    if action == "pause" && (j.status == "Pending" || j.status == "Running") {
-        // Running includes the in-flight attempt. An interruption is not a failure.
-        if j.status == "Running" && j.attempts > 0 { j.attempts -= 1 }
-        j.status = "Paused"
+@derive(Copy,Eq)
+pub enum JobAction { Pause, Resume, Start, Cancel, Retry }
+
+pub fn job_action(action:str) -> Option<JobAction> {
+    match action {
+        "pause" => .Some(.Pause),
+        "resume" => .Some(.Resume),
+        "start" => .Some(.Start),
+        "cancel" => .Some(.Cancel),
+        "retry" => .Some(.Retry),
+        _ => .None
     }
-    else if action == "resume" && j.status == "Paused" && !pending_plan(j) { j.status = "Pending" }
-    else if action == "start" && j.status == "Pending" { j.status = "Running" }
-    else if action == "cancel" && (j.status == "Pending" || j.status == "Running" || j.status == "Paused") {
-        j.status = "Cancelled"
-    } else if action == "retry" && j.status == "Failed" {
-        j.status = "Pending"
-        j.error = ""
-    } else { return false }
+}
+
+pub fn job_change(mut j: Job, action: str) -> bool {
+    let .Some(change) = job_action(action) else { return false }
+    j.apply(change)
+}
+
+pub fn Job.apply(mut j:Job, action:JobAction) -> bool {
+    match (action,j.status) {
+        (.Pause,"Running") | (.Pause,"Pending") => {
+            // Running includes the in-flight attempt. An interruption is not a failure.
+            if j.status == "Running" && j.attempts > 0 { j.attempts -= 1 }
+            j.status = "Paused"
+        },
+        (.Resume,"Paused") if !pending_plan(j) => j.status = "Pending",
+        (.Start,"Pending") => j.status = "Running",
+        (.Cancel,"Pending") | (.Cancel,"Running") | (.Cancel,"Paused") => j.status = "Cancelled",
+        (.Retry,"Failed") => {
+            j.status = "Pending"
+            j.error = ""
+        },
+        _ => return false
+    }
     true
 }
 

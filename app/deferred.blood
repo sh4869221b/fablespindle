@@ -1,11 +1,24 @@
 namespace app
 
+@derive(Copy)
+priv enum ChapterRequest {
+    One(u64),
+    All
+}
+
 // A chapter switch is committed only after the requested immutable revision
 // arrives. Until then the editor, the selection and unsaved changes stay put.
-priv fn fetch_chapters(mut s:AppState,disk:app.disk.Bus,cmd:Action,target:u64,all:bool=false) -> bool {
+priv fn fetch_chapters(mut s:AppState,disk:app.disk.Bus,cmd:Action,request:ChapterRequest) -> bool {
+    let count = s.project.chapters.len()
+    let (start,end) = match request {
+        .One(target) => {
+            if target >= count { return false }
+            (target,target+1)
+        },
+        .All => (0u64,count)
+    }
     let requests = Vec.new<store.ChapterText>()
-    for i in 0..s.project.chapters.len() {
-        if !all && i != target { continue }
+    for i in start..end {
         let c = s.project.chapters[i]
         if !c.deferred_revision.is_empty() {
             requests.push(store.ChapterText {id:c.id.clone(),revision:c.deferred_revision.clone()})
@@ -20,7 +33,10 @@ priv fn fetch_chapters(mut s:AppState,disk:app.disk.Bus,cmd:Action,target:u64,al
     }
     s.pending += 1
     s.opening = true
-    notice(mut s,if all { "全章の本文を読み込んでいます…" } else { "第${target+1}章を読み込んでいます…" },false)
+    notice(mut s,match request {
+        .One(target) => "第${target+1}章を読み込んでいます…",
+        .All => "全章の本文を読み込んでいます…"
+    },false)
     true
 }
 
@@ -29,7 +45,7 @@ priv fn search_with_chapter(mut b:Book,mut l:app.layout.Layout,disk:app.disk.Bus
     if hit.project_id == b.work.project.id && (hit.kind == "Manuscript" || hit.kind == "Chapter" || hit.kind == "Note" ||
         hit.kind == "Summary" || hit.kind == "State" || hit.kind == "Outline") {
         let n = outline_find(b.work.project,hit.target_id)
-        if fetch_chapters(mut b.work,disk,Action {id:"search-target"},n) { return }
+        if fetch_chapters(mut b.work,disk,Action {id:"search-target"},.One(n)) { return }
     }
     search_after_open(mut b,mut l)
 }
@@ -38,31 +54,43 @@ priv fn fetch_for_action(mut s:AppState,disk:app.disk.Bus,cmd:Action) -> bool {
     if !store.has_deferred(s.project) { return false }
     let n = s.nav.chapter
     let count = s.project.chapters.len()
-    let target = count
-    let full = false
-    match cmd.id {
-        "jump" | "outline_select" | "outline_manuscript" | "planning-chapter-open" | "thread-summary" => target = cmd.index,
-        "previous" | "analysis-prev-chapter" => { if n > 0 { target = n-1 } },
-        "next" | "analysis-next-chapter" => { if n < count { target = n+1 } },
-        "derive-state" => target = count-1,
+    let request:ChapterRequest = match cmd.id {
+        "jump" | "outline_select" | "outline_manuscript" | "planning-chapter-open" | "thread-summary" => .One(cmd.index),
+        "previous" | "analysis-prev-chapter" => {
+            if n == 0 { return false }
+            .One(n-1)
+        },
+        "next" | "analysis-next-chapter" => {
+            if n >= count { return false }
+            .One(n+1)
+        },
+        "derive-state" => .One(count-1),
         "semantic-hit" => {
-            if cmd.index < s.model.semantic_hits.len() { target = outline_find(s.project,s.model.semantic_hits[cmd.index].source.target_id) }
+            if cmd.index >= s.model.semantic_hits.len() { return false }
+            .One(outline_find(s.project,s.model.semantic_hits[cmd.index].source.target_id))
         },
         "checks-jump" => {
-            if cmd.index < s.project.findings.len() { target = outline_find(s.project,s.project.findings[cmd.index].chapter_id) }
+            if cmd.index >= s.project.findings.len() { return false }
+            .One(outline_find(s.project,s.project.findings[cmd.index].chapter_id))
         },
         "planning-evidence" | "relations-evidence" | "analysis-summary-page" | "analysis-manuscript-page" => {
             let i = if cmd.id.starts_with("analysis-") { analysis_selected(s) } else { cmd.index }
-            if i < s.project.facts.len() {
-                target = outline_find(s.project,s.project.facts[i].chapter_id)
-            }
+            if i >= s.project.facts.len() { return false }
+            .One(outline_find(s.project,s.project.facts[i].chapter_id))
         },
-        "page" => full = cmd.index == page_index(.Analyze) || cmd.index == page_index(.Review) ||
-            cmd.index == page_index(.Relations) || cmd.index == page_index(.Foreshadowing) || cmd.index == page_index(.Timeline),
-        "apply" => full = s.nav.key == "semantic-query",
+        "page" => {
+            if cmd.index != page_index(.Analyze) && cmd.index != page_index(.Review) &&
+                cmd.index != page_index(.Relations) && cmd.index != page_index(.Foreshadowing) && cmd.index != page_index(.Timeline) { return false }
+            .All
+        },
+        "apply" => {
+            if s.nav.key != "semantic-query" { return false }
+            .All
+        },
         "confirm" => {
-            full = s.nav.key == "series" || s.nav.key == "outline_merge" || s.nav.key == "outline_delete" ||
-                s.nav.key.starts_with("analysis-") || s.nav.key == "continue-after"
+            if s.nav.key != "series" && s.nav.key != "outline_merge" && s.nav.key != "outline_delete" &&
+                !s.nav.key.starts_with("analysis-") && s.nav.key != "continue-after" { return false }
+            .All
         },
         // These plans and analyses inspect chapter bodies before submitting
         // work to disk. Exports and backups already load all saved chapters.
@@ -71,8 +99,8 @@ priv fn fetch_for_action(mut s:AppState,disk:app.disk.Bus,cmd:Action) -> bool {
         "thread-review-fact" | "relations-source" | "chronology-review-analysis" | "checks-close" |
         "series" | "series-all" | "checks-start" | "checks-detailed" | "analysis-changed" |
         "analysis-bulk" | "analysis-selected" | "analysis-accept" | "analysis-create" | "analysis-merge" |
-        "analysis-state" | "analysis-plot" => full = true,
-        _ => {}
+        "analysis-state" | "analysis-plot" => .All,
+        _ => return false
     }
-    (target < count || full) && fetch_chapters(mut s,disk,cmd,target,full)
+    fetch_chapters(mut s,disk,cmd,request)
 }

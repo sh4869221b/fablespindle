@@ -71,8 +71,7 @@ pub fn prepare_embedding(mut engine:Engine,path:str) -> str needs {Native,std.sy
         let .Some(model) = Llama.load(std.ffi.CStr.from_str(full)?,move params) else {
             fail Error {kind:.Model,message:"埋め込みモデルをロードできません"}
         }
-        let retained = false
-        defer if !retained {Llama.free_model(model)}
+        errdefer Llama.free_model(model)
         if Llama.has_encoder(model) && Llama.has_decoder(model) {
             fail Error {kind:.Unsupported,message:"埋め込み用エンコーダーではありません"}
         }
@@ -89,16 +88,15 @@ pub fn prepare_embedding(mut engine:Engine,path:str) -> str needs {Native,std.sy
         let .Some(context) = Llama.context(model,move params_ctx) else {
             fail Error {kind:.Memory,message:"埋め込み用コンテキストを確保できません"}
         }
-        defer if !retained {Llama.free_context(context)}
+        errdefer Llama.free_context(context)
         if Llama.pooling(context)!=1 {fail Error {kind:.Unsupported,message:"mean pooling を設定できません"}}
         let .Some(batch) = Llama.batch(context) else {
             fail Error {kind:.Memory,message:"埋め込み用バッチを確保できません"}
         }
-        defer if !retained {Llama.free_batch(batch)}
+        errdefer Llama.free_batch(batch)
         let dimensions = Llama.model_embedding_out(model)
         if dimensions<=0 || dimensions>4096 {fail Error {kind:.Unsupported,message:"埋め込みの次元数が未対応です"}}
         engine.embedding=.Some(Embedding {model,context,batch,key:key.clone(),path:full.clone(),dimensions:dimensions.to_u64(),limit})
-        retained=true
         key
     } catch {
         Error {message,kind}=>fail Error {message,kind},

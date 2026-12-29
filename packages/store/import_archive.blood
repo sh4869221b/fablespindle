@@ -26,7 +26,7 @@ pub struct ImportedFile { pub path:str, pub bytes:Vec<u8> }
 priv fn import_archive_path(path:str) -> bool {
     if path.is_empty() || path.starts_with("/") || path.contains("\\") || path.contains(":") { return false }
     for ch in path.chars() { if ch < 32 || ch == 127 { return false } }
-    for part in std.text.split(path,"/") {
+    for part in std.text.split_views(path,"/") {
         if part.is_empty() || part == "." || part == ".." { return false }
     }
     true
@@ -99,7 +99,7 @@ pub fn read_zip_import(path:str) -> Vec<ImportedFile>
         }
         for name in names.items_view() {
             let prefix = ""
-            let parts = std.text.split(name,"/")
+            let parts = std.text.split_views(name,"/")
             for i in 0..parts.len()-1 {
                 if i > 0 { prefix.push("/") }
                 prefix.push(parts[i])

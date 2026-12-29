@@ -151,7 +151,7 @@ priv fn failed_attempt(mut s:AppState,disk:app.disk.Bus,job:studio.Job,record:st
     let previous = job.clone()
     let result = record.clone()
     if current != "Running" || s.quitting || message == "停止" {
-        let _ = studio.job_change(mut previous,"pause")
+        let _ = previous.apply(.Pause)
         previous.status = if current == "Cancelled" { "Cancelled" } else if current == "Pending" { "Pending" }
             else if current == "Paused" || s.quitting { "Paused" } else { "Cancelled" }
         result.status = if previous.status == "Pending" { "一時停止" } else { job_label(previous.status) }
@@ -166,13 +166,12 @@ priv fn failed_attempt(mut s:AppState,disk:app.disk.Bus,job:studio.Job,record:st
     remember_job(mut s,disk,previous)
 }
 
-priv fn checkpoint_work(mut s:AppState,disk:app.disk.Bus,w:Work,completed:Run) needs {std.sys.Clock,std.sys.Random} {
+priv fn checkpoint_work(mut s:AppState,disk:app.disk.Bus,move w:Work,move run:Run) needs {std.sys.Clock,std.sys.Random} {
     let i = studio.job_index(s.jobs,w.job.id)
     if i == s.jobs.len() { unlock(mut s,w.job); return }
     let j = w.job.clone()
-    let run = completed.clone()
     let current = s.jobs[i].status.clone()
-    let p = w.project.clone()
+    let p = move w.project
     let halted = current != "Running" || s.quitting
     let failed = run.record.status != "生成完了"
     let message = run.record.status.clone()
@@ -196,7 +195,7 @@ priv fn checkpoint_work(mut s:AppState,disk:app.disk.Bus,w:Work,completed:Run) n
         else if w.job.stage == "詳細レビュー" { "指摘候補を保存" }
         else if w.job.stage == "作品情報" { "解析候補を保存" } else { "下書きに保存" }
     s.committing.push(j.id.clone())
-    send_disk(mut s,disk,.Checkpoint { project:move p,job:move j,runs:[run.record.clone()] })
+    send_disk(mut s,disk,.Checkpoint { project:move p,job:move j,runs:[move run.record] })
 }
 
 // Reserve only the works which fit the model. A job never owns the editor's
@@ -235,7 +234,7 @@ priv fn dispatch_next(mut b:Book,mut l:app.layout.Layout,models:app.model.Bus,di
     // A resumed single generation may target an unopened chapter and
     // needs the preceding manuscript for context. The queue resumes on tick.
     if !worker_job(j) && store.has_deferred(b.work.project) &&
-        fetch_chapters(mut b.work,disk,Action {},0,true) { return true }
+        fetch_chapters(mut b.work,disk,Action {},.All) { return true }
     if b.work.dirty && b.work.project.id == j.project_id && worker_job(j) {
         if !b.work.settings.autosave {
             j.status = "Paused"
@@ -295,8 +294,7 @@ priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
     needs {std.sys.Random,std.sys.Clock} {
     let pending = std.mem.replace(mut s.working,[])
     let inputs = Vec.new<app.model.GroupInput>()
-    for work in pending {
-        let w = work.clone()
+    for w in move pending {
         let i = studio.job_index(s.jobs,w.job.id)
         if i >= s.jobs.len() || s.jobs[i].status != "Running" || s.quitting {
             unlock(mut s,w.job)
@@ -307,7 +305,7 @@ priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
         if revised { notice(mut s,"本文の変更を検出しました。現在の章に必要な要約と物語状態を確認します",false) }
         if planned || revised || skip_written(mut w) || reset_changed_analysis(mut w) {
             s.committing.push(w.job.id.clone())
-            send_disk(mut s,disk,.Checkpoint {project:w.project.clone(),job:w.job.clone(),runs:[]})
+            send_disk(mut s,disk,.Checkpoint {project:move w.project,job:move w.job,runs:[]})
             continue
         }
         if w.job.kind == "Analyze" {
@@ -332,7 +330,7 @@ priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
             run.record.parameters.push("  手動JSON修復")
             run.record.output = repair
             run.record.status = "生成完了"
-            checkpoint_work(mut s,disk,w,run)
+            checkpoint_work(mut s,disk,move w,move run)
             continue
         }
         let prompt = "${run.record.prompt}\n\n${run.record.context}"
@@ -342,10 +340,13 @@ priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
         s.working.push(move w)
     }
     if inputs.is_empty() { return }
-    let ok = if inputs.len() == 1 && inputs[0].semantic.is_some() {
-        app.model.submit(models,mut s.model,.GenerateSemantic(inputs[0].clone()))
-    } else if inputs.len() == 1 {
-        app.model.submit(models,mut s.model,.Generate {prompt:inputs[0].prompt.clone(),options:inputs[0].options.clone()})
+    let ok = if inputs.len() == 1 {
+        let .Some(input) = inputs.try_pop() else { assert false; return }
+        if input.semantic.is_some() {
+            app.model.submit(models,mut s.model,.GenerateSemantic(move input))
+        } else {
+            app.model.submit(models,mut s.model,.Generate {prompt:move input.prompt,options:move input.options})
+        }
     } else { app.model.submit_group(models,mut s.model,move inputs) }
     if !ok {
         let rejected = std.mem.replace(mut s.working,[])
@@ -362,14 +363,18 @@ priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
 priv fn finish_steps(mut s:AppState,disk:app.disk.Bus) needs {std.sys.Random,std.sys.Clock} {
     let works = std.mem.replace(mut s.working,[])
     let runs = std.mem.replace(mut s.workers,[])
-    for i in 0..works.len() {
-        let run = runs[i].clone()
+    runs.truncate(works.len())
+    runs.reverse()
+    let i = 0u64
+    for w in move works {
+        let .Some(run) = runs.try_pop() else { assert false; return }
         if i < s.model.group.len() {
             let slot = s.model.group[i]
             let result = app.model.Manager { output:slot.output.clone(),stats:slot.stats,failure:slot.failure.clone() }
             finish_record(mut run,result)
         } else { finish_record(mut run,s.model) }
-        checkpoint_work(mut s,disk,works[i],run)
+        checkpoint_work(mut s,disk,move w,move run)
+        i += 1
     }
 }
 

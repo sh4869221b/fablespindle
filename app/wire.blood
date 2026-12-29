@@ -27,7 +27,7 @@ pub extern service Unix {
 
 pub bundle IO = { Unix, std.Unsafe }
 pub struct Protocol { pub reason: str }
-pub struct Connection {
+pub linear struct Connection {
     socket: i32, scratch: u64,
     queued: std.bytes.Bytes, pos: u64 = 0,
     descriptors: Vec<i32> = [], next_id: u32 = 4, available: Vec<u32> = []
@@ -42,9 +42,10 @@ pub fn open(fd: i32) -> Connection needs { Unix } fails { Protocol } {
     Connection { socket: fd, scratch, queued: std.bytes.Bytes.new() }
 }
 
-pub fn close(c: Connection) needs { Unix } {
-    for fd in c.descriptors { let _ = Unix.close(fd) }
-    Unix.free(c.scratch)
+pub fn close(move c: Connection) needs { Unix } {
+    let Connection { scratch, descriptors, .. } = move c
+    for fd in descriptors { let _ = Unix.close(fd) }
+    Unix.free(scratch)
 }
 
 priv fn message(c: Connection, size: u64, ancillary: u64) -> Msg needs { std.Unsafe } {

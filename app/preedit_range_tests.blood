@@ -14,7 +14,7 @@ priv fn send_clause(c:app.wire.Connection,mut ime:app.ime.Input,mut doc:app.edit
 test "Shift and Control alone stop repeat without invalidating a pending IME clause change" {
     provide {std.sys.Host,std.os.Libc,std.Unsafe,app.wire.Unix} {
         let c = app.wire.open(-1)?
-        defer app.wire.close(c)
+        defer app.wire.close(move c)
         let ime = app.ime.Input {active:true,entered:true,serial:1}
         let doc = app.editor.new("海")
         let text = "今日は雨の日"
@@ -38,7 +38,7 @@ test "Shift and Control alone stop repeat without invalidating a pending IME cla
 test "v3 conversion clauses distinguish an end update, reversed range, caret and hidden cursor in UTF8 bytes" {
     provide {std.sys.Host,std.os.Libc,std.Unsafe,app.wire.Unix} {
         let c = app.wire.open(-1)?
-        defer app.wire.close(c)
+        defer app.wire.close(move c)
         let ime = app.ime.Input {active:true,entered:true,serial:1}
         let doc = app.editor.new("朝、港にて。")
         app.editor.place(mut doc,6,false)
@@ -72,7 +72,7 @@ test "v3 conversion clauses distinguish an end update, reversed range, caret and
 test "manuscript and form paint a new conversion clause when only the ending byte offset changes" {
     provide {std.sys.Host,std.os.Libc,std.Unsafe,std.mem.Arena,app.wire.Unix,app.paint.Cairo,app.mapgfx.Cairo,app.mapgfx.Gpu} {
         let c = app.wire.open(-1)?
-        defer app.wire.close(c)
+        defer app.wire.close(move c)
         let w = map_window(680)
         let pixels = app.wire.buffer(w)?
         defer app.wire.release(pixels)

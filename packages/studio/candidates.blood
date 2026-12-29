@@ -124,12 +124,6 @@ fn primary(kind: Kind) -> str {
     }
 }
 
-fn characters(value: str) -> u64 {
-    let count: u64 = 0
-    for _ in value.chars() { count += 1 }
-    count
-}
-
 // Detect literal cycles without interpreting legitimate recurring words in prose.
 fn repeats(value: str) -> bool {
     let bytes = value.len()
@@ -239,7 +233,7 @@ fn parse_candidate(kind: Kind, node: std.json.DocNode, project: studio.Project, 
         let value = decoded.trim()
         if value.contains("\0") { fail Invalid { kind:.Schema, message:"「$key」に使用できない文字が含まれています" } }
         if value.is_empty() { fail Invalid { kind: .Required, message: "「$key」が空です" } }
-        let count = characters(value)
+        let count = std.text.char_count(value)
         if key == "目標文字数" {
             let n = try { std.num.parse_u32(value)? } catch {
                 std.Malformed { .. } | std.Overflow { .. } => fail Invalid { kind:.Schema, message:"章の目標文字数には正の整数が必要です" }

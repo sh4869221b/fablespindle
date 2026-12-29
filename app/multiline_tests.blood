@@ -8,7 +8,7 @@ test "multiline profile prompts keep the lines around a Japanese IME edit select
         let root = tmp.path().clone()
         let s = store.open(root)?
         let c = app.wire.open(-1)?
-        defer app.wire.close(c)
+        defer app.wire.close(move c)
         let w = map_window(880)
         let pixels = app.wire.buffer(w)?
         defer app.wire.release(pixels)

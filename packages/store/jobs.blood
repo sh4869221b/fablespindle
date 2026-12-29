@@ -41,7 +41,7 @@ pub fn recover_jobs(s:ProjectStore) -> Vec<studio.Job> needs { std.sys.Fs,std.sy
     let changed = Vec.new<studio.Job>()
     for j in mut queue {
         if j.status == "Running" {
-            let _ = studio.job_change(mut j,"pause")
+            let _ = j.apply(.Pause)
             j.error = "前回の実行が中断されました。保存済みの段階から再開できます"
             changed.push(j.clone())
         }
