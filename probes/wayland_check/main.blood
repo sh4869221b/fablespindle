@@ -281,14 +281,16 @@ priv fn first_run(mut s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,s
         let stale=bus(s,["call",s.destination.clone(),new.clone(),"org.a11y.atspi.Action","DoAction","i","0"])?
         require(!success(stale),"A stale reference executed an action")?
         focus(s,title)?
-        key(["WaylandBook"])?
+        key(["-d","35","WaylandBook"])?
+        wait_text(s,title,"WaylandBook","work title")?
         activate(s,"決定    Enter",43)?
         activate(s,"原稿",35)?
         activate(s,"最初の章を追加",43)?
         let title=node_for(s,"章のタイトル",79)?
         focus(s,title)?
         ctrl("a")?
-        key(["Chapter"])?
+        key(["-d","35","Chapter"])?
+        wait_text(s,title,"Chapter","chapter title")?
         activate(s,"決定    Enter",43)?
         let paper=node_for(s,"Chapter",61)?
         convert_text(s,paper,Conversion {before:"",expected:"今日は雨の日",label:"manuscript"})?
@@ -306,7 +308,8 @@ priv fn first_run(mut s:Session) needs {std.sys.Process,std.sys.Fs,std.sys.Env,s
         activate(s,"指示を新規作成…",43)?
         let title=node_for(s,"発想・企画 の指示名",79)?
         focus(s,title)?
-        key(["WaylandPrompt"])?
+        key(["-d","35","WaylandPrompt"])?
+        wait_text(s,title,"WaylandPrompt","saved prompt name")?
         activate(s,"決定    Enter",43)?
         let field=node_for(s,"発想・企画 · WaylandPrompt",79)?
         key(["-M","shift","-k","Return","-m","shift"])?
