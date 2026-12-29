@@ -60,15 +60,10 @@ jobs:
           "$RUNNER_TEMP/storage-probe" project-crash "$project" || status=$?
           test "$status" -eq 137
           "$RUNNER_TEMP/storage-probe" project-recover "$project"
-      - name: Verify horizontal and vertical EPUB3 containers
+      - name: Verify EPUB3 containers, standards and content
         run: |
-          books=$(mktemp -d)
-          "$RUNNER_TEMP/storage-probe" epub-example "$books/library" > "$books/exports"
-          test "$(wc -l < "$books/exports")" -eq 2
-          while IFS= read -r book; do
-            unzip -tq "$book"
-            test "$(unzip -p "$book" mimetype)" = "application/epub+zip"
-          done < "$books/exports"
+          sudo apt-get install -y default-jre-headless zip unzip
+          packaging/check-epub.sh "$RUNNER_TEMP/storage-probe" "$(mktemp -d)"
   wayland:
     runs-on: ubuntu-24.04
     env:

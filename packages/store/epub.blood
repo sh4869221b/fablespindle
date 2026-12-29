@@ -99,6 +99,36 @@ priv fn publication_material_path(directory:str,relative:str,any_asset:bool=fals
     }
 }
 
+// Decode the raster before it enters the publication ZIP. GIF animation is
+// validated through the final frame, with a bound on the aggregate canvas work.
+priv fn validate_epub_raster(bytes:[u8],mime:str,description:str) fails {Error} {
+    let caps=image.Caps.default()
+    try {
+        if mime=="image/gif" {
+            let reader=image.gif_open(bytes,caps)?
+            let canvas=reader.frame()
+            let pixels=canvas.w.to_u64()*canvas.h.to_u64()
+            let frames=0u64
+            while image.gif_next(bytes,mut reader)?.is_some() {
+                frames+=1
+                if frames*pixels>256000000 {
+                    fail Error {message:"$description の GIF 画像の総画素数が上限を超えています。小さい画像に差し替えてください"}
+                }
+            }
+            if frames==0 { fail image.Error.Malformed }
+        } else if mime=="image/png" {
+            let _=image.png_decode(bytes,caps,.Libpng)?
+        } else {
+            let _=image.jpeg_decode(bytes,caps,8)?
+        }
+    } catch {
+        image.Error.Malformed => fail Error {message:"$description の画像が破損しています。正常な画像に差し替えてください"},
+        image.Error.Unsupported => fail Error {message:"$description の画像は対応外の形式です。対応形式の画像に差し替えてください"},
+        image.Error.PixelLimit {w,h} => fail Error {message:"$description の画像が大きすぎます（${w}×${h}）。3200万画素以下の画像に差し替えてください"},
+        Error {message} => fail Error {message}
+    }
+}
+
 priv fn epub_material(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,relative:str) -> str
     needs {std.sys.Fs} fails {Error} {
     if materials.images.get_cloned(relative) is .Some(image) { return image }
@@ -112,7 +142,8 @@ priv fn epub_material(mut zip:EpubZip,mut materials:EpubMaterials,directory:str,
         ("jpg","image/jpeg")
     } else if bytes.len()>=6 && (std.bytes.eq(bytes[..6],b"GIF87a") || std.bytes.eq(bytes[..6],b"GIF89a")) {
         ("gif","image/gif")
-    } else { fail Error {message:"EPUB本文の素材には PNG、JPEG または GIF 画像を使用してください: $relative"} }
+    } else { fail Error {message:"対応外の画像形式です。EPUB本文の素材には PNG、JPEG または GIF 画像を使用してください: $relative"} }
+    validate_epub_raster(bytes,mime,"本文の挿絵 $relative")?
     let id = "material${materials.images.len()+1}"
     let image = "$id.$ext"
     add_epub_entry(mut zip,"EPUB/$image",bytes)?
@@ -378,7 +409,8 @@ priv fn epub_image(mut zip:EpubZip, id:str, p:studio.Project, lang:str) -> str
     } else if bytes.len() >= 3 && std.bytes.eq(bytes[..3],[255u8,216u8,255u8]) {
         ext = "jpg"
         mime = "image/jpeg"
-    } else { fail Error { message:"$label には PNG または JPEG 画像を指定してください" } }
+    } else { fail Error { message:"$label は対応外の画像形式です。PNG または JPEG 画像に差し替えてください: $path" } }
+    validate_epub_raster(bytes,mime,"$label $path")?
     let image = "$id.$ext"
     add_epub_entry(mut zip,"EPUB/$image",bytes)?
     let contents = "<section class=\"illustration\"><h1 class=\"sr\">${epub_xml(label)?}</h1><img src=\"$image\" alt=\"${epub_xml(alt)?}\"/></section>"

@@ -1,33 +1,124 @@
 namespace storage
 
-// A small synthetic work using the production export path. Both reading
-// directions are generated so EPUBCheck and readers can exercise the files.
-pub fn epub_example(root:str) -> Vec<str>
-    needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {store.Error} {
-    let s = store.open(root)?
-    let image = std.path.join(root,"cover.png")
-    let png = try { std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")? } catch {
+priv fn example_png() -> Vec<u8> fails {store.Error} {
+    try { std.text.from_hex("89504e470d0a1a0a0000000d49484452000000080000000c0802000000d0fc6bca0000001549444154789c63944be961c00698b08a328c640900492901266830e5a80000000049454e44ae426082")? } catch {
         _ => fail store.Error { message:"検証用 PNG のデータが不正です" }
     }
-    try { std.sys.Fs.write(image,png)? } catch {
-        _ => fail store.Error { message:"検証用 PNG を保存できません" }
+}
+
+priv fn example_chapters(image:str) -> Vec<studio.Chapter> {
+    [
+        studio.Chapter {id:"morning",title:"第一章 朝の港",status:"Completed",
+            body:"朝の海に、白い郵便船が浮かんでいた。\n\n![港の見取図](<$image>)\n\n配達員は封筒を握り、桟橋を歩いた。風が頬を撫でた。",
+            marks:[studio.Mark {id:"ruby",kind:"Ruby",text:"あさ",source:"朝",start:0,end:3}]},
+        studio.Chapter {id:"night",title:"第二章 夜の手紙",status:"Completed",
+            body:"夜になった。遠くの灯台が光を放った。\n\n開いた手紙には、明日の出発時刻が書いてあった。"}
+    ]
+}
+
+// The expected original text is shared by the fixture and the comparison;
+// EPUB import resolves image paths to the imported project assets.
+priv fn compare_example(s:store.ProjectStore,path:str) -> studio.Project
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,store.ImportArchive,store.ImportXml,std.mem.Arena,std.Unsafe} fails {store.Error} {
+    let p=store.import_epub(s,path)?
+    let expected=example_chapters("assets/epub/EPUB/material1.png")
+    if p.title!="海辺の手紙" || p.chapters.len()!=2 || studio.get(p.meta,"EPUB 言語")!="ja、en" ||
+        studio.get(p.meta,"EPUB 目次")!="On" ||
+        studio.get(p.meta,"EPUB 表紙代替文")!="海辺の表紙" || studio.get(p.meta,"EPUB 口絵装飾")!="On" {
+        fail store.Error {message:"取り込み直した作品のタイトル・章数・言語・目次・画像説明が一致しません: $path"}
     }
-    let p = studio.Project { id:store.new_id()?,title:"海辺の手紙",chapters:[
-        studio.Chapter { id:"morning",title:"第一章 朝の港",status:"Completed",body:"朝の海に、白い郵便船が浮かんでいた。\n\n配達員は封筒を握り、桟橋を歩いた。風が頬を撫でた。\n"},
-        studio.Chapter { id:"night",title:"第二章 夜の手紙",status:"Completed",body:"夜になった。遠くの灯台が光を放った。\n\n開いた手紙には、明日の出発時刻が書いてあった。\n"}
-    ],meta:[studio.Field {key:"EPUB サブタイトル",value:"小さな島の物語"},
-        studio.Field {key:"EPUB 著者",value:"合成原稿"},
-        studio.Field {key:"EPUB 出版社",value:"FableSpindle"},
-        studio.Field {key:"EPUB 説明",value:"検証用の二章からなる作品"},
-        studio.Field {key:"EPUB 奥付",value:"検証用合成原稿\nFableSpindle"}
-    ]}
+    for i in 0..2 {
+        if p.chapters[i].title!=expected[i].title || p.chapters[i].body!=expected[i].body {
+            fail store.Error {message:"取り込み直した第${i+1}章の順序・タイトル・本文が一致しません: $path"}
+        }
+    }
+    if !studio.get(p.meta,"EPUB 取込目次").contains("第一章 朝の港\n第二章 夜の手紙") {
+        fail store.Error {message:"取り込み直した目次の章順が一致しません: $path"}
+    }
+    let c=p.chapters[0]
+    if c.marks.len()!=1 || !studio.ruby_valid(c.marks[0],c.body) || c.marks[0].source!="朝" || c.marks[0].text!="あさ" {
+        fail store.Error {message:"取り込み直したルビが一致しません: $path"}
+    }
+    let directory=store.project_dir(s,p.id)?
+    let picture=std.path.join(directory,"assets/epub/EPUB/material1.png")
+    try {
+        for file in [picture,studio.get(p.meta,"EPUB 表紙"),studio.get(p.meta,"EPUB 口絵")] {
+            if !std.bytes.eq(std.sys.Fs.read(file)?,example_png()?) {
+                fail store.Error {message:"取り込み直した画像が一致しません: $file"}
+            }
+        }
+    } catch {
+        store.Error {message} => fail store.Error {message},
+        _ => fail store.Error {message:"取り込み直した画像を開けません: $path"}
+    }
+    p
+}
+
+pub fn epub_verify(path:str) needs {std.sys.Fs,std.sys.Clock,std.sys.Random,std.sys.Env,store.ImportArchive,store.ImportXml,std.mem.Arena,std.Unsafe}
+    fails {store.Error,std.sys.IoError} {
+    let tmp=std.test.TempDir.with_prefix("fablespindle-epub-verify")?
+    defer std.test.TempDir.close(move tmp)?
+    let s=store.open(tmp.path())?
+    let _=compare_example(s,path)?
+}
+
+priv fn save_example(s:store.ProjectStore,root:str,wrong_order:bool=false) -> studio.Project
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let image=std.path.join(root,"cover.png")
+    let png=example_png()?
+    let p=studio.Project {id:store.new_id()?,title:"海辺の手紙",chapters:example_chapters("assets/epub/map.png"),
+        meta:[studio.Field {key:"EPUB サブタイトル",value:"小さな島の物語"},
+            studio.Field {key:"EPUB 著者",value:"合成原稿"},
+            studio.Field {key:"EPUB 出版社",value:"FableSpindle"},
+            studio.Field {key:"EPUB 説明",value:"検証用の二章からなる作品"},
+            studio.Field {key:"EPUB 言語",value:"ja、en"},
+            studio.Field {key:"EPUB 奥付",value:"検証用合成原稿\nFableSpindle"}
+        ]}
+    if wrong_order { p.chapters=[p.chapters[1].clone(),p.chapters[0].clone()] }
     studio.set(mut p.meta,"EPUB 表紙",image)
+    studio.set(mut p.meta,"EPUB 表紙代替文","海辺の表紙")
     studio.set(mut p.meta,"EPUB 口絵",image)
+    studio.set(mut p.meta,"EPUB 口絵装飾","On")
     studio.set(mut p.meta,"EPUB 文字組み","縦書き")
     store.save(s,p)?
-    let vertical = store.publish_named(s,p.id,"epub","縦書き")?
+    let directory=store.project_dir(s,p.id)?
+    try {
+        std.sys.Fs.write(image,png)?
+        std.sys.Fs.create_dir(std.path.join(directory,"assets/epub"))?
+        std.sys.Fs.write(std.path.join(directory,"assets/epub/map.png"),png)?
+    } catch { _ => fail store.Error {message:"検証用 PNG を保存できません"} }
+    p
+}
+
+// A synthetic work using the normal and batch export paths.
+pub fn epub_example(root:str,wrong_order:bool=false) -> Vec<str>
+    needs {std.sys.Fs,std.sys.Clock,std.sys.Random,store.ImportArchive,store.ImportXml,std.mem.Arena,std.Unsafe} fails {store.Error} {
+    let s=store.open(root)?
+    let p=save_example(s,root,wrong_order)?
+    let vertical=store.publish_named(s,p.id,"epub","縦書き")?
+    if wrong_order { return [vertical] }
     studio.set(mut p.meta,"EPUB 文字組み","横書き")
     store.save(s,p)?
-    let horizontal = store.publish_named(s,p.id,"epub","横書き")?
-    [vertical,horizontal]
+    let horizontal=store.publish_named(s,p.id,"epub","横書き")?
+    let imported=compare_example(s,vertical)?
+    let republished=store.publish_named(s,imported.id,"epub","再出力")?
+    let job=studio.Job {id:store.new_id()?,project_id:p.id.clone(),operation:"一括制作",kind:"Batch",
+        stage:"一括出力",status:"Running",batch_id:store.new_id()?,ordinal:1,chapters:["morning","night"],cursor:2,
+        total:2,options:[studio.Field {key:"完了後 EPUB",value:"On"}]}
+    let completed=store.publish_batch(s,job)?
+    if completed.status!="Completed" { fail store.Error {message:completed.error} }
+    [vertical,horizontal,republished,studio.get(completed.options,"出力済み EPUB")]
+}
+
+
+// Build a completed manuscript with a paused publication-only batch checkpoint.
+// The release candidate can exercise its actual UI and disk worker without a model.
+pub fn epub_candidate(root:str) needs {std.sys.Fs,std.sys.Clock,std.sys.Random} fails {store.Error} {
+    let s=store.open(root)?
+    let p=save_example(s,root)?
+    let job=studio.Job {id:store.new_id()?,project_id:p.id.clone(),operation:"一括制作",kind:"Batch",
+        stage:"一括出力",status:"Paused",batch_id:store.new_id()?,batch_name:"EPUB 合成検証",
+        ordinal:1,chapters:["morning","night"],cursor:2,total:2,
+        options:[studio.Field {key:"完了後 EPUB",value:"On"}]}
+    store.update_jobs(s,[job],[])?
 }

@@ -86,4 +86,5 @@ packaging/check-abi.sh "$deps/headers" "$deps/llama" .blood/fablespindle
 - ビルド時の `cannot find -lllama` は `LIBRARY_PATH` と `libllama.so` を確認します。起動前に `ldd .blood/fablespindle` で `not found` や別のインストールの混在がないか確認します。実行時の検索先は `LD_LIBRARY_PATH` です。新しい端末では同じ展開先を再指定してください。
 - CPU のモジュールと GPU のモジュールは別に読み込みます。モデル画面か環境設定の「CPU・Vulkan・HIP の実行先を確認」で番号と名前を調べ、実行先を自分で選びます。CPU のみの構成で GPU が検出されなくても執筆できます。共有ライブラリを別の版から個別にコピーしないでください。
 - 通常起動で合成作品を作り、保存・終了・再開してください。実推論には利用条件を確認した GGUF を別途用意します。Blood のネイティブ試験では子プロセスに `LD_LIBRARY_PATH` が渡らないため、テストには互換ライブラリをパッケージで導入した環境か、隔離した [Linux CI](.github/workflows/linux.yml) を使います。システム導入時の全試験は `BLOOD_NO_VERDICT_CACHE=1 blood --frozen test --timeout=120` です。
+- EPUB の規格検査と配布候補での読書環境の確認は [EPUB 検証手順](docs/epub-validation.md) に従います。
 - 依存更新では workspace.blood、package.lock、packaging/fetch.sh、ABI 検査、CI の版を揃えます。取得失敗、途中終了、照合エラー時は展開を中止し、出所と版を確認して新しい空フォルダーでやり直します。
