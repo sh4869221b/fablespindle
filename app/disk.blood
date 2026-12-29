@@ -55,6 +55,7 @@ pub enum Request {
     RegisterRetiredCache(str),
     CleanOldCache(str),
     ReadHistory {project_id:str,id:str},
+    HistoryGroup(Vec<studio.Generation>),
     History(studio.Generation)
 }
 
@@ -210,9 +211,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
             .BatchCreated { id,jobs:store.jobs(s)?,works:store.list(s)? }
         },
         .BeginJob(job) => {
-            if store.recovery(s,job.project_id)?.is_some() { fail store.Error { message:"未保存の下書きを先に確認してください" } }
-            let project = store.load(s,job.project_id)?
-            store.update_jobs(s,[job.clone()],[])?
+            let project=store.begin_job(s,job)?
             if job.stage == "整合性検査" {
                 let next = job.clone()
                 let (findings,coverage) = studio.checks.inspect_with_scope(project)
@@ -385,6 +384,7 @@ priv fn execute(s: store.ProjectStore, root: str, cmd: Request) -> Reply
         .ReadHistory {project_id,id} => try { .HistoryDetail(store.history_detail(s,id,project_id)?) } catch {
             store.Error {message}=> .HistoryUnavailable {project_id:project_id.clone(),id:id.clone(),message}
         },
+        .HistoryGroup(runs) => {store.record_group(s,runs)?;.Recorded},
         .History(g) => { store.record(s,g)?; .Recorded }
     }
 }

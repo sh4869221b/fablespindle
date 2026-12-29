@@ -356,10 +356,8 @@ priv fn start_step(mut s:AppState,models:app.model.Bus,disk:app.disk.Bus)
         s.workers.clear()
         return
     }
-    for i in 0..s.workers.len() {
-        let record = s.workers[i].record.clone()
-        record_run(mut s,disk,record)
-    }
+    let records=[run.record.clone() for run in s.workers]
+    record_runs(mut s,disk,move records)
 }
 
 priv fn finish_steps(mut s:AppState,disk:app.disk.Bus) needs {std.sys.Random,std.sys.Clock} {
