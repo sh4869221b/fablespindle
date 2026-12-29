@@ -1,0 +1,14 @@
+pkgname=fablespindle
+pkgver=VERSION
+pkgrel=1
+pkgdesc='Local Japanese novel editor for Wayland'
+arch=('x86_64')
+url='https://github.com/sh4869221b/fablespindle'
+license=('MIT')
+depends=('glibc' 'cairo' 'libxkbcommon' 'systemd-libs' 'libglvnd' 'libarchive' 'libxml2' 'llama-cpp=1.2.0' 'ggml=1.3.0' 'noto-fonts-cjk')
+optdepends=('ggml-vulkan: AMD Vulkan inference' 'ggml-hip: AMD ROCm inference' 'fcitx5-mozc: Japanese input')
+options=('!strip' '!debug')
+
+package() {
+    cp -a --no-preserve=ownership "$startdir/system/usr" "$pkgdir/"
+}
